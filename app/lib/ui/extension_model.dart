@@ -6,8 +6,8 @@ typedef ExtensionCopy = ExtensionCopyDto;
 typedef ExtensionPoster = ({String name, String device});
 typedef ExtensionChoices = ExtensionChoicesDto;
 typedef ExtensionSources = ExtensionSourcesDto;
-typedef DatedAccess = ExtensionDatedAccessDto;
-const noDates = DatedAccess(read: false, save: false);
+typedef RecordAccess = ExtensionRecordAccessDto;
+const noRecords = RecordAccess(read: false, save: false);
 const noSources = ExtensionSources(
   people: false,
   presence: false,
@@ -19,7 +19,8 @@ const noAccess = ExtensionChoices(
   channel: '',
   read: false,
   mark: false,
-  pane: false,
+  random: false,
+  localDate: false,
   spaceMb: 50,
   on_: false,
 );
@@ -49,32 +50,35 @@ extension DirectoryAccess on ExtensionSources {
 
   // On replacement keep only rights that were granted and are still
   // requested. A new request always starts unchecked.
-  ExtensionChoices review(ExtensionChoices? saved) {
-    final old = saved?.sources ?? noSources;
-    return noAccess.edit(
-      spaceMb: 0,
-      sources: old.change(
-        people: people && old.people,
-        presence: presence && old.presence,
-        channels: channels && old.channels,
-        unread: unread && old.unread,
-      ),
-      on: saved?.on_ == true && saved?.sources != null,
-    );
-  }
+  ExtensionSources intersect(ExtensionSources old) => change(
+    people: people && old.people,
+    presence: presence && old.presence,
+    channels: channels && old.channels,
+    unread: unread && old.unread,
+  );
+
+  ExtensionChoices review(ExtensionChoices? saved) => noAccess.edit(
+    spaceMb: 0,
+    sources: intersect(saved?.sources ?? noSources),
+    on: saved?.on_ == true && saved?.sources != null,
+  );
 }
 
-extension DatedReview on DatedAccess {
-  ExtensionChoices review(ExtensionChoices? saved, String channel) {
+extension RecordReview on RecordAccess {
+  ExtensionChoices review(
+    ExtensionChoices? saved,
+    String channel, {
+    bool addsCleanup = false,
+  }) {
     if (saved?.channel != channel) saved = null;
-    final old = saved?.dated;
+    final old = saved?.records;
     final canRead = read && old?.read == true;
     return noAccess.edit(
       channel: channel,
-      spaceMb: saved?.dated != null ? saved!.spaceMb : noAccess.spaceMb,
-      dated: DatedAccess(
+      spaceMb: old != null ? saved!.spaceMb : noAccess.spaceMb,
+      records: RecordAccess(
         read: canRead,
-        save: canRead && save && old?.save == true,
+        save: canRead && save && !addsCleanup && old?.save == true,
       ),
       on: canRead && saved?.on_ == true,
     );
@@ -85,54 +89,38 @@ extension ExtensionLimits on ExtensionChoices {
   ExtensionChoices chooseChannel(String next) {
     if (next == channel) return this;
     if (submit != null) return commandAccess(next);
-    return dated == null
-        ? edit(channel: next)
-        : noAccess.edit(channel: next, dated: noDates);
+    return records?.review(null, next) ?? noAccess.edit(channel: next);
   }
 
-  ExtensionChoices chooseDates(DatedAccess access) => edit(
-    dated: access,
+  ExtensionChoices chooseRecords(RecordAccess access) => edit(
+    records: access,
+    random: access.read && random,
     spaceMb: validSpace || access.save ? spaceMb : noAccess.spaceMb,
   );
 
-  bool get writes => pane || dated?.save == true;
+  bool get writes => records?.save == true;
+  bool canStart(ExtensionCopy copy) =>
+      enabled && (!copy.requestsDate || localDate);
   bool get enabled =>
-      pane ||
       submit == true ||
-      dated?.read == true ||
+      records?.read == true ||
       read && mark ||
       sources?.people == true ||
       sources?.channels == true;
   bool get validSpace => spaceMb > 0 && spaceMb <= 0xffffffff;
   bool get valid {
-    if (postAnswer && submit != true) return false;
+    if (submit != true && (postAnswer || random && records?.read != true)) {
+      return false;
+    }
     final s = sources;
-    if (submit != null) {
-      return channel.isNotEmpty &&
-          spaceMb == 0 &&
-          s == null &&
-          dated == null &&
-          !read &&
-          !mark &&
-          !pane;
+    if (s != null && (s.presence && !s.people || s.unread && !s.channels)) {
+      return false;
     }
-    if (dated case final d?) {
-      return s == null &&
-          !pane &&
-          !read &&
-          !mark &&
-          channel.isNotEmpty &&
-          validSpace &&
-          (!d.save || d.read);
+    if (submit != null || s != null) {
+      if (read || mark || records != null || spaceMb != 0) return false;
+      return channel.isEmpty == (submit == null);
     }
-    if (s == null) return channel.isNotEmpty && validSpace;
-    return channel.isEmpty &&
-        spaceMb == 0 &&
-        !pane &&
-        !read &&
-        !mark &&
-        (!s.presence || s.people) &&
-        (!s.unread || s.channels);
+    return channel.isNotEmpty && validSpace && (!writes || records!.read);
   }
 
   bool increasesSpaceOnly(ExtensionChoices? old) =>
@@ -145,9 +133,10 @@ extension ExtensionLimits on ExtensionChoices {
     String? channel,
     bool? read,
     bool? mark,
-    bool? pane,
+    bool? random,
+    bool? localDate,
     ExtensionSources? sources,
-    DatedAccess? dated,
+    RecordAccess? records,
     bool? submit,
     bool? postAnswer,
     int? spaceMb,
@@ -156,9 +145,10 @@ extension ExtensionLimits on ExtensionChoices {
     channel: channel ?? this.channel,
     read: read ?? this.read,
     mark: mark ?? this.mark,
-    pane: pane ?? this.pane,
+    random: (submit ?? this.submit) == false ? false : random ?? this.random,
+    localDate: localDate ?? this.localDate,
     sources: sources ?? this.sources,
-    dated: dated ?? this.dated,
+    records: records ?? this.records,
     submit: submit ?? this.submit,
     postAnswer:
         (submit ?? this.submit) == true && (postAnswer ?? this.postAnswer),
@@ -275,6 +265,22 @@ class IncomingExtension extends ExtensionReview {
   String get name => copy.name;
 
   bool get canConfirm => allowed && matches && choices?.valid != false;
+  bool get staysOn => choices?.on_ == true && choices!.canStart(copy);
+  bool get requestsMore {
+    final old = installed;
+    if (old == null) return false;
+    final sources = copy.sources ?? noSources;
+    return copy.command != old.command ||
+        (copy.pane == null) != (old.pane == null) ||
+        copy.requestsPost && !old.requestsPost ||
+        copy.requestsRandom && !old.requestsRandom ||
+        copy.requestsDate && !old.requestsDate ||
+        copy.cleanup && !old.cleanup ||
+        copy.records != null && old.records == null ||
+        copy.records?.save == true && old.records?.save != true ||
+        sources.intersect(old.sources ?? noSources) != sources;
+  }
+
   bool get matches =>
       installed == null ||
       installed!.name == copy.name && installed!.publisher == copy.publisher;
@@ -499,7 +505,7 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
             notice: d.notice,
           );
         case (.installOn, IncomingExtension p)
-            when p.installed == null && p.choices?.enabled == true:
+            when p.installed == null && p.choices?.canStart(p.copy) == true:
           if (p.canConfirm) show(CheckingExtension(p, start: true));
         case (.confirm, ExtensionReview p):
           if (p is IncomingExtension && !p.canConfirm) return;

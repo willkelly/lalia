@@ -2,6 +2,8 @@
   lalia_proto::files::Access::fn reads(self: &Self, device: DeviceId, chat: AudienceId) -> bool
   lalia_proto::live::Access::fn may(self: &Self, device: DeviceId, place: AudienceId) -> bool
   lalia_proto::live::Access::fn person(self: &Self, device: DeviceId) -> Option<MemberId>
+  pub field lalia_proto::app::Body.data: &'a [u8]
+  pub field lalia_proto::app::Body.links: Vec<Root>
   pub field lalia_proto::app::Operation.body: &'a [u8]
   pub field lalia_proto::app::Operation.cause: Option<Cause>
   pub field lalia_proto::app::Operation.format: u32
@@ -1187,6 +1189,7 @@ impl Copy for lalia_proto::trust::Source
 impl Copy for lalia_proto::trust::SyncScope
 impl Copy for lalia_proto::trust::VerifiedEntry
 impl Copy for lalia_proto::wire::RecordTooLarge
+impl Debug for lalia_proto::app::Body
 impl Debug for lalia_proto::app::Cause
 impl Debug for lalia_proto::app::Operation
 impl Debug for lalia_proto::app::Read
@@ -1614,6 +1617,7 @@ impl Encode<Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
 impl Encode<Ctx> for lalia_proto::trust::Left
 impl Encode<Ctx> for lalia_proto::wire::EnvelopeFields
 impl Encode<Ctx> for lalia_proto::wire::RecordTooLarge
+impl Eq for lalia_proto::app::Body
 impl Eq for lalia_proto::app::Cause
 impl Eq for lalia_proto::app::Operation
 impl Eq for lalia_proto::app::Read
@@ -1902,6 +1906,7 @@ impl Ord for lalia_proto::sync::Set
 impl Ord for lalia_proto::sync_gate::FeatureLabel
 impl Ord for lalia_proto::sync_gate::UnknownFeatureTag
 impl Ord for lalia_proto::trust::SyncScope
+impl PartialEq for lalia_proto::app::Body
 impl PartialEq for lalia_proto::app::Cause
 impl PartialEq for lalia_proto::app::Operation
 impl PartialEq for lalia_proto::app::Read
@@ -2141,6 +2146,7 @@ impl PartialOrd for lalia_proto::sync::Set
 impl PartialOrd for lalia_proto::sync_gate::FeatureLabel
 impl PartialOrd for lalia_proto::sync_gate::UnknownFeatureTag
 impl PartialOrd for lalia_proto::trust::SyncScope
+impl StructuralPartialEq for lalia_proto::app::Body
 impl StructuralPartialEq for lalia_proto::app::Cause
 impl StructuralPartialEq for lalia_proto::app::Operation
 impl StructuralPartialEq for lalia_proto::app::Read
@@ -2347,6 +2353,8 @@ impl StructuralPartialEq for lalia_proto::wire::SignedEnvelope
 impl StructuralPartialEq for lalia_proto::wire::WireError
 impl Zeroize for lalia_proto::sender_keys::SymmetricKey
 impl Zeroize for lalia_proto::sender_keys::X25519Secret
+pub const lalia_proto::app::Body::LIMIT: usize
+pub const lalia_proto::app::Body::LINKS: usize
 pub const lalia_proto::app::dated::BODY_LIMIT: usize
 pub const lalia_proto::app::dated::CREATE: u32
 pub const lalia_proto::app::dated::EDIT: u32
@@ -2585,6 +2593,9 @@ pub fn lalia_proto::wire::fields<'a>(d: &mut minicbor::Decoder<'a>) -> Result<st
 pub fn lalia_proto::wire::sign_domain(signing_key: &ed25519_dalek::SigningKey, domain: &str, payload: &[u8]) -> [u8; 64]
 pub fn lalia_proto::wire::understood<T: Encode<()>>(value: &T, sent: &[u8]) -> bool
 pub fn lalia_proto::wire::verify_domain(signer: &crate::ids::DeviceId, domain: &str, payload: &[u8], sig: &[u8; 64]) -> Result<(), WireError>
+pub lalia_proto::app::Body::const fn data_limit(links: usize) -> usize
+pub lalia_proto::app::Body::fn encode(data: &[u8], links: &[Root]) -> Option<Vec<u8>>
+pub lalia_proto::app::Body::fn read(bytes: &'a [u8]) -> Option<Self>
 pub lalia_proto::app::dated::Entry::fn read(bytes: &'a [u8], known: usize) -> Option<Self>
 pub lalia_proto::app::dated::Interval::fn overlaps(self: Self, other: Self) -> bool
 pub lalia_proto::app::dated::Interval::fn valid(self: Self) -> bool
@@ -2993,6 +3004,7 @@ pub mod lalia_proto::sync::walk
 pub mod lalia_proto::sync_gate
 pub mod lalia_proto::trust
 pub mod lalia_proto::wire
+pub struct lalia_proto::app::Body<'a>
 pub struct lalia_proto::app::Operation<'a>
 pub struct lalia_proto::app::Root
 pub struct lalia_proto::app::dated::Entry<'a>

@@ -1,9 +1,7 @@
 {
   "name": "picnic",
-  "interface": "lalia:panes/named",
-  "pane": "home",
-  "format": 1,
-  "clean_list": true,
+  "declarations": "pane:home format:1:0,1,2,3,4,4294967295 cleanup",
+  "rights": "read-own save-on-press",
   "operations": [
     { "kind": 1, "value": "text",  "target": null },
     { "kind": 2, "value": "check", "target": 1 },

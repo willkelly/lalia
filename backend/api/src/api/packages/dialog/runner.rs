@@ -1,7 +1,7 @@
 //! One live grant per installed package. Each worker thread owns
 //! the pipes. The frame reader replaces a bounded set of questions.
 pub use super::super::permissions::Rights;
-use super::super::permissions::{Choices, FORMAT, Saved, Switch};
+use super::super::permissions::{Choices, Saved, Switch};
 use super::{Details, Dialog, Library};
 use crate::api::extension_window::{
     ExtensionActionDto, ExtensionDrawingDto, ExtensionDrawingErrorDto,
@@ -12,10 +12,10 @@ use crate::api::extensions::drawing::reduction::{self, Indices};
 use crate::api::extensions::drawing::{Preview, Request, Tree};
 use crate::api::runtime;
 use lalia_highlight_desktop::{Owner as WorkerOwner, Place, Preparation, Running, Startup};
-use lalia_node::AudienceId;
 use lalia_node::sync::app_reader::ReadLane;
 use lalia_node::sync::app_writer::Grant;
 use lalia_node::sync::{AccessWatch, Node};
+use lalia_node::{AudienceId, ChatAuthorId};
 mod calendar;
 mod cards;
 pub(super) mod command;
@@ -25,7 +25,6 @@ pub(super) mod directory;
 mod editor;
 mod lists;
 mod schedule;
-use lalia_release::package::Interface;
 use lists::{Pane, Shared};
 use std::collections::BTreeMap;
 use std::io;
@@ -35,6 +34,14 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 type Run = crate::api::extension_window::ExtensionRunDto;
+
+fn author_name(directory: &lalia_node::sync::app::Directory, author: ChatAuthorId) -> String {
+    match author {
+        ChatAuthorId::Member(id) => directory.member_name(id).unwrap_or("Unknown").to_owned(),
+        ChatAuthorId::Device(id) => directory.device_name(id),
+    }
+}
+
 static READS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
 
@@ -331,7 +338,7 @@ impl Owner {
             None
         };
         let lane = ReadLane::new(READS.clone());
-        let shared = if choices.rights.pane {
+        let shared = if choices.rights.reads_records() && !choices.rights.local_date {
             Some(Shared::new(
                 node,
                 choices.chat.ok_or_else(expired)?,
@@ -342,11 +349,7 @@ impl Owner {
             None
         };
         let authority = access;
-        let calendar = choices
-            .rights
-            .dated
-            .filter(|rights| rights.read)
-            .map(|_| Arc::downgrade(node));
+        let calendar = choices.rights.local_date.then(|| Arc::downgrade(node));
         let mut access = authority
             .extension_read(choices.chat)
             .map_err(io::Error::other)?;
@@ -402,7 +405,7 @@ impl Owner {
                     _ = access.changed() => break,
                     changed = changes.changed() => if changed.is_err() { return },
                 }
-                if choices.rights.pane || choices.rights.dated.is_some() {
+                if choices.rights.reads_records() {
                     let Some(run) = weak.upgrade() else { return };
                     run.changed();
                 }
@@ -660,7 +663,7 @@ impl Runner {
     }
 
     pub(crate) fn offer(&self, looking: Option<u64>, rows: impl Iterator<Item = Message>) {
-        if self.copy.interface != Interface::Highlight {
+        if !self.copy.request.beside {
             return;
         }
         let mut page = self.page.lock().unwrap();
@@ -925,15 +928,7 @@ impl Runner {
                 return Err(Reason::Unavailable);
             }
         }
-        let worker = match package.interface {
-            Interface::Highlight => image.start(package.component),
-            Interface::Drawing
-            | Interface::Command(_)
-            | Interface::Directory(_)
-            | Interface::Dated { .. } => image.drawing(package.component),
-            Interface::Reducing | Interface::Named { .. } => image.reducing(package.component),
-        }
-        .map_err(|_| Reason::Crashed)?;
+        let worker = super::installation::launch(image, &package).map_err(|_| Reason::Crashed)?;
         drop(turn);
         if self.check_start().is_err()
             || !self
@@ -983,7 +978,7 @@ impl Runner {
             let timed_out = reply
                 .as_ref()
                 .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut);
-            let late_drawing = timed_out && self.copy.interface != Interface::Highlight;
+            let late_drawing = timed_out && !self.copy.request.beside;
             let disconnected = reply.as_ref().is_err_and(|e| {
                 matches!(
                     e.kind(),
@@ -992,7 +987,7 @@ impl Runner {
             });
             if reply.is_err()
                 && !timed_out
-                && (!disconnected || retried || self.copy.interface != Interface::Highlight)
+                && (!disconnected || retried || !self.copy.request.beside)
             {
                 return worker.shutdown().map(|()| Reason::Crashed);
             }
@@ -1058,9 +1053,9 @@ impl Runner {
     fn take(&self) -> Option<(Arc<()>, Question, bool)> {
         let mut page = self.page.lock().unwrap();
         while page.phase == Phase::On && self.current(&page) {
-            let visible = match self.copy.interface {
-                Interface::Highlight => page.looking.is_some_and(&self.looking),
-                Interface::Command(_) => {
+            let visible = match &self.copy.request {
+                r if r.beside => page.looking.is_some_and(&self.looking),
+                r if r.answer => {
                     if !page.questions.is_empty()
                         && (!self.saved().enabled(&self.library, &self.copy)
                             || !self.library.matches(&self.copy)
@@ -1070,11 +1065,9 @@ impl Runner {
                     }
                     self.saved.choices.rights.submit == Some(true) && !page.revoked
                 }
-                Interface::Directory(_) => self.directory_current(&page),
-                Interface::Dated { .. } => self.calendar_current(&page),
-                Interface::Drawing | Interface::Reducing | Interface::Named { .. } => {
-                    self.saved.choices.rights.pane && !page.revoked
-                }
+                r if r.rights.people || r.rights.channels => self.directory_current(&page),
+                r if r.rights.local_date => self.calendar_current(&page),
+                _ => self.saved.choices.rights.reads_records() && !page.revoked,
             };
             if visible
                 && let Some((question, state)) = page

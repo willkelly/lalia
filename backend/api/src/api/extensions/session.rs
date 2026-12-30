@@ -66,8 +66,9 @@ impl ExtensionChoicesDto {
             channel: channel.into(),
             read: rights.read,
             mark: rights.mark,
-            pane: rights.pane,
-            dated: rights.dated,
+            random: rights.random,
+            local_date: rights.local_date,
+            records: rights.records,
             submit: rights.submit,
             post_answer: rights.post_answer,
             sources: rights.sources,
@@ -97,8 +98,9 @@ impl ExtensionChoicesDto {
             rights: Rights {
                 read: self.read,
                 mark: self.mark,
-                pane: self.pane,
-                dated: self.dated,
+                random: self.random,
+                local_date: self.local_date,
+                records: self.records,
                 submit: self.submit,
                 post_answer: self.post_answer,
                 sources: self.sources,
@@ -689,7 +691,7 @@ impl Panel {
     ) -> Result<(), ChangeError> {
         // Only a pane has a space allowance. An enabled marking filter
         // still needs the ordinary save and retirement path.
-        if !choices.on || !(choices.pane || choices.dated.is_some_and(|d| d.save)) {
+        if !choices.on || !choices.records.is_some_and(|d| d.save) {
             return self.edit_rights(decision, choices).map(drop);
         }
         self.with(|dialog, rt| {
@@ -794,32 +796,31 @@ pub(in crate::api) fn observe(
     channels: &lalia_node::sync::app::Channels,
 ) -> Vec<ExtensionFrameDto> {
     use lalia_node::sync::readers::ReaderKind;
-    use lalia_release::package::Interface;
     let Some(controls) = &rt.extensions else {
         return vec![];
     };
     let (runs, waiting) = controls.runner.snapshot();
     let mut frames = Vec::with_capacity(runs.len() + waiting.len());
     for run in runs {
-        let warning = match (run.chat, run.copy.interface) {
-            (None, _) => {
+        let warning = match run.chat {
+            None => {
                 run.offer_directory(channels);
                 None
             }
-            (Some(chat), Interface::Highlight) => {
+            Some(chat) if run.copy.request.beside => {
                 run.offer(
                     looking.contains(&chat).then_some(number),
                     messages(reader, chat),
                 );
                 None
             }
-            (Some(chat), Interface::Dated { .. }) => {
+            Some(chat) if run.copy.request.rights.local_date => {
                 ReaderWarningDto::for_channel(&rt.node, chat, ReaderKind::Dated)
             }
-            (Some(chat), Interface::Drawing | Interface::Reducing | Interface::Named { .. }) => {
+            Some(chat) if run.copy.request.rights.read_own => {
                 ReaderWarningDto::for_channel(&rt.node, chat, ReaderKind::Lists)
             }
-            (Some(_), Interface::Directory(_) | Interface::Command(_)) => None,
+            Some(_) => None,
         };
         if let Ok(frame) = run.frame(&reader.extension_views, warning) {
             frames.push(frame);

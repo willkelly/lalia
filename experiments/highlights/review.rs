@@ -173,7 +173,7 @@ fn review_separates_the_poster_the_key_and_the_package(tc: TestCase) {
             "incoming digest"
         );
         assert!(text.contains("No access granted. Installation is unavailable."));
-        assert!(text.contains("Requested access (read+mark): read new eligible text"));
+        assert!(text.contains("Requested access (shown-text mark): read new eligible text"));
         assert!(text.contains("mention and reply facts in one chat, and suggest a local mark."));
         assert!(text.contains("Lalia decides what rings."));
         assert_eq!(

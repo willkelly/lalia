@@ -22,7 +22,7 @@ def replace(source, old, new):
 
 def siblings(folder, commands=False):
     header = (passive.ROOT / "backend/release/vectors/list.txt").read_bytes().splitlines()
-    plain = (installation.HERE / "list.wat").read_bytes()
+    plain = (installation.HERE / "reducing-list.wat").read_bytes()
     # The check and ordinary draws succeed. A width of 333 traps inside
     # the signed guest, without any way to alter the sealed worker.
     trap = replace(plain, b"(call $skip (i32.const 6))", b"""
@@ -37,7 +37,7 @@ def siblings(folder, commands=False):
 
         guests = [("notes", trap), ("tasks", plain), ("errands", plain)]
         if commands:
-            header[2:4] = [b"lalia:chat/command", b"submit:units"]
+            header[2:4] = [b"answer command:units", b"argument post"]
             echo = (installation.HERE / "echo.wat").read_bytes()
             # Trap only on an explicit "!" in this disposable test package.
             echo = replace(echo, b"(memory.copy", b"""
@@ -48,8 +48,10 @@ def siblings(folder, commands=False):
                       ("mirror", echo),
                       ("dice", (installation.HERE / "dice.wat").read_bytes())]
         for name, body in guests:
+            if name == "mirror":
+                header[3] = b"argument"
             if name == "dice":
-                header[3] = b"submit:roll+random+post"
+                header[2:4] = [b"answer command:roll", b"argument random post"]
             publisher = name + "-publisher" if commands else "publisher"
             if not (Path(tmp) / publisher).exists():
                 keygen("-t", "ed25519", "-N", "", "-C", "", "-f", publisher)
@@ -72,14 +74,9 @@ def test_api(folder, messages, pins, commands):
     shutil.copytree(passive.ROOT / "backend/api/src", src)
     dialog = src / "api/packages/dialog"
     path = dialog / "installation.rs"
-    test = "hex::encode(self.pin) == expected"
-    if commands:
-        test = "let expected = match self.interface"
-        path.write_text(replace(path.read_text(), test,
-                                f"if matches!(hex::encode(self.pin).as_str(), {pins}) {{ return true; }}\n" + test))
-    else:
-        path.write_text(replace(path.read_text(), test,
-                                test + f" || matches!(hex::encode(self.pin).as_str(), {pins})"))
+    test = "pub(crate) fn pinned(&self) -> bool {"
+    path.write_text(replace(path.read_text(), test,
+                            test + f"\nif matches!(hex::encode(self.pin).as_str(), {pins}) {{ return true; }}"))
     with (src / "lib.rs").open("a") as lib:
         lib.write("""
 use std::sync::mpsc::{SyncSender, Receiver};
@@ -218,6 +215,11 @@ fn draw(id: &str, block: &mut [u8]) -> std::io::Result<()> {
 }
 """)
     source = replace(source, fill, "draw(&id, block)")
+    # Plant the old decoder fault only in a separate disposable process.
+    source = replace(source, "command::Request::new(&argument, sizing)", """
+        command::Request::new(&argument, if std::env::args().nth(3).as_deref() == Some("fault") {
+            random
+        } else { sizing })""")
     post = "let outcome = match node"
     source = replace(source, post, """
         cut("before");
@@ -311,7 +313,14 @@ def verify_rolls(app, folder):
     subprocess.run(["taskset", "-c", cpu, app, "--commands", "turns"], cwd=folder, check=True)
     profile.rename(folder / "turns")
     shutil.copytree(saved, profile)
-    for mode, windows, committed in [("before", [12], []), ("after", [13], [13]),
+    fault = subprocess.run([app, "--commands", "declined", "fault"], cwd=folder,
+                           stdin=subprocess.DEVNULL, capture_output=True)
+    assert fault.returncode == 101 and b"declined random must stay private: Changed" in fault.stderr, fault
+    print("SHOWN declined-random-crash: parallel.rs")
+    profile.rename(folder / "fault")
+    shutil.copytree(saved, profile)
+    for mode, windows, committed in [("declined", [], []),
+                                     ("before", [12], []), ("after", [13], [13]),
                                      ("oversize", [], []), ("overrun", [15], []),
                                      ("exhaust", [16], []), ("retry", [17], [17]),
                                      (None, [7, 8, 9, 10, 11, 18, 30], [8, 9, 10])]:
@@ -342,8 +351,8 @@ def verify_rolls(app, folder):
                 raise
             assert child.wait() == (-signal.SIGKILL if cut else 0)
         assert draws.issuperset(map(action, windows))
-        private_help = 12 if mode is None else 0
-        assert calls == {"sizing": len(windows) + (mode == "oversize") + private_help,
+        private = {None: 12, "declined": 2, "oversize": 1}.get(mode, 0)
+        assert calls == {"sizing": len(windows) + private,
                          "rolling": len(windows) + (mode == "retry")}, calls
         if cut:
             subprocess.run(args + ["reopen-" + mode], cwd=folder, check=True)
@@ -352,7 +361,7 @@ def verify_rolls(app, folder):
             records = dict(db.execute("SELECT action_id, event FROM sent"))
             expected = {"units", "mirror", "dice"} | set(map(action, committed))
             if mode is None:
-                expected.update(["post-0", "post-1", "erase-roll"])
+                expected.update(["post-0", "post-1", "erase-roll", action(45)])
             assert records.keys() == expected
             signed = [r[0] for r in db.execute("SELECT event FROM sync_records WHERE kind=0")]
             assert sorted(signed) == sorted(event for key, event in records.items() if key != action(9))

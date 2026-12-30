@@ -243,7 +243,7 @@ impl Panel {
 
 #[cfg(feature = "highlight-trial")]
 impl Panel {
-    /// Request read+mark for one ordered set. Replaces any prior approval.
+    /// Request shown text and local marks for one ordered set. Replaces any prior approval.
     pub fn permission(&self, chat: AudienceId, names: &[&str]) -> io::Result<Approval> {
         self.with(|dialog, rt| {
             if names.len() > super::highlight::MAX_FILTERS {

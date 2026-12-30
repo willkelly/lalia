@@ -472,7 +472,7 @@ impl History {
                         )
                     })
                     .into(),
-                wire::Places::new(),
+                wire::Places::default(),
             ),
             credit: credit::Saved::default(),
             features: features::Copied::default(),
@@ -537,6 +537,7 @@ impl History {
             self.disconnect(t).await;
         }
         self.check_order();
+        self.peers[i].wiring.introductions();
         // What the file held until now, with the event of each entry.
         let held: BTreeMap<_, _> = self
             .originals
@@ -558,6 +559,7 @@ impl History {
         let mut known = BTreeSet::new();
         self.closed(i, t, |db, places| {
             copy.files.put_back(places);
+            places.restored();
             known = files::known(db, &held_files.stored);
         })
         .await;

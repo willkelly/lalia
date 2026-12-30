@@ -3,7 +3,7 @@
 use super::*;
 use lalia_core::sync::Inclusion;
 use lalia_node::sync::Observation as O;
-use lalia_proto::sync::discovery::Recovery;
+use lalia_proto::sync::discovery::{Recovery, Reply};
 use lalia_proto::sync::pair::{
     Binding, Demand, Effect, Event as Input, Reason, Stage, Start, State,
 };
@@ -20,16 +20,28 @@ pub(super) struct Process {
     pub(super) disk: disk::Disk,
     pub(super) released: disk::Released,
     live: Arc<Mutex<Live>>,
-    places: Arc<Mutex<Places>>,
 }
 
-/// The version of each member list that a device saved, with the last place of
-/// each chat then. Its writer notes it in the same step.
-pub(super) type Places = Vec<(u64, BTreeMap<Room, i64>)>;
+/// What belongs to the store across restarts.
+#[derive(Clone, Default)]
+pub(super) struct Places {
+    /// The last place of each chat when the writer saved each member list.
+    lists: Vec<(u64, BTreeMap<Room, i64>)>,
+    /// Who introduced this witness. None means it came with a restored copy.
+    given: BTreeMap<(AudienceId, EntryHash), Option<DeviceId>>,
+}
+
+impl Places {
+    pub(super) fn restored(&mut self) {
+        self.given.values_mut().for_each(|giver| *giver = None);
+    }
+}
 
 /// What a test reads while the node still runs.
-#[derive(Default)]
 struct Live {
+    before: trust::Trust,
+    offered: Option<(DeviceId, AudienceId, DeviceId, EntryHash)>,
+    places: Places,
     starts: usize,
     started: Starts,
     // Ended by a fault of this device.
@@ -60,13 +72,10 @@ impl Process {
         let local = node.device_id();
         let log = Arc::new(Mutex::new(Log::default()));
         let capture = log.clone();
-        let live = Arc::new(Mutex::new(Live::default()));
+        let live = Arc::new(Mutex::new(Live::new(node.trust().unwrap())));
         let count = live.clone();
         let asks = Asks::default();
         let last = asks.clone();
-        let first = node.trust().unwrap().roster().version();
-        let places = Arc::new(Mutex::new(vec![(first, BTreeMap::new())]));
-        let noted = places.clone();
         node.set_sync_observer(Some(Arc::new(move |fact| {
             count.lock().unwrap().record(&fact);
             // Only the serialized writer can access this buffer until
@@ -77,12 +86,6 @@ impl Process {
             log.push.record(local, &fact);
             log.lists.record(local, &fact);
             log.live.record(&fact);
-            if let O::Authority(store) = fact {
-                let read = store.sync().unwrap();
-                let highs = ROOMS.map(|r| (r, read.high_water(r.a()).unwrap()));
-                let version = read.trust().roster().version();
-                noted.lock().unwrap().push((version, highs.into()));
-            }
             if let Some(sample) = Fact::capture(fact) {
                 log.pairs.push(sample);
             }
@@ -96,32 +99,49 @@ impl Process {
             disk: disk::Disk::new(node),
             released: Default::default(),
             live,
-            places,
         }
     }
 
     pub(super) fn places(&self) -> Places {
-        self.places.lock().unwrap().clone()
+        self.live.lock().unwrap().places.clone()
+    }
+
+    pub(super) fn introductions(&self) -> BTreeMap<(AudienceId, EntryHash), Option<DeviceId>> {
+        let given = self.live.lock().unwrap().places.given.clone();
+        let mut seen = BTreeMap::new();
+        for (&(a, hash), &giver) in &given {
+            if let Some(peer) = giver {
+                assert!(self.local == id(1) || peer == id(1));
+                if let Some(other) = seen.insert((a, peer), hash) {
+                    panic!(
+                        "{peer:?} introduced {a:?} twice at {:?}: {other:?}, {hash:?}",
+                        self.local
+                    );
+                }
+            }
+        }
+        given
     }
 
     /// The table that this start opened has these places from before. Its last
     /// list must be the one that the device found now. After a loss there are
     /// none, and the device begins with the one that it found.
     pub(super) fn go_on(&self, before: Places) {
-        let mut places = self.places.lock().unwrap();
-        let Some(&(last, _)) = before.last() else {
+        let places = &mut self.live.lock().unwrap().places;
+        let Some(&(last, _)) = before.lists.last() else {
             return;
         };
-        assert_eq!(last, places[0].0, "a member list that nobody noted");
+        assert_eq!(last, places.lists[0].0, "a member list that nobody noted");
         let now = std::mem::replace(&mut *places, before);
-        places.extend(now.into_iter().skip(1));
+        assert!(now.given.is_empty(), "connected before reopening");
+        places.lists.extend(now.lists.into_iter().skip(1));
     }
 
     /// The member list that the device had when it saved what stands here.
     pub(super) fn list_at(&self, r: Room, sequence: i64) -> u64 {
-        let places = self.places.lock().unwrap();
+        let places = &self.live.lock().unwrap().places;
         let high = |highs: &BTreeMap<Room, i64>| highs.get(&r).copied().unwrap_or(0);
-        let mut before = places.iter().rev();
+        let mut before = places.lists.iter().rev();
         before.find(|(_, highs)| high(highs) < sequence).unwrap().0
     }
 
@@ -184,8 +204,50 @@ impl Process {
 }
 
 impl Live {
+    fn new(before: trust::Trust) -> Self {
+        let first = before.roster().version();
+        Self {
+            before,
+            offered: None,
+            places: Places {
+                lists: vec![(first, BTreeMap::new())],
+                given: BTreeMap::new(),
+            },
+            starts: 0,
+            started: Starts::new(),
+            broke: BTreeSet::new(),
+            done: BTreeSet::new(),
+            peer_failed: false,
+        }
+    }
+
     fn record(&mut self, fact: &O<'_>) {
-        if let O::PairInput(_, pair, _, Input::Ended(b, Some(Reason::Local))) = fact
+        // The writer commits immediately after Reply under the same lock.
+        // Rejection or any intervening observation ends the offer.
+        let offered = self.offered.take();
+        if let O::Reply(h, Ok(Reply::Introduce(event))) = fact
+            && let Event::Introduce {
+                audience,
+                attestation,
+                ..
+            } = event.as_ref()
+        {
+            let hash = entry_envelope_hash(attestation);
+            self.offered = Some((h.peer, *audience, attestation.signer, hash));
+        } else if let O::Authority(store) = fact {
+            let read = store.sync().unwrap();
+            let after = read.trust();
+            if let Some((peer, a, signer, hash)) = offered
+                && self.before.membership_winner(a, signer, None) != Some(hash)
+                && after.membership_winner(a, signer, None) == Some(hash)
+            {
+                self.places.given.entry((a, hash)).or_insert(Some(peer));
+            }
+            self.before.clone_from(after);
+            let highs = ROOMS.map(|r| (r, read.high_water(r.a()).unwrap()));
+            let version = after.roster().version();
+            self.places.lists.push((version, highs.into()));
+        } else if let O::PairInput(_, pair, _, Input::Ended(b, Some(Reason::Local))) = fact
             && pair.current(*b)
         {
             self.broke.insert(b.id);

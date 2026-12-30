@@ -1,10 +1,36 @@
 use super::*;
 use crate::api::extension_window::ExtensionSourcesDto as Grant;
-use lalia_release::package::{Interface, Sources};
+use lalia_release::package::Request;
 
-fn directory(request: Sources) -> Details {
+#[test]
+fn unimplemented_questions_never_share_a_worker_or_a_grant() {
+    let save = "read-own save-on-press";
+    assert!(supported(
+        &Request::parse("pane:home format:1:0,1,2,3,4,4294967295 cleanup", save).unwrap()
+    ));
+    for (places, rights) in [
+        ("card", "read-card share"),
+        ("pane:x", "people"),
+        ("pane:home beside", "people shown-text mark"),
+        ("pane:home answer command:y", "argument channels"),
+        ("pane:home format:1:1", "read-own people"),
+        ("pane:home format:1:1 format:2:2", "read-own"),
+        ("pane:home format:1:0,1,3 cleanup", save),
+        ("pane:home format:2:0,1,2,3,4,4294967295 cleanup", save),
+        ("pane:home format:1:0", "read-own random"),
+        (
+            "pane:home format:2:0,2",
+            "read-own local-date save-on-press",
+        ),
+        ("pane:home", "people local-date"),
+    ] {
+        assert!(!supported(&Request::parse(places, rights).unwrap()));
+    }
+}
+
+fn directory(rights: &str) -> Details {
     Details {
-        interface: Interface::Directory(request),
+        request: Request::parse("pane:home", rights).unwrap().into(),
         name: "directory".into(),
         publisher: "Mina".into(),
         package: [b"publisher".as_slice(), b"directory"].concat(),
@@ -28,21 +54,15 @@ fn choices(grant: Grant) -> Choices {
 
 #[test]
 fn directory_grants_require_their_own_names_and_signed_request() {
-    for request in [
-        Sources::People { presence: true },
-        Sources::Channels { unread: true },
-        Sources::Both {
-            presence: false,
-            unread: true,
-        },
-        Sources::Both {
-            presence: true,
-            unread: false,
-        },
-        Sources::Both {
-            presence: true,
-            unread: true,
-        },
+    for (request, masks) in [
+        ("people presence", &[1, 3][..]),
+        ("channels unread", &[4, 12]),
+        ("people channels unread", &[1, 4, 5, 12, 13]),
+        ("people presence channels", &[1, 3, 4, 5, 7]),
+        (
+            "people presence channels unread",
+            &[1, 3, 4, 5, 7, 12, 13, 15],
+        ),
     ] {
         let copy = directory(request);
         for mask in 0..16 {
@@ -52,31 +72,21 @@ fn directory_grants_require_their_own_names_and_signed_request() {
                 channels: mask & 4 != 0,
                 unread: mask & 8 != 0,
             };
-            let allowed = match request {
-                Sources::People { .. } => matches!(mask, 1 | 3),
-                Sources::Channels { .. } => matches!(mask, 4 | 12),
-                Sources::Both {
-                    presence: false, ..
-                } => matches!(mask, 1 | 4 | 5 | 12 | 13),
-                Sources::Both { unread: false, .. } => matches!(mask, 1 | 3 | 4 | 5 | 7),
-                Sources::Both { .. } => matches!(mask, 1 | 3 | 4 | 5 | 7 | 12 | 13 | 15),
-            };
+            let allowed = masks.contains(&mask);
             let mut selected = choices(grant);
             assert_eq!(selected.check(&copy).is_ok(), allowed, "{request:?} {mask}");
             selected.on = false;
             assert_eq!(selected.check(&copy).is_ok(), allowed || mask == 0);
         }
-        let selected = choices(request.into());
-        for interface in [
-            Interface::Drawing,
-            Interface::Reducing,
-            Interface::Named { clean_list: true },
-            Interface::Highlight,
+        let selected = choices(copy.request.rights.into());
+        for request in [
+            Request::parse("pane:home format:1:1", "read-own").unwrap(),
+            Request::parse("beside", "shown-text mark").unwrap(),
         ] {
             assert!(
                 selected
                     .check(&Details {
-                        interface,
+                        request: request.into(),
                         ..copy.clone()
                     })
                     .is_err()
@@ -92,7 +102,7 @@ fn directory_grants_require_their_own_names_and_signed_request() {
                 ..selected.rights
             },
             Rights {
-                pane: true,
+                random: true,
                 ..selected.rights
             },
         ] {
@@ -123,9 +133,9 @@ fn start_failure_and_an_explicit_off_in_both_orders() {
     let library = Library::open(&dir.path().join("library")).unwrap();
     let network = NetworkId::from_bytes([1; 32]);
     let device = DeviceId::from_bytes([2; 32]);
-    let request = Sources::People { presence: true };
+    let request = "people presence";
     let copy = directory(request);
-    let start = Saved::new(network, device, &copy, choices(request.into())).unwrap();
+    let start = Saved::new(network, device, &copy, choices(copy.request.rights.into())).unwrap();
     let mut off = start.clone();
     off.choices.on = false;
     library.save(&copy, &off).unwrap();
@@ -186,12 +196,9 @@ fn directory_permissions_are_local_and_loss_clears_both_sources() {
     let library = Library::open(&dir.path().join("library")).unwrap();
     let network = NetworkId::from_bytes([1; 32]);
     let device = DeviceId::from_bytes([2; 32]);
-    let request = Sources::Both {
-        presence: true,
-        unread: true,
-    };
+    let request = "people presence channels unread";
     let copy = directory(request);
-    let mut selected = choices(request.into());
+    let mut selected = choices(copy.request.rights.into());
     selected.rights.sources.as_mut().unwrap().unread = false;
     let record = Saved::new(network, device, &copy, selected).unwrap();
     library.save(&copy, &record).unwrap();
@@ -257,56 +264,24 @@ fn shorter_source_grants_default_to_denied_and_keep_their_bytes() {
 }
 
 #[test]
-fn existing_channel_grants_keep_their_exact_encoding() {
-    #[derive(Encode)]
-    struct Original {
-        #[n(0)]
-        chat: AudienceId,
-        #[n(1)]
-        rights: (bool, bool, bool),
-        #[n(4)]
-        on: bool,
-        #[n(5)]
-        space_bytes: u64,
-    }
-    let chat = AudienceId::from_bytes([0; 32]);
-    for (read, mark, pane) in [(true, true, false), (false, false, true)] {
-        let old = encode_cbor(&Original {
-            chat,
-            rights: (read, mark, pane),
-            on: true,
-            space_bytes: MB,
-        })
-        .unwrap();
-        let current: Choices = decode_cbor(&old).unwrap();
-        assert_eq!(current.chat, Some(chat));
-        assert_eq!(
-            current.rights,
-            Rights {
-                read,
-                mark,
-                pane,
-                sources: None,
-                dated: None,
-                submit: None,
-                post_answer: false,
-            }
-        );
-        assert_eq!(encode_cbor(&current).unwrap(), old);
+fn old_trial_grants_cannot_enable_new_rights() {
+    for flags in [(true, true, false), (false, false, true)] {
+        assert!(decode_cbor::<Rights>(&encode_cbor(&flags).unwrap()).is_err());
     }
 }
 
 #[test]
 fn only_the_reviewed_channel_can_grant_submission_without_other_access() {
-    use lalia_release::package::CommandWord;
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(&dir.path().join("library")).unwrap();
     let network = NetworkId::from_bytes([1; 32]);
     let device = DeviceId::from_bytes([2; 32]);
     let copy = Details {
-        interface: Interface::Command(CommandWord::new("units").unwrap()),
+        request: Request::parse("answer command:units", "argument")
+            .unwrap()
+            .into(),
         pane: None,
-        ..directory(Sources::Channels { unread: false })
+        ..directory("channels")
     };
     let rights = Rights {
         submit: Some(true),
@@ -321,12 +296,26 @@ fn only_the_reviewed_channel_can_grant_submission_without_other_access() {
         on: true,
     };
     let record = Saved::new(network, device, &copy, choices).unwrap();
-    let mut word = CommandWord::new("roll").unwrap();
-    word.random_post = true;
     let dice = Details {
-        interface: Interface::Command(word),
+        request: Request::parse("answer command:roll", "argument random post")
+            .unwrap()
+            .into(),
         ..copy.clone()
     };
+    for random in [true, false] {
+        for post_answer in [true, false] {
+            let grant = Choices {
+                rights: Rights {
+                    random,
+                    post_answer,
+                    ..rights
+                },
+                ..choices
+            };
+            assert!(grant.check(&dice).is_ok());
+            assert_eq!(grant.check(&copy).is_ok(), !random && !post_answer);
+        }
+    }
     let posting = Rights {
         post_answer: true,
         ..rights
@@ -360,7 +349,7 @@ fn only_the_reviewed_channel_can_grant_submission_without_other_access() {
             ..rights
         },
         Rights {
-            pane: true,
+            random: true,
             ..rights
         },
         Rights {
@@ -368,7 +357,7 @@ fn only_the_reviewed_channel_can_grant_submission_without_other_access() {
             ..rights
         },
         Rights {
-            dated: Some(ExtensionDatedAccessDto::default()),
+            records: Some(ExtensionRecordAccessDto::default()),
             ..rights
         },
     ] {
@@ -400,7 +389,7 @@ fn only_the_reviewed_channel_can_grant_submission_without_other_access() {
     assert!(
         choices
             .check(&Details {
-                interface: Interface::Highlight,
+                request: Request::parse("beside", "shown-text mark").unwrap().into(),
                 ..copy.clone()
             })
             .is_err()
@@ -424,12 +413,22 @@ fn dated_grants_bind_channel_format_and_both_reviewed_rights() {
     let device = DeviceId::from_bytes([2; 32]);
     for requested in [false, true] {
         let copy = Details {
-            interface: Interface::Dated { save: requested },
-            ..directory(Sources::Channels { unread: false })
+            request: Request::parse(
+                "pane:home format:2:0,1,2",
+                if requested {
+                    "read-own local-date save-on-press"
+                } else {
+                    "read-own local-date"
+                },
+            )
+            .unwrap()
+            .into(),
+            ..directory("channels")
         };
         for (read, save) in [(false, false), (true, false), (false, true), (true, true)] {
             let rights = Rights {
-                dated: Some(ExtensionDatedAccessDto { read, save }),
+                records: Some(ExtensionRecordAccessDto { read, save }),
+                local_date: true,
                 ..Rights::default()
             };
             let selected = Choices {
@@ -453,7 +452,7 @@ fn dated_grants_bind_channel_format_and_both_reviewed_rights() {
                     ..rights
                 },
                 Rights {
-                    pane: true,
+                    random: true,
                     ..rights
                 },
                 Rights {
@@ -461,7 +460,7 @@ fn dated_grants_bind_channel_format_and_both_reviewed_rights() {
                     ..rights
                 },
                 Rights {
-                    pane: true,
+                    random: true,
                     ..Rights::default()
                 },
             ] {
@@ -486,12 +485,13 @@ fn dated_grants_bind_channel_format_and_both_reviewed_rights() {
             let lost = saved().unwrap();
             assert!(!lost.choices.on);
             assert!(!lost.choices.rights.enabled());
+            assert!(!lost.choices.rights.local_date);
             assert_eq!(
-                lost.choices.rights.dated,
-                Some(ExtensionDatedAccessDto::default())
+                lost.choices.rights.records,
+                Some(ExtensionRecordAccessDto::default())
             );
             assert!(record.switch(&library, &copy, true, None).is_err());
-            record.format = FORMAT;
+            record.format = 1;
             library.save(&copy, &record).unwrap();
             assert!(saved().is_none());
         }

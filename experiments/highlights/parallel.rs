@@ -218,13 +218,17 @@ fn main() {
             .unwrap();
         let choices = ExtensionChoicesDto {
             channel: chat.clone(),
-            dated: None,
+            records: (!commands).then_some(ExtensionRecordAccessDto {
+                read: true,
+                save: true,
+            }),
             submit: commands.then_some(true),
             post_answer: name == "dice" && std::env::args().nth(2).is_some(),
             sources: None,
             read: false,
             mark: false,
-            pane: !commands,
+            local_date: false,
+            random: name == "dice" && std::env::args().nth(2).as_deref() != Some("declined"),
             space_mb: if commands { 0 } else { 50 },
             on: false,
         };
@@ -242,7 +246,7 @@ fn main() {
             let copy = install("dice");
             page.switch(&copy, true);
             let run = page.until("dice", WaitingOpen, None);
-            let request = ExtensionSubmissionDto {
+            let request = |submission, argument: &str, retry| ExtensionSubmissionDto {
                 window: format!(
                     "{:032x}",
                     match mode.as_str() {
@@ -252,19 +256,32 @@ fn main() {
                         "overrun" => 15,
                         "exhaust" => 16,
                         "retry" => 17,
+                        "declined" => 31,
                         _ => unreachable!(),
                     }
                 ),
-                submission: 1,
+                submission,
                 grant: run.grant,
-                copy,
-                channel: chat,
-                argument: Some("4d6".into()),
+                copy: copy.clone(),
+                channel: chat.clone(),
+                argument: Some(argument.into()),
                 post_answer: true,
-                retry: false,
+                retry,
             };
-            let result = page.rt.block_on(submit_extension_command(id, request));
+            let call = |r| page.rt.block_on(submit_extension_command(id, r));
+            let result = call(request(1, "4d6", false));
             match mode.as_str() {
+                "declined" => {
+                    assert!(!run.choices.random && run.choices.post_answer);
+                    let notice = result.expect("declined random must stay private").unwrap();
+                    assert_eq!(notice.posted, None);
+                    assert!(notice.lines[0].contains("Use random numbers"));
+                    assert_eq!(page.until("dice", On, None).grant, run.grant);
+                    assert!(call(request(1, "4d6", true)).is_err());
+                    let help = call(request(2, "help", false)).unwrap().unwrap();
+                    assert_eq!(help.posted, None);
+                    assert_eq!(help.lines, ["Write it like 4d6"]);
+                }
                 "before" | "after" => panic!("missed {mode} cut"),
                 "retry" => assert_eq!(result.unwrap().unwrap().posted, Some(true)),
                 _ => assert!(result.is_err()),
@@ -580,7 +597,7 @@ fn cards(
         channel: chat.to_owned(),
         copy: run.copy.clone(),
         argument: text.map(str::to_owned),
-        post_answer: false,
+        post_answer: run.choices.post_answer,
         retry: false,
     };
     let call = |request| rt.block_on(submit_extension_command(id, request));
@@ -686,10 +703,21 @@ fn cards(
     rolls(page, chat, &dice);
     page.switch(&units, false);
     assert!(call(ask(&a, 1, 5, Some("1 km"))).is_err());
+    let settings = page.settings(&units);
+    let mut choices = settings.choices.unwrap();
+    assert!(units.requests_post && !units.requests_random && !choices.random);
+    choices.post_answer = true;
+    change_extension(id, page.panel, settings.decision.unwrap(), choices).unwrap();
     page.switch(&units, true);
     assert!(call(ask(&a, 1, 6, Some("1 km"))).is_err());
     let new = page.until("units", WaitingOpen, None);
     assert_ne!(new.grant, a.grant);
+    let post = || call(ask(&new, 45, 1, Some("1 km")));
+    assert_eq!(post().unwrap().unwrap().posted, Some(true));
+    assert!(post().is_err());
+    page.switch(&units, false);
+    page.switch(&units, true);
+    let new = page.until("units", WaitingOpen, None);
     let occupied = Filters::reserve(WORKER_LIMIT).unwrap();
     let mut lost = pin!(submit_extension_command(id, ask(&new, 1, 7, Some("9 km"))));
     assert!(

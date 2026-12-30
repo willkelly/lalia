@@ -1957,11 +1957,8 @@ impl History {
         }
     }
     fn count_deliveries(&self, totals: &mut Seen) {
-        let mut witnesses = BTreeMap::<_, usize>::new();
         for p in &self.peers {
-            // The hub asks each one that offers the chat. Two can answer
-            // before it knows the chat, each with another witness.
-            let givers = if p.seed == 1 { self.peers.len() - 1 } else { 1 };
+            let given = p.wiring.introductions();
             for &(r, hash) in self.originals.keys() {
                 if !p.model.reads(r, p.seed) {
                     continue;
@@ -1974,20 +1971,20 @@ impl History {
                     continue;
                 }
                 let again = self.restored.begun_again(p.seed);
+                let removed = self.removed.get(&(p.seed, r, hash));
                 if (self.learning() && p.seed == 3 || again)
                     && record.kind == Kind::Attestation
                     && record.origin.is_none()
+                    && removed.is_none_or(|old| old.origin.is_none())
                 {
                     if own {
                         // Its own word, which it gives again.
                         continue;
                     }
                     // It came with the DM itself, on the network stream.
-                    let given = witnesses.entry((p.seed, r)).or_default();
-                    *given += 1;
                     assert!(
-                        r.dm() && *given <= givers,
-                        "{given} introductions of {r:?} by {givers} at device {}",
+                        r.dm() && given.contains_key(&(r.a(), hash)),
+                        "unexplained witness {hash:?} of {r:?} at {}",
                         p.seed
                     );
                     totals.count(seen::LEARNED);
@@ -1999,7 +1996,7 @@ impl History {
                 }
                 // A relisting is a fresh local inclusion. Count the first
                 // committed transmission exactly once, from its saved origin.
-                let origin = if let Some(old) = self.removed.get(&(p.seed, r, hash)) {
+                let origin = if let Some(old) = removed {
                     assert!(record.origin.is_none());
                     old.origin.unwrap()
                 } else if let Some(w) = &self.damaged

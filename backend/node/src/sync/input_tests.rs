@@ -421,7 +421,7 @@ async fn list_cleanup_and_save_need_two_places_in_the_minute() {
         assert!(bytes >= limit - limit / 5 && bytes < limit);
         let reading = grant.reading().unwrap();
         let action = AppAction::rename(root, "Sunday".into()).unwrap();
-        let save = || grant.save_list(reading, format!("save-{filled}"), action.clone());
+        let save = || grant.save_press(reading, format!("save-{filled}"), action.clone(), true);
         let (answer, _) = save().await.unwrap();
         assert!(matches!(
             answer.outcome,
@@ -495,7 +495,7 @@ async fn queued_list_cleanup_requires_the_same_history_and_permission() {
         .click_at(
             grant.reading().unwrap(),
             "start".into(),
-            AppAction::NamedStart("Picnic".into()),
+            AppAction::titled("Picnic".into()).unwrap(),
         )
         .await
         .unwrap();
@@ -541,7 +541,7 @@ async fn queued_list_cleanup_requires_the_same_history_and_permission() {
     let originals = ids();
     // One short losing title costs more to erase than it frees.
     let (small, _) = grant
-        .save_list(reading, "small".into(), rename("Friday"))
+        .save_press(reading, "small".into(), rename("Friday"), true)
         .await
         .unwrap();
     assert!(!small.cleaned);
@@ -558,7 +558,7 @@ async fn queued_list_cleanup_requires_the_same_history_and_permission() {
     // Two losing titles would free space, but even the first root is
     // over this scan's evidence bound. Keep both and save normally.
     let (bounded, _) = grant
-        .save_list_with(reading, "bound".into(), rename("Thursday"), 0)
+        .save_press_with(reading, "bound".into(), rename("Thursday"), Some(0))
         .await
         .unwrap();
     assert!(!bounded.cleaned);
@@ -580,7 +580,7 @@ async fn queued_list_cleanup_requires_the_same_history_and_permission() {
             let (winner, stale) = tokio::join!(
                 biased;
                 queued.click("winner".into(), rename("Sunday")),
-                queued.save_list(reading, "stale".into(), rename("Saturday")),
+                queued.save_press(reading, "stale".into(), rename("Saturday"), true),
             );
             assert!(matches!(
                 winner.unwrap(),
@@ -599,7 +599,7 @@ async fn queued_list_cleanup_requires_the_same_history_and_permission() {
                 }
             ));
 
-            let mut late = pin!(queued.save_list(reading, "late".into(), rename("Monday")));
+            let mut late = pin!(queued.save_press(reading, "late".into(), rename("Monday"), true));
             assert!(
                 poll_fn(|cx| Poll::Ready(late.as_mut().poll(cx)))
                     .await
@@ -622,7 +622,12 @@ async fn queued_list_cleanup_requires_the_same_history_and_permission() {
     grant.revoke().unwrap();
     let grant = install(Limits { bytes: 1 });
     let (partial, _) = grant
-        .save_list(grant.reading().unwrap(), "fresh".into(), rename("July"))
+        .save_press(
+            grant.reading().unwrap(),
+            "fresh".into(),
+            rename("July"),
+            true,
+        )
         .await
         .unwrap();
     assert!(partial.cleaned);

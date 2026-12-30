@@ -85,6 +85,7 @@ impl Kit {
         } else {
             ("Start", AppAction::Start, 0, Vec::new())
         };
+        let body = lalia_proto::app::Body::encode(&body, &[]).unwrap();
         if matches!(action, AppAction::Start) {
             p.node
                 .acknowledge_readers(chat, lalia_node::sync::readers::ReaderKind::Lists)
@@ -191,6 +192,11 @@ impl Kit {
             if audience != chat || locked.contains(&key) {
                 continue;
             }
+            // A restored writer can reuse an App event for Chat. The
+            // winner then contributes neither an App root nor a notice.
+            if matches!(self.facts[&key].item, Some(Key(_, FeatureLabel::Chat, _))) {
+                continue;
+            }
             let id = Root {
                 audience,
                 device: message.device,
@@ -198,10 +204,45 @@ impl Kit {
                 hash,
             };
             if let Some(item) = self.app_item(key) {
-                shown.push(Operation { id, item });
+                shown.push(Operation {
+                    id,
+                    item,
+                    links: vec![],
+                });
             } else {
                 assert_eq!(node.app_preview(chat, id).unwrap(), Preview::Incomplete);
                 notice = true;
+            }
+        }
+        // The settled facts predict each link independently of the reader's
+        // lookup and of the grouping reference.
+        let originals: Vec<_> = shown
+            .iter()
+            .filter(|op| op.item.root.is_none())
+            .filter_map(|op| {
+                lalia_proto::app::Body::read(op.item.body.as_deref()?)?;
+                Some((op.id, op.item.package.clone()))
+            })
+            .collect();
+        for op in &mut shown {
+            if let Some(body) = op
+                .item
+                .body
+                .as_deref()
+                .and_then(|bytes| lalia_proto::app::Body::read(bytes))
+            {
+                op.links = body
+                    .links
+                    .into_iter()
+                    .map(|link| {
+                        (link != op.id
+                            && Some(link) != op.item.root
+                            && originals
+                                .iter()
+                                .any(|(id, package)| *id == link && *package == op.item.package))
+                        .then_some(link)
+                    })
+                    .collect();
             }
         }
         // The random history sends at most seven pairs and seven clicks. The separate

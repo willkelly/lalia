@@ -12,13 +12,34 @@
   pub field lalia_release::Manifest.list: [u8; 32]
   pub field lalia_release::Manifest.number: u64
   pub field lalia_release::Manifest.version: String
-  pub field lalia_release::package::CommandWord.random_post: bool
   pub field lalia_release::package::Package.component: &'a [u8]
-  pub field lalia_release::package::Package.interface: Interface
   pub field lalia_release::package::Package.name: &'a str
   pub field lalia_release::package::Package.pin: [u8; 32]
   pub field lalia_release::package::Package.publisher: &'a str
   pub field lalia_release::package::Package.publisher_key: [u8; 32]
+  pub field lalia_release::package::Package.request: Request
+  pub field lalia_release::package::Request.answer: bool
+  pub field lalia_release::package::Request.beside: bool
+  pub field lalia_release::package::Request.card: bool
+  pub field lalia_release::package::Request.cleanup: bool
+  pub field lalia_release::package::Request.command: Option<String>
+  pub field lalia_release::package::Request.formats: std::collections::BTreeMap<u32, std::collections::BTreeSet<u32>>
+  pub field lalia_release::package::Request.pane: Option<String>
+  pub field lalia_release::package::Request.rights: Rights
+  pub field lalia_release::package::Rights.argument: bool
+  pub field lalia_release::package::Rights.channels: bool
+  pub field lalia_release::package::Rights.local_date: bool
+  pub field lalia_release::package::Rights.mark: bool
+  pub field lalia_release::package::Rights.people: bool
+  pub field lalia_release::package::Rights.post: bool
+  pub field lalia_release::package::Rights.presence: bool
+  pub field lalia_release::package::Rights.random: bool
+  pub field lalia_release::package::Rights.read_card: bool
+  pub field lalia_release::package::Rights.read_own: bool
+  pub field lalia_release::package::Rights.save: bool
+  pub field lalia_release::package::Rights.share: bool
+  pub field lalia_release::package::Rights.shown: bool
+  pub field lalia_release::package::Rights.unread: bool
   variant lalia_release::Answer::BadSignature
   variant lalia_release::Answer::Newer { release: crate::manifest::Manifest, file: crate::manifest::File }
   variant lalia_release::Answer::NotForThisSystem { version: String }
@@ -44,21 +65,11 @@
   variant lalia_release::Refused::TooLarge
   variant lalia_release::Refused::UnknownKey
   variant lalia_release::Refused::Version
-  variant lalia_release::package::Interface::Command(CommandWord)
-  variant lalia_release::package::Interface::Dated { save: bool }
-  variant lalia_release::package::Interface::Directory(Sources)
-  variant lalia_release::package::Interface::Drawing
-  variant lalia_release::package::Interface::Highlight
-  variant lalia_release::package::Interface::Named { clean_list: bool }
-  variant lalia_release::package::Interface::Reducing
   variant lalia_release::package::Invalid::Digest
   variant lalia_release::package::Invalid::Header
   variant lalia_release::package::Invalid::Newer
   variant lalia_release::package::Invalid::Signature(signature::Refused)
   variant lalia_release::package::Invalid::Size
-  variant lalia_release::package::Sources::Both { presence: bool, unread: bool }
-  variant lalia_release::package::Sources::Channels { unread: bool }
-  variant lalia_release::package::Sources::People { presence: bool }
 impl Clone for lalia_release::Answer
 impl Clone for lalia_release::BadKeys
 impl Clone for lalia_release::Built
@@ -68,15 +79,12 @@ impl Clone for lalia_release::Manifest
 impl Clone for lalia_release::Refused
 impl Clone for lalia_release::Unreadable
 impl Clone for lalia_release::Versions
-impl Clone for lalia_release::package::CommandWord
-impl Clone for lalia_release::package::Interface
-impl Clone for lalia_release::package::Sources
+impl Clone for lalia_release::package::Request
+impl Clone for lalia_release::package::Rights
 impl Copy for lalia_release::BadKeys
 impl Copy for lalia_release::Refused
 impl Copy for lalia_release::Unreadable
-impl Copy for lalia_release::package::CommandWord
-impl Copy for lalia_release::package::Interface
-impl Copy for lalia_release::package::Sources
+impl Copy for lalia_release::package::Rights
 impl Debug for lalia_release::Answer
 impl Debug for lalia_release::BadKeys
 impl Debug for lalia_release::Built
@@ -87,11 +95,12 @@ impl Debug for lalia_release::Manifest
 impl Debug for lalia_release::Refused
 impl Debug for lalia_release::Unreadable
 impl Debug for lalia_release::Versions
-impl Debug for lalia_release::package::CommandWord
-impl Debug for lalia_release::package::Interface
 impl Debug for lalia_release::package::Invalid
 impl Debug for lalia_release::package::Package
-impl Debug for lalia_release::package::Sources
+impl Debug for lalia_release::package::Request
+impl Debug for lalia_release::package::Rights
+impl Default for lalia_release::package::Request
+impl Default for lalia_release::package::Rights
 impl Display for lalia_release::BadKeys
 impl Display for lalia_release::Unreadable
 impl Display for lalia_release::package::Invalid
@@ -101,10 +110,9 @@ impl Eq for lalia_release::File
 impl Eq for lalia_release::Manifest
 impl Eq for lalia_release::Refused
 impl Eq for lalia_release::Unreadable
-impl Eq for lalia_release::package::CommandWord
-impl Eq for lalia_release::package::Interface
 impl Eq for lalia_release::package::Invalid
-impl Eq for lalia_release::package::Sources
+impl Eq for lalia_release::package::Request
+impl Eq for lalia_release::package::Rights
 impl Error for lalia_release::BadKeys
 impl Error for lalia_release::Unreadable
 impl Error for lalia_release::package::Invalid
@@ -117,32 +125,29 @@ impl PartialEq for lalia_release::File
 impl PartialEq for lalia_release::Manifest
 impl PartialEq for lalia_release::Refused
 impl PartialEq for lalia_release::Unreadable
-impl PartialEq for lalia_release::package::CommandWord
-impl PartialEq for lalia_release::package::Interface
 impl PartialEq for lalia_release::package::Invalid
-impl PartialEq for lalia_release::package::Sources
+impl PartialEq for lalia_release::package::Request
+impl PartialEq for lalia_release::package::Rights
 impl StructuralPartialEq for lalia_release::Answer
 impl StructuralPartialEq for lalia_release::BadKeys
 impl StructuralPartialEq for lalia_release::File
 impl StructuralPartialEq for lalia_release::Manifest
 impl StructuralPartialEq for lalia_release::Refused
 impl StructuralPartialEq for lalia_release::Unreadable
-impl StructuralPartialEq for lalia_release::package::CommandWord
-impl StructuralPartialEq for lalia_release::package::Interface
 impl StructuralPartialEq for lalia_release::package::Invalid
-impl StructuralPartialEq for lalia_release::package::Sources
+impl StructuralPartialEq for lalia_release::package::Request
+impl StructuralPartialEq for lalia_release::package::Rights
 pub const lalia_release::package::MAX_LEN: usize
 pub enum lalia_release::Answer
 pub enum lalia_release::Failed
 pub enum lalia_release::Refused
-pub enum lalia_release::package::Interface
 pub enum lalia_release::package::Invalid
-pub enum lalia_release::package::Sources
 pub fn lalia_release::no_way_back() -> io::Result<()>
 pub fn lalia_release::open(object: &[u8], keys: &crate::keys::Keys) -> Result<crate::manifest::Manifest, Refused>
 pub fn lalia_release::package::header(publisher: &str, name: &str, component: &[u8]) -> Result<String, Invalid>
 pub fn lalia_release::package::inspect(object: &[u8]) -> Result<Package<'_>, Invalid>
 pub fn lalia_release::package::open(object: &[u8]) -> Result<Package<'_>, Invalid>
+pub fn lalia_release::package::signed_header(publisher: &str, name: &str, declarations: &str, rights: &str, component: &[u8]) -> Result<String, Invalid>
 pub fn lalia_release::package::valid_name(name: &str) -> bool
 pub lalia_release::Built::fn answer(self: &Self, object: &[u8], installed: Option<&Manifest>, system: &str) -> Answer
 pub lalia_release::Built::fn find(library: &[u8]) -> Option<Self>
@@ -157,12 +162,8 @@ pub lalia_release::Versions::fn mark_opened(self: &Self) -> io::Result<()>
 pub lalia_release::Versions::fn of(program: &Path) -> Option<Self>
 pub lalia_release::Versions::fn starter(self: &Self) -> PathBuf
 pub lalia_release::Versions::fn tidy(self: &Self) -> io::Result<fs::File>
-pub lalia_release::package::CommandWord::fn as_str(self: &Self) -> &str
-pub lalia_release::package::CommandWord::fn new(word: &str) -> Result<Self, Invalid>
-pub lalia_release::package::Interface::fn header(self: Self, publisher: &str, name: &str, component: &[u8]) -> Result<String, Invalid>
-pub lalia_release::package::Interface::fn open(self: Self, object: &[u8]) -> Result<Package<'_>, Invalid>
-pub lalia_release::package::Sources::fn channels(self: Self) -> Option<bool>
-pub lalia_release::package::Sources::fn people(self: Self) -> Option<bool>
+pub lalia_release::package::Request::fn parse(declarations: &str, rights: &str) -> Result<Self, Invalid>
+pub lalia_release::package::Rights::fn valid(self: Self) -> bool
 pub mod lalia_release
 pub mod lalia_release::package
 pub struct lalia_release::BadKeys
@@ -172,8 +173,9 @@ pub struct lalia_release::Keys
 pub struct lalia_release::Manifest
 pub struct lalia_release::Unreadable
 pub struct lalia_release::Versions
-pub struct lalia_release::package::CommandWord
 pub struct lalia_release::package::Package<'a>
+pub struct lalia_release::package::Request
+pub struct lalia_release::package::Rights
 pub use lalia_release::Answer (= answer::Answer)
 pub use lalia_release::BadKeys (= keys::BadKeys)
 pub use lalia_release::Built (= built::Built)

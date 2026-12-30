@@ -177,7 +177,7 @@ mixin _Calendar on _PaneState {
     final saving = value != null || action == _Action.remove;
     final draft = _draft;
     if (saving &&
-        (widget.run.choices.dated?.save != true || drawing.error != null)) {
+        (widget.run.choices.records?.save != true || drawing.error != null)) {
       return;
     }
     if (value != null &&
@@ -322,7 +322,7 @@ mixin _Calendar on _PaneState {
     ExtensionCalendarDto page,
   ) {
     final look = Look.of(context);
-    final save = widget.run.choices.dated?.save == true;
+    final save = widget.run.choices.records?.save == true;
     final month = monthOf(
       DateTime.utc(page.year, page.month).millisecondsSinceEpoch,
       utcOffset,

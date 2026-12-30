@@ -139,7 +139,7 @@ void main() {
       expect(find.textContaining('Tester'), findsWidgets);
       await choose('Details');
       const digest =
-          'd837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c';
+          'b0ab023375dc3491eec82aacf501bd06a0147761a6dd2fa08de93a79e6b3d9fa';
       expect(find.text(digest), findsOneWidget);
       await choose('Details');
       await choose('Install only');
@@ -151,10 +151,10 @@ void main() {
       await spare.rename(worker.path);
       await choose('Look again');
       expect(find.text('Install only'), findsOneWidget);
-      await choose(read);
       expect((page() as IncomingExtension).choices?.read, isFalse);
       expect(await slot.exists(), isFalse);
       await choose(read);
+      await choose('Mark messages on this device');
       await choose('Install only');
       expect(page(), isA<InstalledExtension>());
       final original = await File('$directory/example.lalia').readAsBytes();
@@ -280,6 +280,9 @@ void main() {
       await until(store, (_) => store.canReviewExtension(saved('list')));
       await tester.pumpAndSettle();
       await review('list');
+      expect((page() as IncomingExtension).choices?.writes, isFalse);
+      await choose('Read this extension’s records in this channel');
+      await choose('Also save changes when I act');
       expect(page(), isA<IncomingExtension>());
       final dialog = store.state.dialog as ExtensionDialog;
       final choices = (dialog.page as IncomingExtension).choices!;
@@ -301,6 +304,9 @@ void main() {
       // Mira sent the film post before going offline. Her Hello has
       // no declaration. Ask at Start, and keep her name after consent.
       await review('list');
+      expect((page() as IncomingExtension).choices?.writes, isFalse);
+      await choose('Read this extension’s records in this channel');
+      await choose('Also save changes when I act');
       await choose('Install and turn on');
       expect(page(), isA<InstalledExtension>());
       await until(
@@ -346,8 +352,11 @@ void main() {
     } else {
       await spare.rename(worker.path);
       await review('list');
+      expect((page() as IncomingExtension).choices?.writes, isFalse);
+      await choose('Read this extension’s records in this channel');
+      await choose('Also save changes when I act');
       expect(find.text(read), findsNothing);
-      expect((page() as IncomingExtension).choices?.pane, isTrue);
+      expect((page() as IncomingExtension).choices?.writes, isTrue);
       final space = find.byType(TextFormField).last;
       await tester.ensureVisible(space);
       await tester.enterText(space, '0');

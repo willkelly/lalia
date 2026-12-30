@@ -128,11 +128,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionDamageDto dco_decode_box_autoadd_extension_damage_dto(dynamic raw);
 
   @protected
-  ExtensionDatedAccessDto dco_decode_box_autoadd_extension_dated_access_dto(
-    dynamic raw,
-  );
-
-  @protected
   ExtensionDestinationDto dco_decode_box_autoadd_extension_destination_dto(
     dynamic raw,
   );
@@ -169,6 +164,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionNoticeDto dco_decode_box_autoadd_extension_notice_dto(dynamic raw);
+
+  @protected
+  ExtensionRecordAccessDto dco_decode_box_autoadd_extension_record_access_dto(
+    dynamic raw,
+  );
 
   @protected
   ExtensionRunDto dco_decode_box_autoadd_extension_run_dto(dynamic raw);
@@ -425,9 +425,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionDamageDto dco_decode_extension_damage_dto(dynamic raw);
 
   @protected
-  ExtensionDatedAccessDto dco_decode_extension_dated_access_dto(dynamic raw);
-
-  @protected
   ExtensionDestinationDto dco_decode_extension_destination_dto(dynamic raw);
 
   @protected
@@ -481,6 +478,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionPhaseDto dco_decode_extension_phase_dto(dynamic raw);
+
+  @protected
+  ExtensionRecordAccessDto dco_decode_extension_record_access_dto(dynamic raw);
 
   @protected
   ExtensionRemovalDto dco_decode_extension_removal_dto(dynamic raw);
@@ -921,10 +921,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  ExtensionDatedAccessDto?
-  dco_decode_opt_box_autoadd_extension_dated_access_dto(dynamic raw);
-
-  @protected
   ExtensionDestinationDto? dco_decode_opt_box_autoadd_extension_destination_dto(
     dynamic raw,
   );
@@ -960,6 +956,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionNoticeDto? dco_decode_opt_box_autoadd_extension_notice_dto(
     dynamic raw,
   );
+
+  @protected
+  ExtensionRecordAccessDto?
+  dco_decode_opt_box_autoadd_extension_record_access_dto(dynamic raw);
 
   @protected
   ExtensionRunDto? dco_decode_opt_box_autoadd_extension_run_dto(dynamic raw);
@@ -1441,11 +1441,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  ExtensionDatedAccessDto sse_decode_box_autoadd_extension_dated_access_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   ExtensionDestinationDto sse_decode_box_autoadd_extension_destination_dto(
     SseDeserializer deserializer,
   );
@@ -1488,6 +1483,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionNoticeDto sse_decode_box_autoadd_extension_notice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionRecordAccessDto sse_decode_box_autoadd_extension_record_access_dto(
     SseDeserializer deserializer,
   );
 
@@ -1828,11 +1828,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  ExtensionDatedAccessDto sse_decode_extension_dated_access_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   ExtensionDestinationDto sse_decode_extension_destination_dto(
     SseDeserializer deserializer,
   );
@@ -1910,6 +1905,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionPhaseDto sse_decode_extension_phase_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionRecordAccessDto sse_decode_extension_record_access_dto(
     SseDeserializer deserializer,
   );
 
@@ -2452,12 +2452,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  ExtensionDatedAccessDto?
-  sse_decode_opt_box_autoadd_extension_dated_access_dto(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   ExtensionDestinationDto? sse_decode_opt_box_autoadd_extension_destination_dto(
     SseDeserializer deserializer,
   );
@@ -2495,6 +2489,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionNoticeDto? sse_decode_opt_box_autoadd_extension_notice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionRecordAccessDto?
+  sse_decode_opt_box_autoadd_extension_record_access_dto(
     SseDeserializer deserializer,
   );
 
@@ -3087,12 +3087,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_autoadd_extension_dated_access_dto(
-    ExtensionDatedAccessDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_autoadd_extension_destination_dto(
     ExtensionDestinationDto self,
     SseSerializer serializer,
@@ -3143,6 +3137,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_extension_notice_dto(
     ExtensionNoticeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_record_access_dto(
+    ExtensionRecordAccessDto self,
     SseSerializer serializer,
   );
 
@@ -3594,12 +3594,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_extension_dated_access_dto(
-    ExtensionDatedAccessDto self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_extension_destination_dto(
     ExtensionDestinationDto self,
     SseSerializer serializer,
@@ -3698,6 +3692,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_extension_phase_dto(
     ExtensionPhaseDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_record_access_dto(
+    ExtensionRecordAccessDto self,
     SseSerializer serializer,
   );
 
@@ -4381,12 +4381,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_opt_box_autoadd_extension_dated_access_dto(
-    ExtensionDatedAccessDto? self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_opt_box_autoadd_extension_destination_dto(
     ExtensionDestinationDto? self,
     SseSerializer serializer,
@@ -4431,6 +4425,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_extension_notice_dto(
     ExtensionNoticeDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_record_access_dto(
+    ExtensionRecordAccessDto? self,
     SseSerializer serializer,
   );
 

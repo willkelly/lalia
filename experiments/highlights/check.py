@@ -66,6 +66,9 @@ def main():
     root = ROOT
     manifest = root / "experiments/highlights/Cargo.toml"
     locked = ["--offline", "--locked"]
+    # Resolve the author tool's separate lock without building it.
+    subprocess.run(["cargo", "tree", *locked, "--manifest-path", manifest.parent / "kit/Cargo.toml"],
+                   cwd=root, stdout=subprocess.DEVNULL, check=True)
     worker = ["--manifest-path", manifest, *locked]
     subprocess.run(["cargo", "test", *worker], cwd=root, check=True)
     if sys.platform in ("linux", "darwin"):

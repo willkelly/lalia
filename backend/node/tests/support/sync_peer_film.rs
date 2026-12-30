@@ -324,12 +324,12 @@ fn play_follows_the_content_at_the_clicked_part() {
     assert!(!is_named(&named, &part, first));
     assert!(is_named(&named, &part, next));
 
-    // The same edit at a real player. The receiver loses its row; the
-    // bridge has a new row of the same size at the same place.
-    evidence::fixed(|| worker::run(replaced()));
+    for name in ["note.txt", "film.txt"] {
+        evidence::fixed(|| worker::run(replaced(name)));
+    }
 }
 
-async fn replaced() {
+async fn replaced(name: &str) {
     let dir = tempfile::tempdir().unwrap();
     let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
     let mut totals = Seen::default();
@@ -369,7 +369,7 @@ async fn replaced() {
     }
     h.peers[2].set_clock(3_600_100);
     let event = h.next_event();
-    let edit = bridge::replace_file(sent.fact, h.peers[2].message(event), "film.txt");
+    let edit = bridge::replace_file(sent.fact, h.peers[2].message(event), name);
     let send = h.send(
         2,
         Bridged,
@@ -383,8 +383,18 @@ async fn replaced() {
         let node = &h.peers[i].node;
         assert_eq!(
             node.posted_name(&part).await.unwrap().as_deref(),
-            Some("film.txt")
+            Some(name)
         );
+        assert!(node.may_play(&part).await.unwrap());
+        let allowed = node.may_play_file(&part, player.content()).await.unwrap();
+        assert_eq!(
+            allowed,
+            name == "note.txt",
+            "open then edit to {name} at {i}"
+        );
+        if allowed {
+            continue;
+        }
         let row = row(node, &part);
         if i == 0 {
             assert!(row.is_none(), "{row:?}");
@@ -393,16 +403,21 @@ async fn replaced() {
             assert_eq!(file.size, player.size());
             assert_ne!(file.hash, player.content().unwrap().0);
         }
-        assert!(node.may_play(&part).await.unwrap());
-        assert!(
-            !node.may_play_file(&part, player.content()).await.unwrap(),
-            "the old film is gone at {i}"
-        );
         waits("the replaced film", node.film_gone(&part, player.content()))
             .await
             .unwrap();
         drop(player);
     }
+    let bridge = &h.peers[2].node;
+    let fresh = bridge.film_when_here(&part, 2).await.unwrap().unwrap();
+    let file = features::attachment(name);
+    assert_eq!(
+        fresh.content(),
+        Some((file.blob_hash, file.size)),
+        "edit to {name} then open"
+    );
+    assert!(bridge.may_play_file(&part, fresh.content()).await.unwrap());
+    drop(fresh);
     h.disconnect(&mut Trace::default()).await;
     for p in &h.peers {
         live::close(p).await;

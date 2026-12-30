@@ -15,12 +15,16 @@ pub enum Value<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Change<'a> {
+    pub author: u32,
+    pub mine: bool,
     pub kind: u32,
     pub value: Value<'a>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Entry<'a> {
+    /// None is Missing. Link handles never authorize an action.
+    pub links: Vec<Option<u32>>,
     pub id: u32,
     pub target: u32,
     pub change: Change<'a>,
@@ -115,12 +119,14 @@ pub fn reduce(data: &[u8], choose: impl FnOnce(&str, &[Change<'_>]) -> Kept) -> 
         assert!(n <= 255);
         let mut changes = Vec::new();
         for _ in 0..n {
-            let fields = array(d, 2)?;
+            let fields = array(d, 4)?;
             changes.push(Change {
                 kind: d.u32()?,
                 value: value(d)?,
+                author: d.u32()?,
+                mine: d.bool()?,
             });
-            rest(d, fields - 2)?;
+            rest(d, fields - 4)?;
         }
         rest(d, fields - 2)?;
         Ok((choose(instance, &changes), changes.len()))
@@ -163,19 +169,29 @@ pub fn draw(data: &[u8], paint: impl FnOnce(&View<'_>) -> Rows) -> Vec<u8> {
         let n = array(d, 0)?;
         assert!(n <= 255);
         for _ in 0..n {
-            let fields = array(d, 4)?;
+            let fields = array(d, 7)?;
             let id = d.u32()?;
             let kind = d.u32()?;
             let target = d.u32()?;
             assert!(target == 0 || ids.contains(&target));
             assert!(id != 0 && ids.insert(id));
             let value = value(d)?;
+            let change = Change {
+                kind,
+                value,
+                author: d.u32()?,
+                mine: d.bool()?,
+            };
+            let count = array(d, 0)?;
+            assert!(count <= 8);
+            let links = (0..count).map(|_| d.decode()).collect::<Result<_, _>>()?;
             view.entries.push(Entry {
                 id,
                 target,
-                change: Change { kind, value },
+                change,
+                links,
             });
-            rest(d, fields - 4)?;
+            rest(d, fields - 7)?;
         }
         rest(d, fields - 7)?;
         Ok(paint(&view))

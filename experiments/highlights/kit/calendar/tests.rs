@@ -11,6 +11,8 @@ fn spanning_and_all_day_events_precede_both_occurrences_of_a_repeated_hour() {
         minute: 0,
     };
     let event = |all_day, start, end, local_start, local_end| Event {
+        author: 1,
+        mine: true,
         all_day,
         start,
         end,

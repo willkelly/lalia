@@ -116,7 +116,7 @@ fn only_the_example_from_the_right_publisher_gets_a_button() {
     let (local, install) = offer(None, &example, None);
     assert!(local.starts_with("Local file, sender unknown.\n"));
     assert!(local.contains("Compare the publisher key and package SHA-256 with the author"));
-    assert!(local.contains("Requested access (read+mark): read new eligible text"));
+    assert!(local.contains("Requested access (shown-text mark): read new eligible text"));
     assert!(local.contains("Installing does not turn it on."));
     assert!(!local.contains("loses its permissions"));
     assert!(local.contains("Your other extensions keep running."));
@@ -137,7 +137,7 @@ fn only_the_example_from_the_right_publisher_gets_a_button() {
     for step in [Step::Approve, Step::Start] {
         let chat = &[0; 32];
         let (text, button) = step.scope(chat, std::slice::from_ref(&example));
-        assert!(text.contains("Requested access (read+mark): read new eligible text"));
+        assert!(text.contains("Requested access (shown-text mark): read new eligible text"));
         disclosure(&text);
         match step {
             Step::Approve => assert_eq!(
@@ -183,7 +183,7 @@ fn approve_and_start_show_the_same_ordered_scope(tc: TestCase) {
         assert_eq!((first, second), (None, None));
         assert_eq!(approve, start);
         let scope = start.strip_prefix(&expected).expect("exact ordered scope");
-        assert!(scope.starts_with("Requested access (read+mark): read new eligible text"));
+        assert!(scope.starts_with("Requested access (shown-text mark): read new eligible text"));
         disclosure(scope);
     }
 }

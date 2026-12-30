@@ -55,7 +55,24 @@ fn len(d: &mut Decoder<'_>, max: usize) -> Result<usize> {
 
 // Work in original signed positions throughout. Only this call sees
 // indices local to one reduction. Index 0 is always the original.
-fn reduce(guest: &mut Running, history: &[Change], mut batch: Vec<usize>) -> Result<Kept> {
+fn model_author(i: usize) -> (u32, bool) {
+    if i.is_multiple_of(2) {
+        (7, true)
+    } else {
+        (3, false)
+    }
+}
+
+fn reduce(guest: &mut Running, history: &[Change], batch: Vec<usize>) -> Result<Kept> {
+    reduce_as(guest, history, batch, model_author)
+}
+
+fn reduce_as(
+    guest: &mut Running,
+    history: &[Change],
+    mut batch: Vec<usize>,
+    author: impl Fn(usize) -> (u32, bool),
+) -> Result<Kept> {
     batch.sort_unstable();
     batch.dedup();
     ensure!(
@@ -65,8 +82,10 @@ fn reduce(guest: &mut Running, history: &[Change], mut batch: Vec<usize>) -> Res
     let mut e = Encoder::new(Vec::new());
     e.array(2)?.str("home")?.array(batch.len().try_into()?)?;
     for &i in &batch {
-        e.array(2)?.u32(history[i].0)?;
+        e.array(4)?.u32(history[i].0)?;
         value(&mut e, &history[i].1);
+        let (number, mine) = author(i);
+        e.u32(number)?.bool(mine)?;
     }
     let bytes = guest.reduce(e.into_writer(), deadline())?;
     ensure!(bytes.len() <= 64 << 10, "oversized reduction");
@@ -101,7 +120,7 @@ fn draw(
         .iter()
         .filter_map(|&(i, show)| show.then_some((i, 0)))
         .collect::<Vec<_>>();
-    paint(guest, pane, history, &visible)
+    paint(guest, pane, history, &visible, model_author)
 }
 
 // Both positions refer to the full log. Hidden entries leave holes.
@@ -110,6 +129,7 @@ fn paint(
     pane: &Pane,
     history: &[Change],
     visible: &[(usize, usize)],
+    author: impl Fn(usize) -> (u32, bool),
 ) -> Result<Drawing> {
     let mut e = Encoder::new(Vec::new());
     e.array(7)?
@@ -123,11 +143,13 @@ fn paint(
     for &(i, original) in visible {
         let (kind, input) = &history[i];
         let target = if i == original { 0 } else { original + 1 };
-        e.array(4)?
+        e.array(7)?
             .u32((i + 1).try_into()?)?
             .u32(*kind)?
             .u32(target.try_into()?)?;
         value(&mut e, input);
+        let (number, mine) = author(i);
+        e.u32(number)?.bool(mine)?.array(0)?;
     }
     let bytes = guest.draw(e.into_writer(), deadline())?;
     ensure!(bytes.len() <= 64 << 10, "oversized drawing");
@@ -213,9 +235,15 @@ fn list_controls(guest: &mut Running, pane: &Pane) -> Result<()> {
         (1, Input::Text("bread".into())),
         (4, Input::Text("rye".into())),
     ];
-    let alone = paint(guest, pane, &history, &[(1, 1)])?;
-    let together = paint(guest, pane, &history, &[(0, 0), (1, 1)])?;
-    let renamed = paint(guest, pane, &history, &[(0, 0), (1, 1), (2, 1)])?;
+    let alone = paint(guest, pane, &history, &[(1, 1)], model_author)?;
+    let together = paint(guest, pane, &history, &[(0, 0), (1, 1)], model_author)?;
+    let renamed = paint(
+        guest,
+        pane,
+        &history,
+        &[(0, 0), (1, 1), (2, 1)],
+        model_author,
+    )?;
     for kind in [2, 3, 4] {
         ensure!(
             alone.action(kind, Some(1))? == together.action(kind, Some(1))?,
@@ -388,7 +416,7 @@ pub(super) fn test(package: package::Package<'_>, pane: &Pane, file: &Path) -> R
     println!("seed {SEED}, {} generated histories", histories.len());
     let mut kinds = BTreeSet::new();
     let expected = worker(bytes, |guest| {
-        if pane.clean_list {
+        if pane.request()?.cleanup {
             list_controls(guest, pane)?;
         }
         for case in &examples {
@@ -409,6 +437,14 @@ pub(super) fn test(package: package::Package<'_>, pane: &Pane, file: &Path) -> R
         for history in &histories {
             kinds.extend(history.iter().map(|(kind, _)| *kind));
             let cold = reduce(guest, history, (0..history.len()).collect())?;
+            let other = reduce_as(guest, history, (0..history.len()).collect(), |i| {
+                let (number, mine) = model_author(i);
+                (20 - number, !mine)
+            })?;
+            ensure!(
+                cold == other,
+                "changing viewer changed the reduction: {history:?}"
+            );
             let drawing = draw(guest, pane, history, &cold)?.bytes;
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             for mask in [seed, !seed, 0, u32::MAX] {
@@ -440,7 +476,9 @@ pub(super) fn test(package: package::Package<'_>, pane: &Pane, file: &Path) -> R
         kinds.len() == pane.operations.len(),
         "missing operation coverage"
     );
-    peers::test(&package, pane)?;
+    if package.request.rights.save {
+        peers::test(&package, pane)?;
+    }
     println!(
         "passed {} model cases, reduction, reunion and restart; kinds {kinds:?}",
         examples.len()

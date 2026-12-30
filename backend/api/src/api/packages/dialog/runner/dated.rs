@@ -7,6 +7,7 @@ pub type Field = (String, bool, bool);
 pub type Local = (u16, u8, u8, u8, u8);
 
 pub struct Row<'a> {
+    pub author: (u32, bool),
     pub reference: [u8; 16],
     pub all_day: bool,
     pub start: i64,
@@ -103,7 +104,7 @@ impl Request {
             if references.insert(row.reference, i).is_some() {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
-            e.array(7)
+            e.array(9)
                 .unwrap()
                 .bytes(&row.reference)
                 .unwrap()
@@ -115,6 +116,7 @@ impl Request {
                 .encode(row.local_end)
                 .unwrap();
             e.encode(row.fields).unwrap();
+            e.u32(row.author.0).unwrap().bool(row.author.1).unwrap();
         }
         Ok(Self {
             bytes: e.into_writer(),
@@ -134,6 +136,7 @@ mod tests {
     #[test]
     fn only_this_months_handles_and_the_installed_field_rules_are_valid() {
         let row = |id| Row {
+            author: (1, false),
             reference: [id; 16],
             all_day: true,
             start: 0,

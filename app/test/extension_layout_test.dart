@@ -37,6 +37,9 @@ void main() {
     'a private command at 320 pixels waits for Submit and preserves a newer draft',
     (tester) async {
       const copy = ExtensionCopyDto(
+        requestsRandom: false,
+        requestsDate: false,
+        cleanup: false,
         requestsPost: false,
         name: 'metric',
         command: 'units',
@@ -190,6 +193,9 @@ void main() {
         expect(typingGoesTo(tester, chat), isTrue);
 
         const dice = ExtensionCopyDto(
+          requestsRandom: true,
+          requestsDate: false,
+          cleanup: false,
           requestsPost: true,
           name: 'dice',
           command: 'roll',
@@ -274,6 +280,10 @@ void main() {
     'only the changed pane rebuilds; a displaced grant keeps its draft',
     (tester) async {
       const second = ExtensionCopyDto(
+        records: RecordAccess(read: true, save: true),
+        requestsRandom: false,
+        requestsDate: false,
+        cleanup: false,
         requestsPost: false,
         name: 'tasks',
         pane:
@@ -311,7 +321,11 @@ void main() {
             instance: id,
             copy: copy,
             phase: phase,
-            choices: noAccess.edit(channel: quietChat, pane: true, on: true),
+            choices: noAccess.edit(
+              channel: quietChat,
+              records: const RecordAccess(read: true, save: true),
+              on: true,
+            ),
             marked: const [],
             drawing: view?.$2 == null || phase != ExtensionPhaseDto.on_
                 ? null
@@ -435,6 +449,9 @@ void main() {
   ) async {
     await tester.runAsync(loadFontsForPictures);
     const copy = ExtensionCopyDto(
+      requestsRandom: false,
+      requestsDate: true,
+      cleanup: false,
       requestsPost: false,
       name: 'dates',
       pane:
@@ -442,7 +459,7 @@ void main() {
       publisher: 'Ada',
       digest: 'checked',
       bytes: 9000,
-      dated: DatedAccess(read: true, save: true),
+      records: RecordAccess(read: true, save: true),
     );
     const warning = ReaderWarningDto(
       old: ['Jo'],
@@ -483,7 +500,8 @@ void main() {
           choices: noAccess.edit(
             channel: quietChat,
             on: true,
-            dated: DatedAccess(read: true, save: save),
+            records: RecordAccess(read: true, save: save),
+            localDate: true,
           ),
           marked: const [],
           drawing: bridge.views.lastOrNull?.$2 == null
@@ -1054,6 +1072,9 @@ void main() {
 const _key =
     'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:list:home';
 const _directory = ExtensionCopyDto(
+  requestsRandom: false,
+  requestsDate: false,
+  cleanup: false,
   requestsPost: false,
   name: 'directory',
   pane:
@@ -1069,6 +1090,10 @@ const _directory = ExtensionCopyDto(
   ),
 );
 const _list = ExtensionCopyDto(
+  records: RecordAccess(read: true, save: true),
+  requestsRandom: false,
+  requestsDate: false,
+  cleanup: false,
   requestsPost: false,
   name: 'list',
   pane: _key,
@@ -1122,7 +1147,9 @@ Future<void> _pane(
         channel: quietChat,
         read: false,
         mark: false,
-        pane: true,
+        random: false,
+        localDate: false,
+        records: const RecordAccess(read: true, save: true),
       ),
       marked: const [],
       drawing: exposure == null
@@ -1180,7 +1207,7 @@ Future<void> _pane(
   store.dispatch(const OpenExtensionSettings());
   await tester.pumpAndSettle();
   expect(
-    find.text('Show a pane and share list changes in this channel'),
+    find.text('Read this extension’s records in this channel'),
     findsOneWidget,
   );
   expect(find.text('Read messages shown to you in this channel'), findsNothing);
@@ -1719,6 +1746,9 @@ Future<void> _check(
   expect(rows, hasLength(3));
   expect(rows.first.outside?.name, 'Mira');
   const copy = ExtensionCopyDto(
+    requestsRandom: false,
+    requestsDate: false,
+    cleanup: false,
     requestsPost: false,
     name: 'cinema',
     publisher: 'Mira',
@@ -1760,7 +1790,8 @@ Future<void> _check(
         channel: quietChat,
         read: true,
         mark: true,
-        pane: false,
+        random: false,
+        localDate: false,
       ),
       phase: ExtensionPhaseDto.on_,
       marked: [for (final row in bridge.rows) row.id],
@@ -1800,7 +1831,8 @@ Future<void> _check(
         channel: quietChat,
         read: true,
         mark: true,
-        pane: false,
+        random: false,
+        localDate: false,
       ),
       phase: ExtensionPhaseDto.failed,
       reason: ExtensionStopDto.tooSlow,
@@ -1818,6 +1850,9 @@ Future<void> _check(
       grant: BigInt.from(3),
       instance: BigInt.from(3),
       copy: const ExtensionCopyDto(
+        requestsRandom: false,
+        requestsDate: false,
+        cleanup: false,
         requestsPost: false,
         name: 'cinema',
         publisher: 'Mira',
@@ -1831,7 +1866,8 @@ Future<void> _check(
         channel: quietChat,
         read: true,
         mark: true,
-        pane: false,
+        random: false,
+        localDate: false,
       ),
       phase: ExtensionPhaseDto.on_,
       marked: const [],

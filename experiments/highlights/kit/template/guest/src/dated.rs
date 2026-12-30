@@ -20,6 +20,8 @@ pub struct Local {
 }
 
 pub struct Event<'a> {
+    pub author: u32,
+    pub mine: bool,
     pub all_day: bool,
     /// Days since 1970-01-01 for all-day events, otherwise Unix milliseconds.
     pub start: i64,
@@ -78,13 +80,15 @@ pub fn draw(
         }
         let mut references = Vec::new();
         for _ in 0..count {
-            let size = array(d, 7)?;
+            let size = array(d, 9)?;
             let reference = d.bytes()?;
             if reference.len() != 16 {
                 return Err(Error::message("invalid dated reference"));
             }
             references.push(reference);
             let mut event = Event {
+                author: 0,
+                mine: false,
                 all_day: d.bool()?,
                 start: d.i64()?,
                 end: d.i64()?,
@@ -104,7 +108,9 @@ pub fn draw(
                 d,
                 fields.saturating_sub(u64::try_from(rules.len()).unwrap()),
             )?;
-            rest(d, size - 7)?;
+            event.author = d.u32()?;
+            event.mine = d.bool()?;
+            rest(d, size - 9)?;
             page.events.push(event);
         }
         rest(d, n - 8)?;

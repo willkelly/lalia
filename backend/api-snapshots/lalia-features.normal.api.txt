@@ -170,10 +170,8 @@
   variant lalia_features::PollPart::Close
   variant lalia_features::PollPart::Vote(lalia_proto::chat::AuthorId)
   variant lalia_features::app::AppAction::Apply { root: lalia_proto::app::Root, kind: u32, target: Option<Box<lalia_proto::app::Root>>, value: AppValue }
-  variant lalia_features::app::AppAction::Dated { root: Option<lalia_proto::app::Root>, body: Vec<u8> }
   variant lalia_features::app::AppAction::Erase(Vec<lalia_proto::app::Root>)
-  variant lalia_features::app::AppAction::NamedStart(String)
-  variant lalia_features::app::AppAction::RemoveDated(lalia_proto::app::Root)
+  variant lalia_features::app::AppAction::Record { root: Option<lalia_proto::app::Root>, kind: u32, data: Vec<u8>, links: Vec<lalia_proto::app::Root> }
   variant lalia_features::app::AppAction::Start
   variant lalia_features::app::AppRefuse::Full
   variant lalia_features::app::AppRefuse::Invalid
@@ -531,6 +529,7 @@ pub lalia_features::ChatItemState::fn visible_reactions(self: &Self) -> BTreeMap
 pub lalia_features::PollView::fn tally(self: &Self) -> Vec<u32>
 pub lalia_features::app::AppAction::fn rename(root: Root, name: String) -> Option<Self>
 pub lalia_features::app::AppAction::fn starts(self: &Self) -> bool
+pub lalia_features::app::AppAction::fn titled(name: String) -> Option<Self>
 pub lalia_features::app::AppAction::fn valid_title(name: &str) -> bool
 pub lalia_features::app::AppCommand::fn body(self: &Self) -> Result<Vec<u8>, AppRefuse>
 pub lalia_features::app::AppValue::fn read(bytes: &[u8]) -> Option<(Option<Root>, Self)>

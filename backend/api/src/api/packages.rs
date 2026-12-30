@@ -80,7 +80,11 @@ fn verify(bytes: &[u8]) -> io::Result<Package<'_>> {
     #[cfg(not(feature = "installed-extensions"))]
     let result = package::open(bytes);
     #[cfg(feature = "installed-extensions")]
-    let result = package::inspect(bytes);
+    let result = package::inspect(bytes).and_then(|package| {
+        permissions::supported(&package.request)
+            .then_some(package)
+            .ok_or(package::Invalid::Newer)
+    });
     result.map_err(io::Error::other)
 }
 

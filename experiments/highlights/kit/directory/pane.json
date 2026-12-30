@@ -1,6 +1,5 @@
 {
   "name": "directory",
-  "interface": "lalia:panes/directory",
-  "pane": "home",
-  "sources": { "people": { "presence": true }, "channels": { "unread": true } }
+  "declarations": "pane:home",
+  "rights": "people presence channels unread"
 }

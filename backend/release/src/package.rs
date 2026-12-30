@@ -8,162 +8,139 @@ use sha2::{Digest, Sha256};
 const METADATA: usize = 8192;
 const COMPONENT: usize = 1024 * 1024;
 
-/// The signed request. No other package capabilities are implied.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Interface {
-    Highlight,
-    Drawing,
-    Reducing,
-    /// Reducing guest with a native title on the Start and its picker entry.
-    Named {
-        clean_list: bool,
-    },
-    /// Native directory leaves. Never accepts a shared write or a filter.
-    Directory(Sources),
-    /// Dated entries in one channel, with an optional native editor.
-    Dated {
-        save: bool,
-    },
-    /// One submitted argument, optionally followed by a single random block.
-    Command(CommandWord),
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Sources and effects. A place by itself gives no access.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rights {
+    pub read_own: bool,
+    pub save: bool,
+    pub people: bool,
+    pub presence: bool,
+    pub channels: bool,
+    pub unread: bool,
+    pub shown: bool,
+    pub mark: bool,
+    pub argument: bool,
+    pub post: bool,
+    pub random: bool,
+    pub read_card: bool,
+    pub share: bool,
+    pub local_date: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CommandWord {
-    word: [u8; 32],
-    pub random_post: bool,
-}
-
-impl CommandWord {
-    pub fn new(word: &str) -> Result<Self, Invalid> {
-        if !valid_name(word) {
-            return Err(Invalid::Header);
-        }
-        let mut bytes = [0; 32];
-        bytes[..word.len()].copy_from_slice(word.as_bytes());
-        Ok(Self {
-            word: bytes,
-            random_post: false,
-        })
+impl Rights {
+    pub fn valid(self) -> bool {
+        (!self.presence || self.people)
+            && (!self.unread || self.channels)
+            && (!self.save || self.read_own)
+            && (!self.mark || self.shown)
+            && (!self.post || self.argument)
     }
 
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(&self.word)
-            .unwrap()
-            .trim_end_matches('\0')
-    }
-}
-
-/// A requested source includes names; the flag adds one optional value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sources {
-    People { presence: bool },
-    Channels { unread: bool },
-    Both { presence: bool, unread: bool },
-}
-
-impl Sources {
-    pub fn people(self) -> Option<bool> {
-        match self {
-            Self::People { presence } | Self::Both { presence, .. } => Some(presence),
-            Self::Channels { .. } => None,
-        }
-    }
-
-    pub fn channels(self) -> Option<bool> {
-        match self {
-            Self::Channels { unread } | Self::Both { unread, .. } => Some(unread),
-            Self::People { .. } => None,
-        }
-    }
-
-    fn read(rights: &str) -> Result<Self, Invalid> {
-        let mut parts = rights.split('+').peekable();
-        if parts.next() != Some("draw:home") {
-            return Err(Invalid::Header);
-        }
-        let mut take = |part| parts.next_if_eq(&part).is_some();
-        let people = take("people").then(|| take("presence"));
-        let channels = take("channels").then(|| take("unread"));
-        if let Some(part) = parts.next() {
-            return Err(match part {
-                "" | "people" | "presence" | "channels" | "unread" => Invalid::Header,
-                _ => Invalid::Newer,
-            });
-        }
-        match (people, channels) {
-            (Some(presence), Some(unread)) => Ok(Self::Both { presence, unread }),
-            (Some(presence), None) => Ok(Self::People { presence }),
-            (None, Some(unread)) => Ok(Self::Channels { unread }),
-            (None, None) => Err(Invalid::Header),
-        }
-    }
-}
-
-impl Interface {
-    fn lines(self) -> (&'static str, String) {
-        match self {
-            Self::Highlight => ("lalia:alerts/highlight", "read+mark".into()),
-            Self::Drawing => ("lalia:panes/drawing", "draw:home".into()),
-            Self::Reducing => ("lalia:panes/reducing", "draw:home".into()),
-            Self::Named { clean_list: false } => ("lalia:panes/named", "draw:home".into()),
-            Self::Named { clean_list: true } => {
-                ("lalia:panes/named", "draw:home+clean-list".into())
+    fn parse(line: &str) -> Result<Self, Invalid> {
+        let mut rights = Self::default();
+        for word in line.split_whitespace() {
+            let flag = match word {
+                "read-own" => &mut rights.read_own,
+                "save-on-press" => &mut rights.save,
+                "people" => &mut rights.people,
+                "presence" => &mut rights.presence,
+                "channels" => &mut rights.channels,
+                "unread" => &mut rights.unread,
+                "shown-text" => &mut rights.shown,
+                "mark" => &mut rights.mark,
+                "argument" => &mut rights.argument,
+                "post" => &mut rights.post,
+                "random" => &mut rights.random,
+                "read-card" => &mut rights.read_card,
+                "share" => &mut rights.share,
+                "local-date" => &mut rights.local_date,
+                _ => return Err(Invalid::Newer),
+            };
+            if std::mem::replace(flag, true) {
+                return Err(Invalid::Header);
             }
-            Self::Dated { save: false } => ("lalia:panes/dated", "draw:home".into()),
-            Self::Dated { save: true } => ("lalia:panes/dated", "draw:home+save".into()),
-            Self::Command(word) => {
-                let request = if word.random_post { "+random+post" } else { "" };
-                (
-                    "lalia:chat/command",
-                    format!("submit:{}{request}", word.as_str()),
-                )
+        }
+        rights.valid().then_some(rights).ok_or(Invalid::Header)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    pub formats: BTreeMap<u32, BTreeSet<u32>>,
+    pub pane: Option<String>,
+    pub beside: bool,
+    pub answer: bool,
+    pub card: bool,
+    pub command: Option<String>,
+    pub rights: Rights,
+    pub cleanup: bool,
+}
+
+impl Request {
+    /// The kit checks the same declaration and rights lines as the reader.
+    pub fn parse(declarations: &str, rights: &str) -> Result<Self, Invalid> {
+        for line in [declarations, rights] {
+            if line.split_whitespace().collect::<Vec<_>>().join(" ") != line {
+                return Err(Invalid::Header);
             }
-            Self::Directory(sources) => {
-                let mut request = String::from("draw:home");
-                if let Some(presence) = sources.people() {
-                    request.push_str("+people");
-                    if presence {
-                        request.push_str("+presence");
+        }
+        let mut request = Self::default();
+        for part in declarations.split_whitespace() {
+            match part.split_once(':').unwrap_or((part, "")) {
+                ("pane", name) if valid_name(name) && request.pane.is_none() => {
+                    request.pane = Some(name.into());
+                }
+                ("command", word) if valid_name(word) && request.command.is_none() => {
+                    request.command = Some(word.into());
+                }
+                ("format", spec) => {
+                    let (id, list) = spec.split_once(':').ok_or(Invalid::Header)?;
+                    let number = |s: &str| {
+                        let n = s.parse::<u32>().map_err(|_| Invalid::Header)?;
+                        (n.to_string() == s).then_some(n).ok_or(Invalid::Header)
+                    };
+                    let mut kinds = BTreeSet::new();
+                    for kind in list.split(',') {
+                        if !kinds.insert(number(kind)?) {
+                            return Err(Invalid::Header);
+                        }
+                    }
+                    let id = number(id)?;
+                    if id == 0 || request.formats.insert(id, kinds).is_some() {
+                        return Err(Invalid::Header);
                     }
                 }
-                if let Some(unread) = sources.channels() {
-                    request.push_str("+channels");
-                    if unread {
-                        request.push_str("+unread");
+                ("pane" | "command", _) => return Err(Invalid::Header),
+                _ => {
+                    let flag = match part {
+                        "beside" => &mut request.beside,
+                        "answer" => &mut request.answer,
+                        "card" => &mut request.card,
+                        "cleanup" => &mut request.cleanup,
+                        _ => return Err(Invalid::Newer),
+                    };
+                    if std::mem::replace(flag, true) {
+                        return Err(Invalid::Header);
                     }
                 }
-                ("lalia:panes/directory", request)
             }
         }
-    }
-
-    fn read(interface: &str, rights: &str) -> Result<Self, Invalid> {
-        if interface == "lalia:panes/directory" {
-            return Sources::read(rights).map(Self::Directory);
+        let r = Rights::parse(rights)?;
+        if !(request.beside || request.answer || request.card || request.pane.is_some())
+            || request.answer != request.command.is_some()
+            || r.argument && !request.answer
+            || r.mark && !request.beside
+            || r.read_card && !request.card
+            || r.random && !request.answer && request.pane.is_none()
+            || r.read_own && request.formats.is_empty()
+            || request.cleanup && !r.save
+        {
+            return Err(Invalid::Header);
         }
-        if interface == "lalia:chat/command" {
-            let word = rights.strip_prefix("submit:").ok_or(Invalid::Header)?;
-            let random = word.strip_suffix("+random+post");
-            let mut command = CommandWord::new(random.unwrap_or(word))?;
-            command.random_post = random.is_some();
-            return Ok(Self::Command(command));
-        }
-        [
-            Self::Highlight,
-            Self::Drawing,
-            Self::Reducing,
-            Self::Named { clean_list: false },
-            Self::Named { clean_list: true },
-            Self::Dated { save: false },
-            Self::Dated { save: true },
-        ]
-        .into_iter()
-        .find(|kind| {
-            let (name, request) = kind.lines();
-            name == interface && request == rights
-        })
-        .ok_or(Invalid::Header)
+        request.rights = r;
+        Ok(request)
     }
 }
 
@@ -188,11 +165,11 @@ impl std::fmt::Display for Invalid {
 
 impl std::error::Error for Invalid {}
 
-/// Verified for the requested interface. No rights have been granted.
+/// Verified for review. No rights have been granted.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct Package<'a> {
-    pub interface: Interface,
+    pub request: Request,
     pub publisher: &'a str,
     pub publisher_key: [u8; 32],
     pub name: &'a str,
@@ -205,7 +182,7 @@ struct Header<'a> {
     publisher: &'a str,
     key: Key,
     name: &'a str,
-    interface: &'a str,
+    declarations: &'a str,
     rights: &'a str,
     size: usize,
     digest: [u8; 32],
@@ -227,7 +204,7 @@ fn read(text: &[u8]) -> Result<Header<'_>, Invalid> {
     let publisher = line()?;
     let key = Key::read(publisher).ok_or(Invalid::Header)?;
     let name = line()?;
-    let interface = line()?;
+    let declarations = line()?;
     let rights = line()?;
     if key.kind != "ssh-ed25519" || publisher.matches(' ').count() != 1 || !valid_name(name) {
         return Err(Invalid::Header);
@@ -245,57 +222,54 @@ fn read(text: &[u8]) -> Result<Header<'_>, Invalid> {
         publisher,
         key,
         name,
-        interface,
+        declarations,
         rights,
         size,
         digest,
     })
 }
 
-/// Original highlight-only kit.
+/// Sign these exact bytes with `ssh-keygen -Y sign -n lalia-extension`.
+/// Append its armored signature and the unmodified component, in that order.
+pub fn signed_header(
+    publisher: &str,
+    name: &str,
+    declarations: &str,
+    rights: &str,
+    component: &[u8],
+) -> Result<String, Invalid> {
+    let size = component.len();
+    if [publisher, name, declarations, rights]
+        .iter()
+        .any(|s| s.len() > METADATA)
+        || !(1..=COMPONENT).contains(&size)
+    {
+        return Err(Invalid::Size);
+    }
+    Request::parse(declarations, rights)?;
+    let hash = hex::encode(Sha256::digest(component));
+    let text = format!("{publisher}\n{name}\n{declarations}\n{rights}\n{size}\n{hash}\n");
+    if text.len() > METADATA {
+        return Err(Invalid::Size);
+    }
+    let back = read(text.as_bytes())?;
+    if back.publisher != publisher || back.name != name {
+        return Err(Invalid::Header);
+    }
+    Ok(text)
+}
+
+/// The filter-only example cannot authorize any other source or effect.
 pub fn header(publisher: &str, name: &str, component: &[u8]) -> Result<String, Invalid> {
-    Interface::Highlight.header(publisher, name, component)
+    signed_header(publisher, name, "beside", "shown-text mark", component)
 }
 
-/// Existing highlight callers must never accept a drawing as a filter.
 pub fn open(object: &[u8]) -> Result<Package<'_>, Invalid> {
-    Interface::Highlight.open(object)
-}
-
-impl Interface {
-    /// Sign these exact bytes with `ssh-keygen -Y sign -n lalia-extension`.
-    /// Append its armored signature and the unmodified component, in that order.
-    pub fn header(self, publisher: &str, name: &str, component: &[u8]) -> Result<String, Invalid> {
-        if publisher.len() > METADATA
-            || name.len() > 32
-            || !(1..=COMPONENT).contains(&component.len())
-        {
-            return Err(Invalid::Size);
-        }
-        let size = component.len();
-        let digest: [u8; 32] = Sha256::digest(component).into();
-        let (interface, rights) = self.lines();
-        let text = format!(
-            "{publisher}\n{name}\n{interface}\n{rights}\n{size}\n{}\n",
-            hex::encode(digest)
-        );
-        let back = read(text.as_bytes())?;
-        if (back.publisher, back.name, back.size, back.digest) != (publisher, name, size, digest)
-            || Self::read(back.interface, back.rights)? != self
-        {
-            return Err(Invalid::Header);
-        }
-        Ok(text)
+    let package = inspect(object)?;
+    if package.request != Request::parse("beside", "shown-text mark")? {
+        return Err(Invalid::Header);
     }
-
-    /// Verify the signed header and its commitment to the entire component.
-    pub fn open(self, object: &[u8]) -> Result<Package<'_>, Invalid> {
-        let package = inspect(object)?;
-        if package.interface != self {
-            return Err(Invalid::Header);
-        }
-        Ok(package)
-    }
+    Ok(package)
 }
 
 /// Inspect any signed request for review. Resolve sources only after
@@ -324,7 +298,7 @@ pub fn inspect(object: &[u8]) -> Result<Package<'_>, Invalid> {
         return Err(Invalid::Digest);
     }
     Ok(Package {
-        interface: Interface::read(header.interface, header.rights)?,
+        request: Request::parse(header.declarations, header.rights)?,
         publisher: header.publisher,
         publisher_key,
         name: header.name,

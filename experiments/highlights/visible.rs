@@ -11,8 +11,9 @@ use std::time::Instant;
 const BOTH: Rights = Rights {
     read: true,
     mark: true,
-    pane: false,
-    dated: None,
+    random: false,
+    local_date: false,
+    records: None,
     submit: None,
     post_answer: false,
     sources: None,
@@ -49,8 +50,24 @@ fn mira() {
         let text = line.unwrap();
         let op = format!("turn-{n}");
         let answer = match text.as_str() {
-            "edit" => do_edit_post(id, chat(), op, item.clone(), "Tea?".into(), "Tea?".into(), None),
-            "back" => do_edit_post(id, chat(), op, item.clone(), "Which film?".into(), "Which film?".into(), None),
+            "edit" => do_edit_post(
+                id,
+                chat(),
+                op,
+                item.clone(),
+                "Tea?".into(),
+                "Tea?".into(),
+                None,
+            ),
+            "back" => do_edit_post(
+                id,
+                chat(),
+                op,
+                item.clone(),
+                "Which film?".into(),
+                "Which film?".into(),
+                None,
+            ),
             "delete" => do_withdraw_post(id, chat(), op, item.clone(), false),
             "react" => do_set_reaction(id, chat(), op, item.clone(), "👍".into(), true),
             _ => {
@@ -286,7 +303,7 @@ fn restart(mode: &str) {
         (mode == "restart").then_some(ExtensionStopDto::MissingWorker)
     );
     let saved = settings.choices.unwrap();
-    assert!(saved.read && saved.mark && !saved.pane);
+    assert!(saved.read && saved.mark && saved.records.is_none());
     assert_eq!(saved.on, mode != "restart");
     assert_ne!(saved.channel, session.default_chat_id_hex);
     assert_eq!(

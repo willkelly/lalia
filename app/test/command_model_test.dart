@@ -185,6 +185,9 @@ void main() {
     grant: BigInt.from(id),
     post: post,
     copy: ExtensionCopy(
+      requestsRandom: true,
+      requestsDate: false,
+      cleanup: false,
       requestsPost: post,
       name: 'metric-$id',
       publisher: 'publisher-$id',

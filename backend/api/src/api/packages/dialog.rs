@@ -90,7 +90,7 @@ impl Drop for Recovery<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Details {
     #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
-    pub interface: lalia_release::package::Interface,
+    pub request: Arc<lalia_release::package::Request>,
     #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
     pub pane: Option<String>,
     #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
@@ -111,23 +111,17 @@ impl From<Package<'_>> for Details {
     fn from(package: Package<'_>) -> Self {
         Self {
             #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
-            interface: package.interface,
-            #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
             package: [package.publisher_key.as_slice(), package.name.as_bytes()].concat(),
             #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
-            pane: match package.interface {
-                lalia_release::package::Interface::Highlight
-                | lalia_release::package::Interface::Command(_) => None,
-                lalia_release::package::Interface::Drawing
-                | lalia_release::package::Interface::Reducing
-                | lalia_release::package::Interface::Directory(_)
-                | lalia_release::package::Interface::Dated { .. }
-                | lalia_release::package::Interface::Named { .. } => Some(format!(
-                    "extension:{}:{}:home",
+            pane: package.request.pane.as_ref().map(|place| {
+                format!(
+                    "extension:{}:{}:{place}",
                     hex::encode(package.publisher_key),
                     package.name
-                )),
-            },
+                )
+            }),
+            #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
+            request: Arc::new(package.request),
             name: package.name.to_owned(),
             publisher: package.publisher.to_owned(),
             component_bytes: package.component.len(),
@@ -165,7 +159,7 @@ pub(crate) struct Authority {
     pub(crate) current: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
-/// Exactly read+mark for this ordered set. No activation or saved grant.
+/// Only shown text and local marks for this ordered set. No activation or saved grant.
 #[cfg(feature = "highlight-trial")]
 #[derive(Clone)]
 pub struct Approval {

@@ -3,7 +3,7 @@ use lalia_contract::{
     CommandContext, CommandTarget, DecideResult, FeatureDef, ItemAim, ItemEntry, ItemRowView,
     ItemStatus, checked_stamp, default_item_key,
 };
-use lalia_proto::app::{Cause, Operation, Read, Root, dated, read};
+use lalia_proto::app::{Body, Cause, Operation, Read, Root, read};
 use lalia_proto::chat::AuthorId;
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::encode;
@@ -11,7 +11,7 @@ use minicbor::{Decode, Encode, bytes::ByteVec};
 
 pub struct AppFeature;
 
-const BODY_LIMIT: usize = 1024;
+const BODY_LIMIT: usize = Body::LIMIT;
 
 /// A native action. Only the package gives the child kinds their meaning.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,12 +25,12 @@ pub struct AppCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppAction {
     Start,
-    NamedStart(String),
-    Dated {
+    Record {
         root: Option<Root>,
-        body: Vec<u8>,
+        kind: u32,
+        data: Vec<u8>,
+        links: Vec<Root>,
     },
-    RemoveDated(Root),
     Erase(Vec<Root>),
     Apply {
         root: Root,
@@ -41,14 +41,35 @@ pub enum AppAction {
 }
 
 impl AppAction {
-    /// Reserved only by a package using the named interface.
     pub const RENAME: u32 = u32::MAX;
 
     pub fn starts(&self) -> bool {
-        matches!(
-            self,
-            Self::Start | Self::NamedStart(_) | Self::Dated { root: None, .. }
-        )
+        matches!(self, Self::Start | Self::Record { root: None, .. })
+    }
+
+    fn kind(&self) -> u32 {
+        match self {
+            Self::Start | Self::Erase(_) => 0,
+            Self::Apply { kind, .. } | Self::Record { kind, .. } => *kind,
+        }
+    }
+
+    fn root(&self) -> Option<Root> {
+        match self {
+            Self::Start | Self::Erase(_) => None,
+            Self::Apply { root, .. } => Some(*root),
+            Self::Record { root, .. } => *root,
+        }
+    }
+
+    pub fn titled(name: String) -> Option<Self> {
+        Self::valid_title(&name).then_some(())?;
+        Some(Self::Record {
+            root: None,
+            kind: 0,
+            data: encode(&name).ok()?,
+            links: Vec::new(),
+        })
     }
 
     pub fn valid_title(name: &str) -> bool {
@@ -81,6 +102,7 @@ impl AppValue {
     /// cleanup. A longer tuple must never be taken for a target.
     pub fn read(bytes: &[u8]) -> Option<(Option<Root>, Self)> {
         use minicbor::{Decoder, data::Type};
+        let bytes = Body::read(bytes)?.data;
         let mut d = Decoder::new(bytes);
         let target = if d.datatype().ok()? == Type::Array {
             if d.array().ok()? != Some(2) || d.probe().array().ok()? != Some(4) {
@@ -132,25 +154,8 @@ impl AppCommand {
     /// Check the final encoding before accepting text. A reference, the
     /// array around it and the text header all share the same byte budget.
     pub fn body(&self) -> Result<Vec<u8>, AppRefuse> {
-        if let AppAction::Dated { body, .. } = &self.action {
-            if body.len() > dated::BODY_LIMIT {
-                return Err(AppRefuse::TooLarge);
-            }
-            if self.format != dated::FORMAT || dated::bounds(body).is_none() {
-                return Err(AppRefuse::Invalid);
-            }
-            return Ok(body.clone());
-        }
-        if matches!(self.action, AppAction::RemoveDated(_)) {
-            return (self.format == dated::FORMAT)
-                .then(Vec::new)
-                .ok_or(AppRefuse::Invalid);
-        }
-        if let AppAction::NamedStart(name) = &self.action {
-            if !AppAction::valid_title(name) {
-                return Err(AppRefuse::Invalid);
-            }
-            return encode(name).map_err(|_| AppRefuse::Invalid);
+        if let AppAction::Record { data, links, .. } = &self.action {
+            return Body::encode(data, links).ok_or(AppRefuse::TooLarge);
         }
         if let AppAction::Erase(ids) = &self.action {
             return lalia_proto::sync_gate::Erase::new(ids.iter().map(|r| (r.device, r.event)))
@@ -158,7 +163,7 @@ impl AppCommand {
                 .ok_or(AppRefuse::Invalid);
         }
         let AppAction::Apply { target, value, .. } = &self.action else {
-            return Ok(Vec::new());
+            return Body::encode(&[], &[]).ok_or(AppRefuse::Invalid);
         };
         fn with_target<T: Encode<()>>(
             target: Option<&Root>,
@@ -177,27 +182,16 @@ impl AppCommand {
             AppValue::Text(t) if t.len() > BODY_LIMIT => return Err(AppRefuse::TooLarge),
             AppValue::Text(t) => with_target(target, t.as_str()),
         }?;
-        if bytes.len() > BODY_LIMIT {
-            return Err(AppRefuse::TooLarge);
-        }
-        Ok(bytes)
+        Body::encode(&bytes, &[]).ok_or(AppRefuse::TooLarge)
     }
 
     fn payload(&self, stamp_ms: i64) -> Result<Vec<u8>, AppRefuse> {
-        let (root, kind) = match self.action {
-            AppAction::Start | AppAction::NamedStart(_) => (None, 0),
-            AppAction::Dated { root, .. } => (
-                root,
-                if root.is_some() {
-                    dated::EDIT
-                } else {
-                    dated::CREATE
-                },
-            ),
-            AppAction::RemoveDated(root) => (Some(root), dated::REMOVE),
-            AppAction::Erase(ref ids) => (Some(*ids.first().ok_or(AppRefuse::Invalid)?), 0),
-            AppAction::Apply { root, kind, .. } => (Some(root), kind),
+        let root = if let AppAction::Erase(ids) = &self.action {
+            Some(*ids.first().ok_or(AppRefuse::Invalid)?)
+        } else {
+            self.action.root()
         };
+        let kind = self.action.kind();
         if self.package.len() > 64 {
             return Err(AppRefuse::Invalid);
         }
@@ -312,20 +306,11 @@ impl FeatureDef for AppFeature {
     }
 
     fn command_target(cmd: &AppCommand) -> CommandTarget {
-        match cmd.action {
-            AppAction::Start
-            | AppAction::NamedStart(_)
-            | AppAction::Dated { root: None, .. }
-            | AppAction::Erase(_) => CommandTarget::New {
+        match cmd.action.root() {
+            None => CommandTarget::New {
                 draft_scope: vec![],
             },
-            AppAction::Apply { root, .. }
-            | AppAction::Dated {
-                root: Some(root), ..
-            }
-            | AppAction::RemoveDated(root) => {
-                CommandTarget::NewOn(default_item_key(root.device, root.event))
-            }
+            Some(root) => CommandTarget::NewOn(default_item_key(root.device, root.event)),
         }
     }
 
@@ -341,14 +326,13 @@ impl FeatureDef for AppFeature {
     }
 
     fn command_originals(cmd: &AppCommand) -> Vec<Root> {
+        let mut ids: Vec<_> = cmd.action.root().into_iter().collect();
         match &cmd.action {
-            AppAction::Start | AppAction::NamedStart(_) | AppAction::Erase(_) => vec![],
-            AppAction::Dated { root, .. } => root.iter().copied().collect(),
-            AppAction::RemoveDated(root) => vec![*root],
-            AppAction::Apply { root, target, .. } => std::iter::once(*root)
-                .chain(target.as_deref().copied())
-                .collect(),
+            AppAction::Record { links, .. } => ids.extend_from_slice(links),
+            AppAction::Apply { target, .. } => ids.extend(target.as_deref().copied()),
+            AppAction::Start | AppAction::Erase(_) => {}
         }
+        ids
     }
 
     fn decide(
@@ -360,39 +344,37 @@ impl FeatureDef for AppFeature {
         if context.count.is_some() || base.is_some() || cmd.cause != Cause::Click {
             return DecideResult::Refuse(AppRefuse::Unavailable);
         }
-        // An earlier operation's cause and kind confer no authority.
-        let belongs = |bytes: &[u8], parent| {
-            matches!(read(bytes), Read::Known(op)
-                if op.root == parent && op.package == cmd.package
-                    && op.format == cmd.format && op.body.len() <= BODY_LIMIT)
+        // The transaction has resolved every exact hash in this channel.
+        // Only the grouping original needs the same format. A link may
+        // point to another format of this publisher and package.
+        let root = cmd.action.root();
+        let mut originals = context.originals.iter();
+        if root.is_some() != now.is_some() {
+            return DecideResult::Refuse(AppRefuse::Unavailable);
+        }
+        if root.is_some()
+            && !matches!(originals.next().map(|b| read(b)), Some(Read::Known(op))
+            if op.root.is_none() && op.package == cmd.package && op.format == cmd.format)
+        {
+            return DecideResult::Refuse(AppRefuse::Unavailable);
+        }
+        let valid = match &cmd.action {
+            AppAction::Record { links, .. } => {
+                links.len() == originals.len() && !root.is_some_and(|r| links.contains(&r))
+                    && originals.all(|bytes| matches!(read(bytes), Read::Known(op)
+                        if op.root.is_none() && op.package == cmd.package && Body::read(op.body).is_some()))
+            }
+            AppAction::Apply { target: Some(_), .. } => {
+                originals.len() == 1 && originals.all(|bytes| matches!(read(bytes), Read::Known(op)
+                    if op.root == root && op.package == cmd.package && op.format == cmd.format
+                        && op.body.len() <= BODY_LIMIT))
+            }
+            AppAction::Start | AppAction::Erase(_) | AppAction::Apply { target: None, .. } => {
+                originals.len() == 0
+            }
         };
-        match (&cmd.action, now, context.originals.as_slice()) {
-            (
-                AppAction::Start
-                | AppAction::NamedStart(_)
-                | AppAction::Dated { root: None, .. }
-                | AppAction::Erase(_),
-                None,
-                [],
-            ) => {}
-            // The stamped calendar checks the displayed winner for an
-            // Edit. A readable Edit may supersede a damaged Create, and
-            // Remove needs only the identity of that exact Create.
-            (
-                AppAction::Dated { root: Some(_), .. } | AppAction::RemoveDated(_),
-                Some(_),
-                [first],
-            ) if matches!(read(first), Read::Known(op)
-                    if op.root.is_none() && op.kind == dated::CREATE
-                        && op.package == cmd.package && op.format == dated::FORMAT) => {}
-            (AppAction::Apply { root, target, .. }, Some(_), [first, rest @ ..])
-                if belongs(first, None)
-                    && match (target, rest) {
-                        (None, []) => true,
-                        (Some(_), [line]) => belongs(line, Some(*root)),
-                        _ => false,
-                    } => {}
-            _ => return DecideResult::Refuse(AppRefuse::Unavailable),
+        if !valid {
+            return DecideResult::Refuse(AppRefuse::Unavailable);
         }
         match cmd.payload(context.stamp_ms) {
             Ok(bytes) => DecideResult::Write(bytes),

@@ -8,7 +8,7 @@ use lalia_contract::{
 };
 use lalia_features::AppFeature;
 use lalia_features::app::{AppAction, AppCommand, AppRefuse, AppValue};
-use lalia_proto::app::{Cause, Operation, Read, Root, read};
+use lalia_proto::app::{Body, Cause, Operation, Read, Root, read};
 use lalia_proto::chat::{AuthorId, Count};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId, MemberId};
 use lalia_proto::wire::encode;
@@ -44,7 +44,7 @@ fn reference() -> Root {
 fn older_dated_edit_preserves_the_rest_of_the_signed_event() {
     use lalia_proto::app::dated::{BODY_LIMIT, Entry, Interval, bounds, draft};
 
-    assert_eq!(BODY_LIMIT + encode(&reference()).unwrap().len(), 1024);
+    assert_eq!(Body::encode(&[0; BODY_LIMIT], &[]).unwrap().len(), 1024);
     let day = Interval {
         all_day: true,
         start: -1,
@@ -75,7 +75,7 @@ fn older_dated_edit_preserves_the_rest_of_the_signed_event() {
     ] {
         assert_eq!(bounds(&bytes(bad)), None, "{bad}");
     }
-    let text = "é".repeat((BODY_LIMIT - 8) / 2);
+    let text = "é".repeat((BODY_LIMIT - 8) / 2) + "x";
     let exact = draft(day, &[&text], None).unwrap();
     assert_eq!(exact.len(), BODY_LIMIT);
     assert_eq!(bounds(&exact), Some(day));
@@ -152,6 +152,63 @@ fn command(action: AppAction) -> AppCommand {
 }
 
 #[test]
+fn links_are_inside_the_budget_and_never_replace_the_group() {
+    let links: Vec<_> = (1..=8)
+        .map(|n| Root {
+            event: [n; 16].into(),
+            ..reference()
+        })
+        .collect();
+    let data = [0xff, 0, 0x80];
+    let literal = bytes(&format!("8243ff008081{}", &REFERENCE[2..]));
+    assert_eq!(Body::encode(&data, &[reference()]).unwrap(), literal);
+    assert_eq!(Body::read(&literal).unwrap().links, [reference()]);
+    for n in 0..=8 {
+        let size = Body::data_limit(n);
+        assert_eq!(
+            Body::encode(&vec![0; size], &links[..n]).unwrap().len(),
+            1024
+        );
+        assert!(Body::encode(&vec![0; size + 1], &links[..n]).is_none());
+    }
+    let bytes = Body::encode(&data, &links).unwrap();
+    assert_eq!(
+        Body::read(&bytes),
+        Some(Body {
+            data: &data,
+            links: links.clone()
+        })
+    );
+    assert_eq!(Body::read(&bytes[..bytes.len() - 1]), None);
+    assert_eq!(Body::read(&[bytes.as_slice(), &[0]].concat()), None);
+    assert_eq!(Body::read(&[0x82, 0x40, 0x81, 0x80]), None);
+    assert_eq!(Body::encode(&[], &[reference(); 9]), None);
+    assert_eq!(Body::read(&[0x82, 0x40, 0x89]), None);
+    assert_eq!(Body::encode(&[0; 1019], &[]).unwrap().len(), 1024);
+    assert_eq!(Body::encode(&[0; 1020], &[]), None);
+    assert_eq!(Body::encode(&[0; 100], &links), None);
+    let record = |links| {
+        command(AppAction::Record {
+            root: Some(reference()),
+            kind: 47,
+            data: data.to_vec(),
+            links,
+        })
+    };
+    let cmd = record(links.clone());
+    assert_eq!(
+        AppFeature::command_originals(&cmd),
+        [&[reference()][..], &links].concat()
+    );
+    let mut other = links;
+    other[0].hash = [9; 32].into();
+    assert_ne!(
+        AppFeature::command_fingerprint(&cmd),
+        AppFeature::command_fingerprint(&record(other))
+    );
+}
+
+#[test]
 fn one_click_writes_one_quiet_item() {
     let root = reference();
     let actor = CommandActor {
@@ -174,7 +231,37 @@ fn one_click_writes_one_quiet_item() {
         AppFeature::command_target(&start),
         CommandTarget::New { .. }
     ));
-    let start_bytes = bytes(&format!("a6{}40182000", HEAD.replace("0402", "0400")));
+    let start_bytes = bytes(&format!("a6{}43824080182000", HEAD.replace("0402", "0400")));
+    let linked = command(AppAction::Record {
+        root: None,
+        kind: 42,
+        data: vec![1],
+        links: vec![root],
+    });
+    let decide = |originals| {
+        AppFeature::decide(
+            None,
+            None,
+            &CommandContext {
+                originals,
+                ..context.clone()
+            },
+            &linked,
+        )
+    };
+    assert!(matches!(
+        decide(vec![start_bytes.clone()]),
+        DecideResult::Write(_)
+    ));
+    let other_format = bytes(&hex::encode(&start_bytes).replacen("0301", "0307", 1));
+    assert!(matches!(decide(vec![other_format]), DecideResult::Write(_)));
+    assert_eq!(decide(vec![]), DecideResult::Refuse(AppRefuse::Unavailable));
+    let mut foreign = start_bytes.clone();
+    foreign[8] ^= 1;
+    assert_eq!(
+        decide(vec![foreign]),
+        DecideResult::Refuse(AppRefuse::Unavailable)
+    );
     assert_eq!(
         AppFeature::decide(None, None, &context, &start),
         DecideResult::Write(start_bytes.clone())
@@ -195,14 +282,31 @@ fn one_click_writes_one_quiet_item() {
     };
     let target = REFERENCE[2..].replace(&"33".repeat(16), &"55".repeat(16));
     let line = bytes(&format!(
-        "a6{}4463546561{REFERENCE}",
+        "a6{}4782446354656180{REFERENCE}",
         HEAD.replace("0402", "0401")
     ));
+    assert_eq!(
+        decide(vec![line.clone()]),
+        DecideResult::Refuse(AppRefuse::Unavailable),
+        "a change cannot serve as a linked original"
+    );
     for (kind, value, body) in [
-        (1, AppValue::Text("Tea".into()), "4463546561".to_owned()),
-        (2, AppValue::Checked(false), format!("587a82{target}f4")),
-        (2, AppValue::Checked(true), format!("587a82{target}f5")),
-        (3, AppValue::None, format!("587a82{target}f6")),
+        (
+            1,
+            AppValue::Text("Tea".into()),
+            "4782446354656180".to_owned(),
+        ),
+        (
+            2,
+            AppValue::Checked(false),
+            format!("587e82587a82{target}f480"),
+        ),
+        (
+            2,
+            AppValue::Checked(true),
+            format!("587e82587a82{target}f580"),
+        ),
+        (3, AppValue::None, format!("587e82587a82{target}f680")),
     ] {
         let cmd = command(AppAction::Apply {
             root,
@@ -316,7 +420,7 @@ fn the_encoded_body_including_the_target_must_fit() {
             value: AppValue::Text(value),
         })
     };
-    let line = "é".repeat(510) + "a";
+    let line = "é".repeat(508);
     assert_eq!(text(None, line.clone()).body().unwrap().len(), 1024);
     for cmd in [
         text(None, line.clone() + "b"),

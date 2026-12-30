@@ -6,14 +6,16 @@ use crate::api::extension_window::{
     ExtensionDrawingDto, ExtensionDrawingErrorDto as Error, ExtensionEventDto,
     ExtensionEventValueDto, ExtensionFieldDto, ExtensionUnreadableEventDto, ExtensionViewDto,
 };
+use lalia_node::CommandOutcome;
 use lalia_node::sync::Node;
+use lalia_node::sync::app_reader::Body;
 use lalia_node::sync::app_reader::dated::{Calendar, Change, Entry, Interval, Month, Page as Read};
 use lalia_node::sync::readers::ReaderKind;
-use lalia_node::{ChatAuthorId, CommandOutcome};
 use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Pane {
+    authors: crate::api::extensions::drawing::Authors,
     pub(super) rules: Vec<dated::Field>,
     source: Option<Calendar>,
     view: Option<ExtensionViewDto>,
@@ -107,7 +109,14 @@ impl Pane {
                 more_unreadable: self.loaded.as_ref().is_some_and(Month::more_unreadable),
                 budget: editor::budget(self.rules.len(), None)?,
                 readers: None,
-                notice: self.notice.clone(),
+                notice: self.notice.clone().or_else(|| {
+                    self.loaded
+                        .as_ref()?
+                        .events()
+                        .iter()
+                        .any(|e| e.links.contains(&None))
+                        .then(|| "Missing linked record".into())
+                }),
             }),
         })
     }
@@ -115,10 +124,7 @@ impl Pane {
     fn prepare(&mut self, node: &Node, month: Month) -> Option<dated::Request> {
         let view = self.view?;
         let directory = node.directory().ok()?;
-        let name = |author| match author {
-            ChatAuthorId::Member(id) => directory.member_name(id).unwrap_or("Unknown").to_owned(),
-            ChatAuthorId::Device(id) => directory.device_name(id),
-        };
+        self.authors.viewing(&directory);
         let mut rows = Vec::new();
         let entries = month
             .events()
@@ -126,12 +132,14 @@ impl Pane {
             .map(|event| Entry::read(&event.body, self.rules.len()))
             .collect::<Option<Vec<_>>>()?;
         for (event, entry) in month.events().iter().zip(&entries) {
+            let charge = Body::data_limit(0) - Body::data_limit(event.links.len());
             let Interval {
                 all_day,
                 start,
                 end,
             } = entry.interval;
             rows.push(dated::Row {
+                author: self.authors.identify(event.revision_author).ok()?,
                 reference: lalia_node::os_bytes().ok()?,
                 all_day,
                 start,
@@ -143,7 +151,7 @@ impl Pane {
             self.events.push(ExtensionEventDto {
                 target: hex::encode(event.create.hash.as_bytes()),
                 version: hex::encode(event.revision.hash.as_bytes()),
-                author: name(event.author),
+                author: super::author_name(&directory, event.author),
                 damaged: event.damaged,
                 value: ExtensionEventValueDto {
                     all_day,
@@ -151,7 +159,8 @@ impl Pane {
                     end,
                     fields: entry.fields.iter().map(|s| (*s).to_owned()).collect(),
                 },
-                budget: editor::budget(self.rules.len(), Some(entry))?,
+                budget: editor::budget(self.rules.len(), Some(entry))?
+                    .saturating_sub(charge.try_into().ok()?),
             });
         }
         let request = dated::Request::new(
@@ -165,7 +174,7 @@ impl Pane {
             .iter()
             .map(|(create, author)| ExtensionUnreadableEventDto {
                 target: hex::encode(create.hash.as_bytes()),
-                author: name(*author),
+                author: super::author_name(&directory, *author),
             })
             .collect();
         self.loaded = Some(month);

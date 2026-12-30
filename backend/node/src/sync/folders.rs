@@ -172,7 +172,9 @@ struct Own {
     read_bytes: u64,
     published: Option<Published>,
     look: Look,
-    problem: Option<String>,
+    look_problem: Option<String>,
+    /// A read or its list failed. Only the complete list ends the problem.
+    work_problem: Option<String>,
     /// The number of the last look that somebody wanted. An older one ends.
     nr: u64,
     /// A thread is out.
@@ -225,7 +227,8 @@ impl Own {
     /// before a timer or the chat is ready. A fresh look starts again.
     fn away(&mut self, problem: String) {
         self.look = Look::Away;
-        self.problem = Some(problem);
+        self.look_problem = Some(problem);
+        self.work_problem = None;
         self.is_old = true;
         self.noted.clear();
         self.left = 0;
@@ -366,6 +369,11 @@ fn review_warnings(walked: &Walked) -> Result<Vec<String>> {
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 struct Away(String);
+
+/// Sending has already reported the problem. The read still has to stop.
+#[derive(Debug, thiserror::Error)]
+#[error("sending the list")]
+struct SendingList;
 
 fn folder_name(root: &Path) -> String {
     let name = root.file_name().unwrap_or(root.as_os_str());
@@ -643,7 +651,9 @@ impl Node {
                 written: own.map(Own::written).unwrap_or_default(),
                 silent: own
                     .is_some_and(|own| own.look != Look::Away && own.looks > 0 && !own.is_told),
-                problem: own.and_then(|own| own.problem.clone()),
+                problem: own
+                    .and_then(|o| o.look_problem.as_ref().or(o.work_problem.as_ref()))
+                    .cloned(),
                 published: own.and_then(|own| own.published),
             }
         });
@@ -736,7 +746,7 @@ impl Node {
                     own.away(problem.unwrap_or_else(|| AWAY.into()));
                 } else {
                     own.look = look;
-                    own.problem = problem;
+                    own.look_problem = problem;
                 }
                 own.names = false;
                 if own.notice.take().is_some() {
@@ -875,7 +885,7 @@ impl Node {
                 .save_look(&share, &found(&walked), &walked.unread, now)?;
             Ok((is_shared, before, s.store.unread_files(&share)?))
         });
-        let sent = match saved.await {
+        let looked = match saved.await {
             Ok((true, before, unread)) => {
                 let names = {
                     let mut view = self.folders.view();
@@ -904,12 +914,12 @@ impl Node {
                     return (Look::Away, Some(error.to_string()));
                 }
                 self.read(key);
-                sent
+                Ok(())
             }
             Ok((false, ..)) => Ok(()),
             Err(error) => Err(error),
         };
-        (Look::Quiet, sent.err().map(|error| format!("{error:#}")))
+        (Look::Quiet, looked.err().map(|error| format!("{error:#}")))
     }
 
     /// A look has ended, or a noted file is due, or a list.
@@ -951,7 +961,7 @@ impl Node {
             return false;
         };
         let read = match read {
-            Ok(()) => node.round_ended(key).await,
+            Ok(()) => node.round_ended(key).await.context(SendingList),
             Err(error) => Err(error),
         };
         let again = {
@@ -964,7 +974,9 @@ impl Node {
                 && !own.reads
                 && own.look != Look::Away
             {
-                own.problem = Some(format!("{error:#}"));
+                if !error.is::<SendingList>() {
+                    own.work_problem = Some(format!("{error:#}"));
+                }
                 own.ask_later(node.driver.clock.now());
             }
             own.reads
@@ -1112,7 +1124,9 @@ impl Node {
         }
         self.files.view_changed();
         if !is_last || whom != Whom::Nobody {
-            self.send_list(key, matches!(whom, Whom::Me(_))).await?;
+            self.send_list(key, matches!(whom, Whom::Me(_)))
+                .await
+                .context(SendingList)?;
         }
         Ok(true)
     }
@@ -1228,7 +1242,7 @@ impl Node {
                         own.is_some_and(|own| own.list_at.take().is_some())
                     };
                     if is_due {
-                        node.send_list(&key, true).await?;
+                        node.send_list(&key, true).await.context(SendingList)?;
                     }
                 }
             }
@@ -1318,24 +1332,45 @@ impl Node {
         if self.files.database_stopped() {
             return Ok(());
         }
-        match self.try_send_list(key, at_once).await {
-            Ok(false) | Err(Fault::Database(_)) => Ok(()),
-            sent => {
+        let (looks, complete) = {
+            let view = self.folders.view();
+            let Some(own) = view.own.get(key).filter(|own| own.looks > 0 && !own.is_old) else {
+                drop(view);
                 self.set_unsent(key, false);
-                sent.map(drop).map_err(Fault::error)
-            }
+                return Ok(());
+            };
+            (own.looks, own.may_tell())
+        };
+        let sent = match self.try_send_list(key, at_once, looks).await {
+            Ok(false) | Err(Fault::Database(_)) => return Ok(()),
+            sent => sent.map(drop).map_err(Fault::error),
+        };
+        // Neither the names alone nor a list deferred to the timer suffices.
+        let problem = sent.as_ref().err().map(|e| format!("{e:#}"));
+        let mut changed = false;
+        if let Some(own) = self.folders.view().own.get_mut(key)
+            && own.looks == looks
+            && !own.is_old
+            && (sent.is_err() || (complete && own.may_tell() && own.list_at.is_none()))
+            && own.work_problem != problem
+        {
+            own.work_problem = problem;
+            changed = true;
         }
+        self.set_unsent(key, false);
+        if changed {
+            self.files.view_changed();
+        }
+        sent
     }
 
     /// False if the chat takes no list now.
-    async fn try_send_list(&self, key: &ShareKey, at_once: bool) -> Result<bool, Fault> {
-        let looks = {
-            let view = self.folders.view();
-            let Some(own) = view.own.get(key).filter(|own| own.looks > 0 && !own.is_old) else {
-                return Ok(true);
-            };
-            own.looks
-        };
+    async fn try_send_list(
+        &self,
+        key: &ShareKey,
+        at_once: bool,
+        looks: u64,
+    ) -> Result<bool, Fault> {
         let (chat, share) = key.clone();
         let read = self.file_input(move |s| {
             Ok((
@@ -1541,14 +1576,8 @@ impl Node {
                 own.retrying = false;
                 own.unsent
             };
-            if unsent
-                && let Err(error) = node.send_in_turn(&key, true).await
-                && !error.is::<Away>()
-            {
-                if let Some(own) = node.folders.view().own.get_mut(&key) {
-                    own.problem = Some(format!("{error:#}"));
-                }
-                node.files.view_changed();
+            if unsent {
+                drop(node.send_in_turn(&key, true).await);
             }
         });
     }

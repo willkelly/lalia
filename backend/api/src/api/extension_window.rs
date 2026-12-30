@@ -38,9 +38,12 @@ pub struct ExtensionCopyDto {
     pub pane: Option<String>,
     /// Exactly what the verified package requests, before review.
     pub sources: Option<ExtensionSourcesDto>,
-    pub dated: Option<ExtensionDatedAccessDto>,
+    pub records: Option<ExtensionRecordAccessDto>,
     pub command: Option<String>,
     pub requests_post: bool,
+    pub requests_random: bool,
+    pub requests_date: bool,
+    pub cleanup: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
@@ -48,7 +51,7 @@ pub struct ExtensionCopyDto {
     any(feature = "installed-extensions", feature = "highlight-trial"),
     derive(Default)
 )]
-pub struct ExtensionDatedAccessDto {
+pub struct ExtensionRecordAccessDto {
     #[n(0)]
     pub read: bool,
     #[n(1)]
@@ -142,9 +145,10 @@ pub struct ExtensionChoicesDto {
     pub channel: String,
     pub read: bool,
     pub mark: bool,
-    pub pane: bool,
+    pub random: bool,
+    pub local_date: bool,
     pub sources: Option<ExtensionSourcesDto>,
-    pub dated: Option<ExtensionDatedAccessDto>,
+    pub records: Option<ExtensionRecordAccessDto>,
     pub submit: Option<bool>,
     pub post_answer: bool,
     pub space_mb: u32,

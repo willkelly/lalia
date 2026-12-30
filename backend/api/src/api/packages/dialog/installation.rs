@@ -4,7 +4,7 @@ use super::{Details, Dialog, Pending, Proposal, Review};
 use crate::api::extension_window::ExtensionViewDto;
 use crate::api::extensions::drawing::{Preview, Tree};
 use lalia_highlight_desktop::{Installed, Preparation};
-use lalia_release::package::Interface;
+use lalia_release::package::Package;
 use std::io;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -12,25 +12,28 @@ use std::time::{Duration, Instant};
 // SHA-256 of the complete signed file, including the publisher and signature.
 impl Details {
     pub(crate) fn pinned(&self) -> bool {
-        let expected = match self.interface {
-            Interface::Highlight => {
-                "d837552fcd5af6b06b61ced5ca3bddee9a587b46e2af2cd1ce0271cd4d6ec08c"
-            }
-            Interface::Drawing => {
-                "f2e672f83153dd4257a0fb781568d74046f492ec032a421989c0eeb049ec5a33"
-            }
-            Interface::Reducing => {
-                "8ea1265f511a94cfaf2588e8a36d399dbe991e201b49d345b842a846c0e9dab9"
-            }
-            // Author kit packages have no installation pin in this build.
-            Interface::Command(_)
-            | Interface::Named { .. }
-            | Interface::Directory(_)
-            | Interface::Dated { .. } => {
-                return false;
-            }
-        };
-        hex::encode(self.pin) == expected
+        // Disposable desktop fixtures only. No production publisher is trusted.
+        matches!(
+            hex::encode(self.pin).as_str(),
+            "b0ab023375dc3491eec82aacf501bd06a0147761a6dd2fa08de93a79e6b3d9fa"
+                | "c1e5c0a81edf9fe4f9e8faf625ef03a92d2c030c9f669c7b0a12241686936edc"
+                | "6a000fcc17005a55521e58a3d6f97bd9c3022c6636b5dbea40d89da43c04d718"
+        )
+    }
+}
+
+// The confined worker's question codecs are replaced separately in A2.
+pub(super) fn launch(
+    image: Installed,
+    package: &Package<'_>,
+) -> Result<lalia_highlight_desktop::Running, &'static str> {
+    let r = package.request.rights;
+    if package.request.beside {
+        image.start(package.component)
+    } else if r.read_own && !r.local_date {
+        image.reducing(package.component)
+    } else {
+        image.drawing(package.component)
     }
 }
 
@@ -297,30 +300,23 @@ impl Check {
         #[cfg(windows)]
         self.current()?;
         let package = self.review.details();
-        let mut worker = match package.interface {
-            Interface::Highlight => image.start(package.component),
-            Interface::Drawing
-            | Interface::Command(_)
-            | Interface::Directory(_)
-            | Interface::Dated { .. } => image.drawing(package.component),
-            Interface::Reducing | Interface::Named { .. } => image.reducing(package.component),
-        }
-        .map_err(|why| ChangeError::Check(io::Error::other(why)))?;
-        let result = match package.interface {
-            Interface::Highlight => super::super::exercise(|text, names, answers, deadline| {
+        let mut worker =
+            launch(image, &package).map_err(|why| ChangeError::Check(io::Error::other(why)))?;
+        let result = match &package.request {
+            r if r.beside => super::super::exercise(|text, names, answers, deadline| {
                 self.current()?;
                 worker.filter(text, names, answers, deadline)
             }),
-            Interface::Command(_) => self.current().and_then(|()| {
+            r if r.answer => self.current().and_then(|()| {
                 let deadline = Instant::now() + Duration::from_millis(50);
                 super::runner::command::Request::new("", false)?
                     .ask(|bytes| worker.draw(bytes, deadline))
                     .map(|_| ())
             }),
-            Interface::Directory(_) => self
+            r if r.rights.people || r.rights.channels => self
                 .current()
                 .and_then(|()| super::runner::directory::check_empty(&mut worker)),
-            Interface::Dated { .. } => self.current().and_then(|()| {
+            r if r.rights.local_date => self.current().and_then(|()| {
                 super::runner::dated::Request::empty()?
                     .ask(
                         |bytes| worker.draw(bytes, Instant::now() + Duration::from_millis(50)),
@@ -328,24 +324,22 @@ impl Check {
                     )
                     .map(|_| ())
             }),
-            Interface::Drawing | Interface::Reducing | Interface::Named { .. } => {
-                self.current().and_then(|()| {
-                    let mut preview = Preview::default();
-                    preview.expose(
-                        1,
-                        Some(ExtensionViewDto {
-                            width: 320,
-                            height: 240,
-                            scale: 1000,
-                            dark: false,
-                            focused: false,
-                        }),
-                    );
-                    let deadline = Instant::now() + Duration::from_millis(50);
-                    let bytes = worker.draw(preview.request().unwrap().bytes, deadline)?;
-                    Tree::read(&bytes, &[]).map(|_| ()).map_err(|_| expired())
-                })
-            }
+            _ => self.current().and_then(|()| {
+                let mut preview = Preview::default();
+                preview.expose(
+                    1,
+                    Some(ExtensionViewDto {
+                        width: 320,
+                        height: 240,
+                        scale: 1000,
+                        dark: false,
+                        focused: false,
+                    }),
+                );
+                let deadline = Instant::now() + Duration::from_millis(50);
+                let bytes = worker.draw(preview.request().unwrap().bytes, deadline)?;
+                Tree::read(&bytes, &[]).map(|_| ()).map_err(|_| expired())
+            }),
         };
         worker.shutdown().map_err(ChangeError::Check)?;
         result.map_err(ChangeError::Check)?;

@@ -20,7 +20,7 @@ import '../core/frb/api/extension_window.dart'
         ExtensionChoicesDto,
         ExtensionCopyDto,
         ExtensionDamageDto,
-        ExtensionDatedAccessDto,
+        ExtensionRecordAccessDto,
         ExtensionNoticeDto,
         ExtensionSourcesDto,
         ExtensionSlotDto,

@@ -4,28 +4,6 @@ use super::*;
 use dated::{Field, Request, Row};
 use std::time::{Duration, Instant};
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
-    pub name: String,
-    interface: String,
-    pane: String,
-    format: u32,
-    #[serde(default)]
-    pub save: bool,
-}
-
-impl Manifest {
-    pub(super) fn check(&self) -> Result<()> {
-        ensure!(package::valid_name(&self.name), "invalid package name");
-        ensure!(
-            self.interface == "lalia:panes/dated" && self.pane == "home" && self.format == 2,
-            "expected a dated format 2 pane called home"
-        );
-        Ok(())
-    }
-}
-
 fn exercise(bytes: &[u8], test: bool, salt: u8) -> Result<(Vec<Field>, Vec<Vec<usize>>)> {
     let image = Installed::prepare().map_err(|e| anyhow::anyhow!("{}", e.message()))?;
     let mut guest = image.drawing(bytes).map_err(anyhow::Error::msg)?;
@@ -63,6 +41,7 @@ fn exercise(bytes: &[u8], test: bool, salt: u8) -> Result<(Vec<Field>, Vec<Vec<u
                         ),
                     };
                     rows.push(Row {
+                        author: (u32::from(i) + 1, i == 0),
                         reference: [i ^ salt; 16],
                         all_day,
                         start,

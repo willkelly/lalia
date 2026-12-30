@@ -17,6 +17,9 @@ import 'support/quiet_bridge.dart';
 import 'support/until.dart';
 
 const _copy = ExtensionCopyDto(
+  requestsRandom: false,
+  requestsDate: false,
+  cleanup: false,
   requestsPost: false,
   name: 'film-club',
   publisher: 'Ada',
@@ -594,6 +597,9 @@ void main() {
 
   test('turning off a newer highlight leaves the earlier mark live', () async {
     const other = ExtensionCopyDto(
+      requestsRandom: false,
+      requestsDate: false,
+      cleanup: false,
       requestsPost: false,
       name: 'books',
       publisher: 'Mira',
@@ -681,6 +687,9 @@ void main() {
 
       bridge
         ..installed = const ExtensionCopyDto(
+          requestsRandom: false,
+          requestsDate: false,
+          cleanup: false,
           requestsPost: false,
           name: 'film-club',
           publisher: 'Ada',
@@ -699,7 +708,8 @@ void main() {
             channel: quietChat,
             read: true,
             mark: true,
-            pane: false,
+            random: false,
+            localDate: false,
           ),
           phase: ExtensionPhaseDto.on_,
           marked: [_post.id],
@@ -737,16 +747,8 @@ void main() {
     final first = dialog();
     expect(
       (first.page as IncomingExtension).choices,
-      ExtensionChoicesDto(
-        postAnswer: false,
-        spaceMb: 50,
-        on_: false,
-        channel: quietChat,
-        read: true,
-        mark: true,
-        pane: false,
-      ),
-      reason: 'suggested choices',
+      noAccess.edit(channel: quietChat),
+      reason: 'no rights before consent',
     );
     store.dispatch(
       ChooseExtensionRights(
@@ -758,7 +760,8 @@ void main() {
           channel: films,
           read: false,
           mark: true,
-          pane: false,
+          random: false,
+          localDate: false,
         ),
       ),
     );
@@ -776,7 +779,8 @@ void main() {
         channel: films,
         read: false,
         mark: true,
-        pane: false,
+        random: false,
+        localDate: false,
       ),
       reason: 'confirmed choices',
     );
@@ -800,7 +804,8 @@ void main() {
         channel: films,
         read: false,
         mark: true,
-        pane: false,
+        random: false,
+        localDate: false,
       ),
       reason: 'preserve restrictions',
     );
@@ -817,7 +822,8 @@ void main() {
         channel: quietChat,
         read: true,
         mark: false,
-        pane: false,
+        random: false,
+        localDate: false,
       ),
     );
     store.dispatch(edit);
@@ -832,7 +838,8 @@ void main() {
         channel: quietChat,
         read: true,
         mark: false,
-        pane: false,
+        random: false,
+        localDate: false,
       ),
     );
     expect(store.extensionRun, isNull, reason: 'retired choices');
@@ -844,6 +851,10 @@ void main() {
     () async {
       bridge
         ..incoming = ExtensionCopyDto(
+          records: const RecordAccess(read: true, save: true),
+          requestsRandom: false,
+          requestsDate: false,
+          cleanup: false,
           requestsPost: false,
           name: 'list',
           publisher: 'Ada',
@@ -855,11 +866,13 @@ void main() {
       await refresh(2);
       store.reviewExtension(store.state.core.fileUses!.single);
       await inspected();
-      final choices = (dialog().page as IncomingExtension).choices!;
+      final choices = (dialog().page as IncomingExtension).choices!.edit(
+        records: const RecordAccess(read: true, save: true),
+      );
       for (final bad in [
         choices.edit(spaceMb: 0x100000000),
         choices.edit(spaceMb: 0),
-        choices.edit(pane: false),
+        choices.edit(records: noRecords),
       ]) {
         store.dispatch(ChooseExtensionRights(dialog().request, bad));
         press(ExtensionAction.installOn);
@@ -889,6 +902,10 @@ void main() {
 
   test('raising the limit preserves a waiting pane and its grant', () async {
     final copy = ExtensionCopyDto(
+      records: const RecordAccess(read: true, save: true),
+      requestsRandom: false,
+      requestsDate: false,
+      cleanup: false,
       requestsPost: false,
       name: 'tasks',
       publisher: 'Ada',
@@ -896,7 +913,11 @@ void main() {
       bytes: 42,
       pane: 'extension:${'a' * 64}:tasks:home',
     );
-    var saved = noAccess.edit(channel: quietChat, pane: true, on: true);
+    var saved = noAccess.edit(
+      channel: quietChat,
+      records: const RecordAccess(read: true, save: true),
+      on: true,
+    );
     bridge.installed = copy;
     for (final phase in [
       ExtensionPhaseDto.waitingOpen,
@@ -933,6 +954,9 @@ void main() {
   test('a command gets only a separately chosen submission right', () async {
     bridge
       ..incoming = const ExtensionCopyDto(
+        requestsRandom: false,
+        requestsDate: false,
+        cleanup: false,
         requestsPost: false,
         name: 'metric',
         publisher: 'Ada',
@@ -964,6 +988,10 @@ void main() {
   test('a pane asks only for pane access and accepts a refusal', () async {
     bridge
       ..incoming = ExtensionCopyDto(
+        records: const RecordAccess(read: true, save: true),
+        requestsRandom: false,
+        requestsDate: false,
+        cleanup: false,
         requestsPost: false,
         name: 'list',
         publisher: 'Ada',
@@ -984,7 +1012,9 @@ void main() {
         channel: quietChat,
         read: false,
         mark: false,
-        pane: true,
+        records: noRecords,
+        random: false,
+        localDate: false,
       ),
     );
     store.dispatch(
@@ -997,7 +1027,9 @@ void main() {
           channel: quietChat,
           read: false,
           mark: false,
-          pane: false,
+          records: noRecords,
+          random: false,
+          localDate: false,
         ),
       ),
     );
@@ -1012,7 +1044,9 @@ void main() {
         channel: quietChat,
         read: false,
         mark: false,
-        pane: false,
+        records: noRecords,
+        random: false,
+        localDate: false,
       ),
     );
     bridge.answerCheck.complete(bridge.incoming);
@@ -1033,7 +1067,8 @@ void main() {
           channel: quietChat,
           read: true,
           mark: true,
-          pane: false,
+          random: false,
+          localDate: false,
         ),
         phase: ExtensionPhaseDto.on_,
         marked: [_post.id],
@@ -1044,6 +1079,9 @@ void main() {
     expect(store.markedBy(row), _copy.name);
     for (final copy in [
       const ExtensionCopyDto(
+        requestsRandom: false,
+        requestsDate: false,
+        cleanup: false,
         requestsPost: false,
         name: 'another',
         publisher: 'Ada',
@@ -1081,7 +1119,8 @@ void main() {
           channel: quietChat,
           read: true,
           mark: true,
-          pane: false,
+          random: false,
+          localDate: false,
         ),
         phase: ExtensionPhaseDto.on_,
         marked: [_post.id],
@@ -1176,7 +1215,8 @@ void main() {
             channel: quietChat,
             read: true,
             mark: false,
-            pane: false,
+            random: false,
+            localDate: false,
           ),
         ),
       );

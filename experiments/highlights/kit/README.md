@@ -57,11 +57,12 @@ position zero names the first entry in that history.
 * `reduce` sees one original followed by changes in signed order. Return
   the positions to keep and whether to draw each. A removed item keeps
   both the original and its removal hidden. A late edit cannot revive it.
-* `pane.json` declares the operations. Keep `clean_list` only for the
-  specified list meanings. It
-  allows the host to permanently delete obsolete entries on a saving
-  press when the device has used 80% of its allowance. Omit it to turn
-  that off. Drawing and reduction never save anything.
+* `pane.json` uses the same two signed lines for every project. List the
+  places, formats with their kinds, commands and optional `cleanup` in
+  `declarations`, and the requested access in `rights`. Separate words
+  with one space. The `operations` describe example inputs for model tests.
+  Omit `cleanup` to forbid automatic erasure. Drawing and reduction never
+  save anything.
 
 ## Arrange people and channels
 
@@ -80,8 +81,8 @@ display order. Use positions within this page only. Two people can have
 the same name. Lalia supplies their visible labels and handles navigation.
 The component gets no messages or private chats and cannot save changes.
 
-Ask for the least information you need. For example, set `sources` in
-`pane.json` to `{"people": {}}` for names alone, then rebuild. People and
+Ask for the least information you need. For example, set `rights` in
+`pane.json` to `"people"` for names alone, then rebuild. People and
 channels can be granted separately. `Access::Withheld` means the detail
 was omitted; `Unknown` means it was requested and granted but unavailable.
 `Known(0)` is an actual unread count. The test exercises permission
@@ -102,7 +103,7 @@ lalia-kit test dates.lalia
 
 `FIELDS` in `src/lib.rs` declares a required title and an optional
 description. Keep their positions stable when you add fields. An older
-editor can then preserve newer fields. Set `save` to `false` in
+editor can then preserve newer fields. Remove `save-on-press` from
 `pane.json` for a read-only calendar. The signed file requests access;
 each person decides whether to grant it for a particular channel.
 

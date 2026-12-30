@@ -6,6 +6,62 @@ use minicbor::{Decode, Decoder, Encode};
 
 pub mod dated;
 
+/// Inside key 5. Neither the App wire reader nor relay depends on this
+/// package-level contract. Links are independent of the parent in key 6.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Body<'a> {
+    pub data: &'a [u8],
+    pub links: Vec<Root>,
+}
+
+impl<'a> Body<'a> {
+    pub const LIMIT: usize = 1024;
+    pub const LINKS: usize = 8;
+
+    /// Each exact reference is an array of three 32-byte strings and a
+    /// 16-byte string. Both enclosing array headers take one byte each.
+    pub const fn data_limit(links: usize) -> usize {
+        if links > Self::LINKS {
+            return 0;
+        }
+        let room = Self::LIMIT - 2 - links * (1 + 3 * 34 + 17);
+        room - if room > 257 { 3 } else { 2 }
+    }
+
+    pub fn read(bytes: &'a [u8]) -> Option<Self> {
+        if bytes.len() > Self::LIMIT {
+            return None;
+        }
+        let mut d = Decoder::new(bytes);
+        if d.array().ok()? != Some(2) {
+            return None;
+        }
+        let data = d.bytes().ok()?;
+        let count = usize::try_from(d.array().ok()??).ok()?;
+        if count > Self::LINKS {
+            return None;
+        }
+        let mut links = Vec::with_capacity(count);
+        for _ in 0..count {
+            if d.probe().array().ok()? != Some(4) {
+                return None;
+            }
+            links.push(d.decode().ok()?);
+        }
+        (d.position() == bytes.len()).then_some(Self { data, links })
+    }
+
+    pub fn encode(data: &[u8], links: &[Root]) -> Option<Vec<u8>> {
+        if links.len() > Self::LINKS || data.len() > Self::data_limit(links.len()) {
+            return None;
+        }
+        let mut e = minicbor::Encoder::new(Vec::new());
+        e.array(2).ok()?.bytes(data).ok()?.encode(links).ok()?;
+        let bytes = e.into_writer();
+        (bytes.len() <= Self::LIMIT).then_some(bytes)
+    }
+}
+
 /// The author's device reports what prompted this operation. This says
 /// nothing about authority, the program used or whether a person acted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]

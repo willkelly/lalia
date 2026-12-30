@@ -2,18 +2,26 @@ use super::*;
 use lalia_pane::Entry;
 
 const MILK: Change<'static> = Change {
+    author: 9,
+    mine: true,
     kind: ADD,
     value: Value::Text("milk"),
 };
 const RENAME: Change<'static> = Change {
+    author: 4,
+    mine: false,
     kind: EDIT,
     value: Value::Text("oat milk"),
 };
 const CHECK: Change<'static> = Change {
+    author: 4,
+    mine: false,
     kind: SET,
     value: Value::Check(true),
 };
 const DELETE: Change<'static> = Change {
+    author: 9,
+    mine: true,
     kind: REMOVE,
     value: Value::Empty,
 };
@@ -22,8 +30,8 @@ const DELETE: Change<'static> = Change {
 fn long_unicode_add_keeps_the_whole_item_and_both_actions() {
     let text = "🍎".repeat(255);
     let change = Change {
-        kind: ADD,
         value: Value::Text(&text),
+        ..MILK
     };
     let view = View {
         instance: "home",
@@ -33,6 +41,7 @@ fn long_unicode_add_keeps_the_whole_item_and_both_actions() {
         dark: false,
         supported: vec![0, 1, 2, 3],
         entries: vec![Entry {
+            links: vec![],
             id: 1,
             target: 0,
             change,
@@ -70,16 +79,16 @@ fn fold(all: &[Change<'_>], mut batch: Vec<usize>) -> Kept {
 #[test]
 fn every_split_including_backdated_edits_has_the_cold_result() {
     let changed = Change {
-        kind: EDIT,
         value: Value::Text("tea"),
+        ..RENAME
     };
     let unchecked = Change {
-        kind: SET,
         value: Value::Check(false),
+        ..CHECK
     };
     let wrong = Change {
-        kind: REMOVE,
         value: Value::Check(true),
+        ..DELETE
     };
     let all = [
         MILK, CHECK, changed, wrong, RENAME, unchecked, DELETE, CHECK, RENAME, DELETE,
@@ -103,6 +112,7 @@ fn every_split_including_backdated_edits_has_the_cold_result() {
 #[test]
 fn editing_one_item_changes_its_remove_button_but_moving_it_does_not() {
     let add = Entry {
+        links: vec![],
         id: 65536,
         target: 0,
         change: MILK,
@@ -114,17 +124,19 @@ fn editing_one_item_changes_its_remove_button_but_moving_it_does_not() {
         scale: 1000,
         dark: false,
         supported: vec![0, 1, 2, 3],
-        entries: vec![add],
+        entries: vec![add.clone()],
     };
     let first = draw(&view);
     view.entries.insert(0, Entry { id: 2, ..add });
     assert_eq!(draw(&view)[2], first[1]);
     view.entries.push(Entry {
+        links: vec![],
         id: 3,
         target: add.id,
         change: RENAME,
     });
     view.entries.push(Entry {
+        links: vec![],
         id: 4,
         target: add.id,
         change: CHECK,
@@ -155,10 +167,11 @@ fn editing_one_item_changes_its_remove_button_but_moving_it_does_not() {
     let mut previous = remove.key;
     for (id, name) in [(5, ""), (6, "Empty item"), (7, " "), (8, "\t")] {
         let change = Change {
-            kind: EDIT,
             value: Value::Text(name),
+            ..RENAME
         };
         view.entries[2] = Entry {
+            links: vec![],
             id,
             target: add.id,
             change,

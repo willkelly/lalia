@@ -1,7 +1,7 @@
 //! Exercise actual App receipts and replication with three throwaway members.
 //! Only the host opens profiles. The component sees ordinary pane requests.
 use super::*;
-use lalia_node::sync::app_reader::{Lists, Operation as Saved, Preview, Root, Selection};
+use lalia_node::sync::app_reader::{Lists, Operation as Saved, Preview, Root, Selection, dated};
 use lalia_node::sync::app_writer::{AppAction, AppValue, Grant};
 use lalia_node::sync::profile::{Member, Opening, Reach, Writer};
 use lalia_node::sync::{Node, readers::ReaderKind};
@@ -22,12 +22,34 @@ struct Trial {
     chat: AudienceId,
     roster: SignedEnvelope,
     package: Vec<u8>,
+    format: u32,
+    cleanup: bool,
     opening: Opening,
     devices: Vec<(SigningKey, [u8; 32])>,
+    authors: Vec<lalia_node::ChatAuthorId>,
 }
 
 impl Trial {
+    fn author(&self, id: lalia_node::ChatAuthorId, viewer: usize) -> (u32, bool) {
+        let i = self.authors.iter().position(|&a| a == id).unwrap();
+        (u32::try_from(1 + i).unwrap(), i == viewer)
+    }
+
     fn new(package: &package::Package<'_>) -> Result<Self> {
+        let request = &package.request;
+        ensure!(request.formats.len() == 1, "expected one record format");
+        let (&format, kinds) = request.formats.first_key_value().unwrap();
+        if request.rights.local_date {
+            ensure!(
+                format == dated::FORMAT && [0, 1, 2].iter().all(|k| kinds.contains(k)),
+                "missing calendar kinds"
+            );
+        } else {
+            ensure!(
+                kinds.contains(&0) && kinds.contains(&AppAction::RENAME),
+                "the peer exercise needs Start and Rename"
+            );
+        }
         let network = NetworkId::from_bytes(os_bytes()?);
         let chat = derive_channel_id(network, os_bytes()?);
         let service = SigningKey::from_bytes(&os_bytes()?);
@@ -69,6 +91,10 @@ impl Trial {
             dm_nonce: None,
             original_members: None,
         };
+        let authors = members
+            .iter()
+            .map(|m| lalia_node::ChatAuthorId::Member(m.member_id))
+            .collect();
         let roster = sign_roster(
             &service,
             &RosterBody {
@@ -86,12 +112,15 @@ impl Trial {
             roster,
             service: DeviceId::from_bytes(service.verifying_key().to_bytes()),
             package: [package.publisher_key.as_slice(), package.name.as_bytes()].concat(),
-            opening: if matches!(package.interface, package::Interface::Dated { .. }) {
+            format,
+            cleanup: request.cleanup,
+            opening: if request.rights.local_date {
                 Opening::AppWithListsAndDates
             } else {
                 Opening::AppWithLists
             },
             devices: identities,
+            authors,
         })
     }
 
@@ -132,12 +161,12 @@ impl Trial {
         result.with_context(|| format!("exercising peer {index}"))
     }
 
-    async fn grant(&self, node: &Arc<Node>, format: u32) -> Result<Arc<Grant>> {
+    async fn grant(&self, node: &Arc<Node>) -> Result<Arc<Grant>> {
         let mut changes = node.watch_state();
         loop {
             let access = node.watch_access()?;
             if access.extension_ready(self.chat, true)?.is_some() {
-                return access.grant_app(self.chat, self.package.clone(), format);
+                return access.grant_app(self.chat, self.package.clone(), self.format);
             }
             changes
                 .changed()
@@ -169,7 +198,7 @@ impl Trial {
         let selection = |open| Selection {
             package: self.package.clone(),
             named: true,
-            format: 1,
+            format: self.format,
             open,
             after: None,
         };
@@ -271,7 +300,14 @@ async fn save(
 
 // Preserve signed positions when grouping. A change from a slow clock
 // can precede its Add. Only the full signed reference identifies a group.
-fn controls(bytes: &[u8], pane: &Pane, entries: &[Saved]) -> Result<Drawing> {
+fn controls(
+    trial: &Trial,
+    viewer: usize,
+    bytes: &[u8],
+    pane: &Pane,
+    entries: &[Saved],
+) -> Result<Drawing> {
+    let author = |i: usize| trial.author(entries[i].item.author, viewer);
     let mut history = vec![];
     let mut targets = vec![];
     for entry in entries {
@@ -303,7 +339,9 @@ fn controls(bytes: &[u8], pane: &Pane, entries: &[Saved]) -> Result<Drawing> {
             );
             seen += positions.len();
             let group: Vec<_> = positions.iter().map(|&i| history[i].clone()).collect();
-            let kept = reduce(guest, &group, (0..group.len()).collect())?;
+            let kept = reduce_as(guest, &group, (0..group.len()).collect(), |i| {
+                author(positions[i])
+            })?;
             visible.extend(
                 kept.into_iter()
                     .filter_map(|(i, draw)| draw.then_some((positions[i], original))),
@@ -313,7 +351,7 @@ fn controls(bytes: &[u8], pane: &Pane, entries: &[Saved]) -> Result<Drawing> {
             seen == entries.len(),
             "missing original or indirect signed target"
         );
-        paint(guest, pane, &history, &visible)
+        paint(guest, pane, &history, &visible, author)
     })
 }
 
@@ -345,19 +383,20 @@ fn press(control: &Control, root: Root, target: Option<Root>, text: &str) -> App
 }
 
 async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
+    let draw = |viewer, entries: &[Saved]| controls(trial, viewer, bytes, pane, entries);
     let (root, original) = trial
         .session(0, async |a| {
-            let grant = trial.grant(a, 1).await?;
+            let grant = trial.grant(a).await?;
             a.acknowledge_readers(trial.chat, ReaderKind::Lists).await?;
             let root = save(
                 &grant,
                 "start",
-                AppAction::NamedStart("Picnic".into()),
+                AppAction::titled("Picnic".into()).unwrap(),
                 false,
             )
             .await?
             .context("no Start")?;
-            let drawing = controls(bytes, pane, &[])?;
+            let drawing = draw(0, &[])?;
             let add = drawing
                 .controls
                 .iter()
@@ -390,13 +429,13 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
     for (index, name) in ["Saturday", "Sunday"].into_iter().enumerate() {
         count += trial
             .session(index, async |node| {
-                let grant = trial.grant(node, 1).await?;
+                let grant = trial.grant(node).await?;
                 let first = trial.read(node, root, 1).await?;
                 ensure!(
                     children(&first)? == std::slice::from_ref(&original),
                     "changed while offline"
                 );
-                let drawing = controls(bytes, pane, children(&first)?)?;
+                let drawing = draw(index, children(&first)?)?;
                 let edit = drawing
                     .controls
                     .iter()
@@ -418,12 +457,12 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
                     )
                     .await?;
                 }
-                let another = index == 0 && pane.clean_list;
+                let another = index == 0 && trial.cleanup;
                 if another {
                     let current = trial
                         .read(node, root, 2 + usize::from(edit.is_some()))
                         .await?;
-                    let drawing = controls(bytes, pane, children(&current)?)?;
+                    let drawing = draw(index, children(&current)?)?;
                     let add = drawing.action(1, None)?.1;
                     save(&grant, "bread", press(add, root, None, "bread"), false).await?;
                 }
@@ -446,12 +485,12 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
                         matches!(left.title.as_deref(), Some("Saturday" | "Sunday")),
                         "lost both renames"
                     );
-                    let drawing = controls(bytes, pane, children(&left)?)?;
+                    let drawing = draw(0, children(&left)?)?;
                     ensure!(
-                        drawing.bytes == controls(bytes, pane, children(&right)?)?.bytes,
+                        drawing.bytes == draw(1, children(&right)?)?.bytes,
                         "drawings differ on reunion"
                     );
-                    if pane.clean_list {
+                    if trial.cleanup {
                         let saved = children(&left)?;
                         let last = saved
                             .iter()
@@ -481,7 +520,7 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
                         );
                         let remove = drawing.action(3, Some(bread))?.1;
                         ensure!(remove.1.contains("bread"), "Remove did not name bread");
-                        let grant = trial.grant(b, 1).await?;
+                        let grant = trial.grant(b).await?;
                         let action = press(remove, root, Some(saved[bread].id), "");
                         save(&grant, "remove", action.clone(), false).await?;
                         save(&grant, "remove", action, true).await?;
@@ -493,7 +532,7 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
                         );
                         // A tied or backdated Remove can sort before either Add.
                         let entries = children(&after)?;
-                        let kept = controls(bytes, pane, entries)?;
+                        let kept = draw(1, entries)?;
                         let bread = entries
                             .iter()
                             .position(|entry| entry.id == saved[bread].id)
@@ -519,13 +558,13 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
                 .await
         })
         .await?;
-    let expected = controls(bytes, pane, children(&joined)?)?;
+    let expected = draw(0, children(&joined)?)?;
     trial
         .session(0, async |a| {
             let restarted = trial.read(a, root, count).await?;
             ensure!(joined == restarted, "changed on restart");
             ensure!(
-                controls(bytes, pane, children(&restarted)?)?.bytes == expected.bytes,
+                draw(0, children(&restarted)?)?.bytes == expected.bytes,
                 "drawing changed on restart"
             );
             trial
@@ -534,7 +573,7 @@ async fn run(trial: &Trial, bytes: &[u8], pane: &Pane) -> Result<()> {
                     let cold = trial.read(fresh, root, count).await?;
                     ensure!(joined == cold, "fresh reader disagrees");
                     ensure!(
-                        controls(bytes, pane, children(&cold)?)?.bytes == expected.bytes,
+                        draw(2, children(&cold)?)?.bytes == expected.bytes,
                         "fresh reader drew a different pane"
                     );
                     Ok(())

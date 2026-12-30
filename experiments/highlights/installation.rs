@@ -129,7 +129,15 @@ fn main() {
         let chat = session.default_chat_id_hex.clone();
         let draft = choose_file(id, chat.clone(), source.to_str().unwrap().into(), false);
         let files = looked(id, vec![draft.unwrap().unwrap()]).unwrap();
-        let sent = do_send_post(id, chat.clone(), name.into(), String::new(), String::new(), None, files);
+        let sent = do_send_post(
+            id,
+            chat.clone(),
+            name.into(),
+            String::new(),
+            String::new(),
+            None,
+            files,
+        );
         let key = FileKeyDto {
             chat_id_hex: chat,
             feature: FeatureDto::Chat,
@@ -235,8 +243,9 @@ fn main() {
             let rights = extensions::Rights {
                 read: true,
                 mark: true,
-                pane: false,
-                dated: None,
+                random: false,
+                local_date: false,
+                records: None,
                 submit: None,
                 post_answer: false,
                 sources: None,
@@ -406,13 +415,14 @@ fn drawing(
     };
     let choices = ExtensionChoicesDto {
         channel: file.key.chat_id_hex.clone(),
-        dated: None,
+        records: Some(ExtensionRecordAccessDto::default()),
         submit: None,
         post_answer: false,
         sources: None,
         read: false,
         mark: false,
-        pane: false,
+        random: false,
+        local_date: false,
         space_mb: 47,
         on: false,
     };
@@ -430,7 +440,10 @@ fn drawing(
     for (read, mark) in [(true, false), (false, true)] {
         let button = decision();
         let mixed = ExtensionChoicesDto {
-            pane: true,
+            records: Some(ExtensionRecordAccessDto {
+                read: true,
+                save: true,
+            }),
             read,
             mark,
             ..choices.clone()
@@ -454,9 +467,9 @@ fn drawing(
     let key = copy.pane.unwrap();
     let reducing = std::env::args().nth(2).as_deref() == Some("reducing");
     let publisher = if reducing {
-        "4928b711a8818580fdd7b6254c9eaa5523ab852592780c72a318ed0d10495c7a"
+        "36754accf98a3669175919b2ffef9ab6b8cd04f8b1f875e17eed5033eae02115"
     } else {
-        "93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71"
+        "482dc0177a70e50d0ebaea71ace8a38438abc775b1f82564586f4d758e73cf6a"
     };
     assert_eq!(key, format!("extension:{publisher}:list:home"));
     let settings = || extension_settings(id, panel).unwrap();
@@ -466,7 +479,10 @@ fn drawing(
         panel,
         settings(),
         ExtensionChoicesDto {
-            pane: true,
+            records: Some(ExtensionRecordAccessDto {
+                read: true,
+                save: true,
+            }),
             ..choices
         },
     )
@@ -666,13 +682,14 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     assert_eq!(same.installed.as_ref(), Some(&copy));
     let choices = ExtensionChoicesDto {
         channel: files[0].key.chat_id_hex.clone(),
-        dated: None,
+        records: None,
         submit: None,
         post_answer: false,
         sources: None,
         read: true,
         mark: false,
-        pane: false,
+        random: false,
+        local_date: false,
         space_mb: 50,
         on: false,
     };
@@ -716,7 +733,10 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     let list = inspect(panel, "list.lalia").unwrap();
     let list_choices = ExtensionChoicesDto {
         read: false,
-        pane: true,
+        records: Some(ExtensionRecordAccessDto {
+            read: true,
+            save: true,
+        }),
         on: true,
         ..choices.clone()
     };

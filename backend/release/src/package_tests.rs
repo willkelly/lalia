@@ -1,4 +1,4 @@
-use super::package::{Interface, Invalid, MAX_LEN, header, open, valid_name};
+use super::package::{Invalid, MAX_LEN, Request, header, inspect, open, signed_header, valid_name};
 use crate::signature_tests::{PLAIN, Signing, TOUCHED, signing};
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -63,196 +63,91 @@ fn only_the_original_bytes_read_back(tc: TestCase) {
 }
 
 #[test]
-fn the_signed_interface_selects_exactly_one_request() {
+fn signed_places_kinds_and_rights_are_independent() {
     let key = author();
-    let publisher = key.publisher();
-    let draw = Interface::Drawing;
-    let text = draw.header(&publisher, "tasks", BODY).unwrap();
-    assert!(text.contains("\nlalia:panes/drawing\ndraw:home\n"));
-    let object = signed(&key, &text, BODY);
-    assert_eq!(draw.open(&object).unwrap().component, BODY);
-    let reduce = Interface::Reducing;
-    assert_eq!(reduce.open(&object).unwrap_err(), Invalid::Header);
-    let header_text = reduce.header(&publisher, "tasks", BODY).unwrap();
-    assert!(header_text.contains("\nlalia:panes/reducing\ndraw:home\n"));
-    let reducing = signed(&key, &header_text, BODY);
-    assert_eq!(reduce.open(&reducing).unwrap().component, BODY);
-    let named = Interface::Named { clean_list: false };
-    let package = signed(
-        &key,
-        &named.header(&publisher, "tasks", BODY).unwrap(),
-        BODY,
-    );
-    let clean = Interface::Named { clean_list: true };
-    let request = clean.header(&publisher, "tasks", BODY).unwrap();
-    let cleaning = signed(&key, &request, BODY);
-    assert_eq!(clean.open(&cleaning).unwrap().interface, clean);
-    assert_eq!(named.open(&cleaning).unwrap_err(), Invalid::Header);
-    assert_eq!(clean.open(&package).unwrap_err(), Invalid::Header);
-    let mut stripped = cleaning;
-    let start = request.find("+clean-list").unwrap();
-    stripped.drain(start..start + "+clean-list".len());
-    assert!(matches!(named.open(&stripped), Err(Invalid::Signature(_))));
-    assert_eq!(named.open(&package).unwrap().component, BODY);
-    assert_eq!(named.open(&reducing).unwrap_err(), Invalid::Header);
-    assert_eq!(reduce.open(&package).unwrap_err(), Invalid::Header);
-    assert_eq!(draw.open(&reducing).unwrap_err(), Invalid::Header);
-    assert_eq!(open(&reducing).unwrap_err(), Invalid::Header);
-    assert_eq!(open(&object).unwrap_err(), Invalid::Header);
-    let filter = header(&publisher, "tasks", BODY).unwrap();
-    assert_eq!(
-        draw.open(&signed(&key, &filter, BODY)).unwrap_err(),
-        Invalid::Header
-    );
-    for wrong in [
-        text.replace("draw:home", "read+mark"),
-        text.replace("draw:home", "draw:home+read"),
-        text.replace("draw:home", "draw:other"),
-        text.replace("panes/drawing", "alerts/highlight"),
-    ] {
-        let object = signed(&key, &wrong, BODY);
-        assert!(draw.open(&object).is_err(), "drawing request");
-        assert!(open(&object).is_err(), "highlight request");
+    let declarations = "pane:jobs format:1:1,2 format:3:0,9 command:move answer cleanup";
+    for extra in ["", " random", " post", " random post"] {
+        let rights =
+            format!("read-own save-on-press people presence channels unread argument{extra}");
+        let text = signed_header(&key.publisher(), "board", declarations, &rights, BODY).unwrap();
+        let file = signed(&key, &text, BODY);
+        let request = inspect(&file).unwrap().request;
+        assert_eq!(request.pane.as_deref(), Some("jobs"));
+        assert_eq!(request.command.as_deref(), Some("move"));
+        assert!(request.cleanup && request.rights.save);
+        assert_eq!(request.rights.random, extra.contains("random"));
+        assert_eq!(request.rights.post, extra.contains("post"));
+        assert_eq!(request.formats[&1], [1, 2].into());
+        assert_eq!(request.formats[&3], [0, 9].into());
+        assert!(open(&file).is_err());
+        for word in [
+            " cleanup",
+            " presence",
+            " unread",
+            ",2",
+            " format:3:0,9",
+            "move",
+            "jobs",
+        ] {
+            let changed = text.replace(word, "");
+            let object = [changed.as_bytes(), &file[text.len()..]].concat();
+            assert!(matches!(inspect(&object), Err(Invalid::Signature(_))));
+        }
     }
+    let pane = Request::parse("pane:jobs", "random").unwrap();
+    assert!(pane.rights.random && !pane.rights.save && !pane.cleanup);
+    assert_eq!(
+        Request::parse("card", "").unwrap().rights,
+        Default::default()
+    );
+    assert!(Request::parse("card", "read-card share").is_ok());
 }
 
 #[test]
-fn the_command_word_is_signed_and_independent_of_the_package_name() {
-    use super::package::{CommandWord, inspect};
+fn malformed_and_unknown_declarations_are_distinct_after_verification() {
     let key = author();
-    let command = Interface::Command(CommandWord::new("units").unwrap());
-    let text = command.header(&key.publisher(), "metric", BODY).unwrap();
-    assert!(text.contains("\nlalia:chat/command\nsubmit:units\n"));
-    let package = signed(&key, &text, BODY);
-    assert_eq!(inspect(&package).unwrap().interface, command);
-    assert_eq!(command.open(&package).unwrap().name, "metric");
-    assert!(Interface::Drawing.open(&package).is_err());
-    assert!(open(&package).is_err());
-    let mut changed = text.replace("submit:units", "submit:roll").into_bytes();
-    changed.extend_from_slice(&package[text.len()..]);
-    assert!(matches!(inspect(&changed), Err(Invalid::Signature(_))));
-    let dice = text.replace("submit:units", "submit:roll+random+post");
-    let mut roll = CommandWord::new("roll").unwrap();
-    roll.random_post = true;
-    let posting = Interface::Command(roll);
-    assert_eq!(
-        posting.header(&key.publisher(), "metric", BODY).unwrap(),
-        dice
-    );
-    assert_eq!(
-        inspect(&signed(&key, &dice, BODY)).unwrap().interface,
-        posting
-    );
-    assert!(posting.open(&package).is_err());
-    for bad in ["", "A", "/units", "x y", "x+post", "x+random", "a:b"] {
-        let wrong = text.replace("submit:units", &format!("submit:{bad}"));
+    let text = header(&key.publisher(), "test", BODY).unwrap();
+    for (places, rights) in [
+        ("pane:x", "presence"),
+        ("pane:x", "unread"),
+        ("pane:x", "mark"),
+        ("pane:x", "read-own"),
+        ("pane:x", "people people"),
+        ("pane:x", "save-on-press"),
+        ("pane:x cleanup", ""),
+        ("pane:x pane:y", ""),
+        ("beside beside", "shown-text"),
+        ("answer", "argument"),
+        ("answer command:x", "post"),
+        ("command:x", ""),
+        ("answer command:/x", ""),
+        ("pane:x", "read-card"),
+        ("pane:x", "argument"),
+        ("pane:x format:0:1", ""),
+        ("pane:x format:1:1,1", ""),
+        ("pane:x format:01:1", ""),
+        ("pane:x format:1:1 format:1:2", ""),
+        ("pane:x format:1:4294967296", ""),
+        ("pane:x format:1:", ""),
+        ("pane:x", "people  channels"),
+    ] {
+        let bad = text
+            .replace("beside", places)
+            .replace("shown-text mark", rights);
         assert_eq!(
-            inspect(&signed(&key, &wrong, BODY)).unwrap_err(),
-            Invalid::Header
+            inspect(&signed(&key, &bad, BODY)).unwrap_err(),
+            Invalid::Header,
+            "{bad}"
         );
     }
-    let longest = "x".repeat(32);
-    assert_eq!(CommandWord::new(&longest).unwrap().as_str(), longest);
-    assert!(CommandWord::new(&"x".repeat(33)).is_err());
-}
-
-#[test]
-fn dated_saving_requires_a_separately_signed_request() {
-    let key = author();
-    let reader = Interface::Dated { save: false };
-    let writer = Interface::Dated { save: true };
-    for (kind, other) in [(reader, writer), (writer, reader)] {
-        let text = kind.header(&key.publisher(), "dates", BODY).unwrap();
-        let object = signed(&key, &text, BODY);
-        assert_eq!(kind.open(&object).unwrap().component, BODY);
-        for wrong in [
-            other,
-            Interface::Drawing,
-            Interface::Named { clean_list: false },
-        ] {
-            assert_eq!(wrong.open(&object).unwrap_err(), Invalid::Header);
-        }
-        let mut changed = other
-            .header(&key.publisher(), "dates", BODY)
-            .unwrap()
-            .into_bytes();
-        changed.extend_from_slice(&object[text.len()..]);
-        assert!(matches!(other.open(&changed), Err(Invalid::Signature(_))));
-    }
-}
-
-#[test]
-fn directory_sources_are_signed_together_and_cannot_grant_writes() {
-    use super::package::{Sources, inspect};
-    let key = author();
-    let publisher = key.publisher();
-    let mut requests = Vec::new();
-    for flag in [false, true] {
-        requests.push(Sources::People { presence: flag });
-        requests.push(Sources::Channels { unread: flag });
-        for unread in [false, true] {
-            requests.push(Sources::Both {
-                presence: flag,
-                unread,
-            });
-        }
-    }
-    for &source in &requests {
-        let kind = Interface::Directory(source);
-        let text = kind.header(&publisher, "directory", BODY).unwrap();
-        let object = signed(&key, &text, BODY);
-        assert_eq!(inspect(&object).unwrap().interface, kind);
-        for &other in &requests {
-            assert_eq!(
-                Interface::Directory(other).open(&object).is_ok(),
-                source == other
-            );
-        }
-        for other in [
-            Interface::Highlight,
-            Interface::Drawing,
-            Interface::Reducing,
-            Interface::Named { clean_list: true },
-            Interface::Named { clean_list: false },
-        ] {
-            assert_eq!(other.open(&object).unwrap_err(), Invalid::Header);
-        }
-    }
-    let full = Interface::Directory(Sources::Both {
-        presence: true,
-        unread: true,
-    });
-    let text = full.header(&publisher, "directory", BODY).unwrap();
-    let request = "draw:home+people+presence+channels+unread";
-    assert!(text.contains(&format!("\nlalia:panes/directory\n{request}\n")));
-    for bad in [
-        "draw:home",
-        "draw:home+unread",
-        "draw:home+channels+presence",
-        "draw:home+people+unread",
-        "draw:home+people+people",
-        "draw:home+channels+people",
-        "draw:home+people+",
-        "read+mark",
+    for newer in [
+        text.replace("beside", "composer"),
+        text.replace("mark", "mark files"),
     ] {
-        assert_eq!(
-            inspect(&signed(&key, &text.replace(request, bad), BODY)).unwrap_err(),
-            Invalid::Header
-        );
-    }
-    let newer = text.replace(request, "draw:home+people+future");
-    let mut unknown = signed(&key, &newer, BODY);
-    assert_eq!(inspect(&unknown).unwrap_err(), Invalid::Newer);
-    *unknown.last_mut().unwrap() ^= 1;
-    assert_eq!(inspect(&unknown).unwrap_err(), Invalid::Digest);
-    let object = signed(&key, &text, BODY);
-    for change in [
-        newer,
-        text.replace("+presence", ""),
-        text.replace("+channels+unread", ""),
-    ] {
-        let altered = [change.as_bytes(), &object[text.len()..]].concat();
-        assert!(matches!(inspect(&altered), Err(Invalid::Signature(_))));
+        let mut file = signed(&key, &newer, BODY);
+        assert_eq!(inspect(&file).unwrap_err(), Invalid::Newer);
+        *file.last_mut().unwrap() ^= 1;
+        assert_eq!(inspect(&file).unwrap_err(), Invalid::Digest);
     }
 }
 
@@ -265,9 +160,9 @@ fn refuses_even_when_the_author_signed_it() {
     for bad in [
         good.replace(&publisher, &format!("{publisher} ")),
         good.replace(&publisher, &format!("{publisher} test")),
-        good.replace("read+mark", "read+suppress"),
-        good.replace("read+mark", "read+mark\nextra"),
-        good.replace("alerts", "other"),
+        good.replace("shown-text mark", "read+suppress"),
+        good.replace("shown-text mark", "shown-text mark\nextra"),
+        good.replace("beside", "other"),
         good.replace('\n', "\r\n"),
         good.replace("\n8\n", "\n08\n"),
         good.replace("\n8\n", "\n+8\n"),
@@ -321,8 +216,7 @@ fn bounds_the_component_separately_from_the_metadata() {
     for size in [0, 1, limit, limit + 1] {
         let body = vec![0; size];
         let hash = hex::encode(Sha256::digest(&body));
-        let text =
-            format!("{publisher}\n{name}\nlalia:alerts/highlight\nread+mark\n{size}\n{hash}\n");
+        let text = format!("{publisher}\n{name}\nbeside\nshown-text mark\n{size}\n{hash}\n");
         let valid = size == 1 || size == limit;
         assert_eq!(header(&publisher, &name, &body).is_ok(), valid);
         assert_eq!(open(&signed(&key, &text, &body)).is_ok(), valid);

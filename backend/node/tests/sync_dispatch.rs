@@ -548,6 +548,15 @@ fn another_key_finishes_while_the_original_cursor_survives() {
 
 #[test]
 fn a_second_failed_commit_cannot_resume_the_first_item() {
+    let mut trace = Trace::default();
+    for clean_first in [true, false] {
+        cleanup_and_repair(clean_first, &mut trace);
+    }
+    trace.emit("dispatch-failed-attempts");
+}
+
+fn cleanup_and_repair(clean_first: bool, trace: &mut Trace) {
+    eprintln!("clean-up before disk repair: {clean_first}");
     let dir = tempfile::tempdir().unwrap();
     let core = CoreConfig::persistent(dir.path().join("failures.sqlite"), builtin_features());
     let a = group().id();
@@ -558,9 +567,16 @@ fn a_second_failed_commit_cannot_resume_the_first_item() {
     assert_eq!(shares(&jobs), BTreeSet::from([home(1), home(2), a]));
     finish_setup(&mut db, Some(a));
     drop(db);
-    let mut trace = Trace::default();
     worker::run(async {
         let node = launch(&core).await;
+        // An unused path for the collector to forget. Leave it in place
+        // so the blob store stays closed and no timed collection races us.
+        node.set_files_stay(true);
+        let path = dir.path().join("one.txt");
+        std::fs::write(&path, b"one").unwrap();
+        let left = node.leave_files(vec![path]).await.unwrap();
+        assert!(left.files[0].is_some());
+        drop(left);
         let due = queues(&node);
         assert_eq!(due.attest, BTreeSet::from([a]));
         assert_eq!(due.jobs.len(), 1);
@@ -569,13 +585,37 @@ fn a_second_failed_commit_cannot_resume_the_first_item() {
             (p.kind, p.audience, p.signer),
             (JobKind::Share, Some(a), None)
         );
-        fail(&node, WorkItem::Attest(a), &mut trace).await;
-        fail(&node, item(&due.jobs[0]), &mut trace).await;
-        assert_eq!(node.stalled_work().len(), 2);
-        quiet(&node, a, &mut trace).await;
+        fail(&node, WorkItem::Attest(a), trace).await;
+        fail(&node, item(&due.jobs[0]), trace).await;
+        let mut stopped = queues(&node);
+        assert_eq!(stopped.stalled.len(), 2);
+        quiet(&node, a, trace).await;
+
+        let deadline = node.store_due().expect("a retry for the failed commits");
+        let broken = commits(&node, Some(0));
+        if clean_first {
+            let error = node.clear_check_values().await.unwrap_err();
+            assert_eq!(broken.load(Ordering::SeqCst), 1);
+            stopped
+                .stalled
+                .insert(WorkItem::Files, format!("{error:#}"));
+            assert_eq!(queues(&node), stopped, "a refused clean-up resumed work");
+        }
+        // Repair alone tells the node nothing. Its clock is frozen.
+        let repaired = commits(&node, None);
+        assert_eq!(queues(&node), stopped, "repair alone resumed work");
+        assert_eq!(node.store_due(), Some(deadline));
+        assert!(!node.step_due(Some(Class::Job)).await.unwrap());
+        assert_eq!(repaired.load(Ordering::SeqCst), 0);
+        if !clean_first {
+            node.clear_check_values().await.unwrap();
+            assert_eq!(repaired.load(Ordering::SeqCst), 1);
+            assert_eq!(queues(&node), due, "a saved clean-up left work stopped");
+            assert_eq!(node.store_due(), None);
+            assert!(node.step_due(Some(Class::Job)).await.unwrap());
+        }
         node.shutdown().await.unwrap();
     });
-    trace.emit("dispatch-failed-attempts");
 }
 
 fn request(chat: AudienceId) -> CommandRequest<ChatCommand> {

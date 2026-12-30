@@ -4,9 +4,9 @@ use super::super::extension_window::{
     ExtensionDrawingErrorDto as Error, ExtensionLeafDto as Leaf, ExtensionRoleDto as Role,
     ExtensionViewDto as View,
 };
-use lalia_node::EntryHash;
 use lalia_node::sync::app_reader::{Operation, Root};
 use lalia_node::sync::app_writer::{AppAction, AppValue as Value};
+use lalia_node::{ChatAuthorId, EntryHash};
 use minicbor::{Decoder, Encoder};
 use std::collections::BTreeMap;
 
@@ -14,12 +14,43 @@ use std::collections::BTreeMap;
 mod cleanup;
 #[cfg(feature = "installed-extensions")]
 pub(in crate::api) use cleanup::uncertain_notice;
-#[cfg(any(feature = "installed-extensions", feature = "highlight-trial"))]
 pub(crate) mod reduction;
 
 const TEXT: usize = 1024;
 // One of the reader's 256 places belongs to the Start.
 const CHILDREN: usize = 255;
+// Separate 8 MiB per table, allowing 128 bytes per entry including slack.
+const RUN_IDS: usize = (8 << 20) / 128;
+
+/// Keep only equality, scoped to one grant. Resolve the viewer from the
+/// current directory, never the author of an already accepted record.
+#[derive(Clone, Default)]
+pub(crate) struct Authors {
+    numbers: std::sync::Arc<std::sync::Mutex<BTreeMap<ChatAuthorId, u32>>>,
+    viewer: Option<ChatAuthorId>,
+}
+
+impl Authors {
+    #[cfg(feature = "installed-extensions")]
+    pub(crate) fn viewing(&mut self, directory: &lalia_node::sync::app::Directory) {
+        self.viewer = Some(
+            directory
+                .roster()
+                .device_owner(directory.local)
+                .map_or(ChatAuthorId::Device(directory.local), ChatAuthorId::Member),
+        );
+    }
+
+    pub(crate) fn identify(&self, author: ChatAuthorId) -> Result<(u32, bool), Error> {
+        let mut numbers = self.numbers.lock().unwrap();
+        if numbers.len() >= RUN_IDS && !numbers.contains_key(&author) {
+            return Err(Error::TooMuch);
+        }
+        let next = u32::try_from(numbers.len() + 1).map_err(|_| Error::TooMuch)?;
+        let number = *numbers.entry(author).or_insert(next);
+        Ok((number, Some(author) == self.viewer))
+    }
+}
 
 struct Change {
     original: Root,
@@ -27,6 +58,8 @@ struct Change {
     kind: u32,
     target: u32,
     value: Value,
+    author: (u32, bool),
+    links: Vec<Option<u32>>,
 }
 
 fn body(bytes: &[u8]) -> Result<(Option<Root>, Value), Error> {
@@ -42,8 +75,6 @@ pub(crate) struct Preview {
     // its text or permission to act on a row absent from this drawing.
     numbers: BTreeMap<EntryHash, u32>,
     log: Vec<Change>,
-    full: bool,
-    reducing: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -68,60 +99,11 @@ impl Preview {
     pub fn clear(&mut self) {
         self.revision += 1;
         self.log.clear();
-        self.full = false;
-        self.reducing = false;
     }
 
     #[cfg(feature = "installed-extensions")]
     pub fn revision(&self) -> u64 {
         self.revision
-    }
-
-    /// Children arrive in signed order. Always take the first ready one,
-    /// even if its target had a later timestamp. Never resolve a target
-    /// through the run's number table: it might be from a previous read.
-    pub fn load(&mut self, children: Vec<Operation>) -> Result<usize, Error> {
-        self.clear();
-        self.full = children.len() >= CHILDREN;
-        if children.len() > CHILDREN {
-            return Err(Error::TooMuch);
-        }
-        let mut missing = children.len();
-        let mut waiting = Vec::with_capacity(missing);
-        for op in children {
-            if let Some(bytes) = op.item.body.as_deref()
-                && let Ok((target, value)) = body(bytes)
-            {
-                waiting.push((op.id, op.item.kind, target, value));
-            }
-        }
-        let mut ready = BTreeMap::new();
-        while let Some((index, target)) = waiting.iter().enumerate().find_map(|(i, op)| {
-            let target = match op.2 {
-                None => 0,
-                Some(want) => {
-                    let &(found, id) = ready.get(&want.hash)?;
-                    if found != want {
-                        return None;
-                    }
-                    id
-                }
-            };
-            Some((i, target))
-        }) {
-            let (original, kind, _, value) = waiting.remove(index);
-            missing -= 1;
-            let id = self.number(original.hash)?;
-            ready.insert(original.hash, (original, id));
-            self.log.push(Change {
-                original,
-                id,
-                kind,
-                target,
-                value,
-            });
-        }
-        Ok(missing)
     }
 
     fn number(&mut self, hash: EntryHash) -> Result<u32, Error> {
@@ -131,7 +113,7 @@ impl Preview {
         // Never recycle an ID when an original stops being shown.
         let id = u32::try_from(self.numbers.len() + 1)
             .ok()
-            .filter(|&n| n <= 0x7fff_ffff)
+            .filter(|_| self.numbers.len() < RUN_IDS)
             .ok_or(Error::TooMuch)?;
         self.numbers.insert(hash, id);
         Ok(id)
@@ -140,6 +122,11 @@ impl Preview {
     #[cfg(feature = "installed-extensions")]
     pub fn visible(&self) -> bool {
         self.view.is_some()
+    }
+
+    #[cfg(feature = "installed-extensions")]
+    pub fn missing_links(&self) -> bool {
+        self.log.iter().any(|op| op.links.contains(&None))
     }
 
     pub fn accepts(&self, action: &Action) -> bool {
@@ -165,7 +152,7 @@ impl Preview {
     }
 
     pub fn activate(&mut self, root: Root, tree: &Tree, action: Action) -> Option<AppAction> {
-        if !self.accepts(&action) || self.full || action.list.is_some() {
+        if !self.accepts(&action) || action.list.is_some() {
             return None;
         }
         let &(role, kind, target) = tree.enabled.get(&action.control)?;
@@ -173,7 +160,7 @@ impl Preview {
             0 => None,
             id => {
                 let op = self.log.iter().find(|op| op.id == id)?;
-                if self.reducing && op.target != 0 {
+                if op.target != 0 {
                     return None;
                 }
                 Some(Box::new(op.original))
@@ -200,7 +187,7 @@ impl Preview {
 
     pub fn request(&self) -> Option<Request> {
         let view = self.view?;
-        // At most 255 * (1024 + 19) bytes plus the fixed header, well
+        // At most 255 * (1024 + 80) bytes plus the fixed header, well
         // inside 512 KiB. Omitted changes leave holes in the ID space.
         let mut e = Encoder::new(Vec::new());
         e.array(7).unwrap();
@@ -212,11 +199,13 @@ impl Preview {
         e.encode([0_u8, 1, 2, 3]).unwrap();
         e.array(u64::try_from(self.log.len()).unwrap()).unwrap();
         for op in &self.log {
-            e.array(4).unwrap();
+            e.array(7).unwrap();
             e.u32(op.id).unwrap();
             e.u32(op.kind).unwrap();
             e.u32(op.target).unwrap();
             encode_value(&mut e, &op.value);
+            e.u32(op.author.0).unwrap().bool(op.author.1).unwrap();
+            e.encode(&op.links).unwrap();
         }
         Some(Request {
             bytes: e.into_writer(),
@@ -235,11 +224,7 @@ impl Preview {
                 .as_ref()
                 .map(|tree| tree.rows.clone())
                 .unwrap_or_default(),
-            error: result
-                .as_ref()
-                .err()
-                .copied()
-                .or_else(|| self.full.then_some(Error::TooMuch)),
+            error: result.as_ref().err().copied(),
         }
     }
 }
@@ -257,6 +242,19 @@ fn encode_value(e: &mut Encoder<Vec<u8>>, value: &Value) {
 mod tests {
     use super::*;
     use hegel::{TestCase, generators as gs};
+
+    impl Preview {
+        fn load(&mut self, changes: Vec<Operation>) -> Result<usize, Error> {
+            let mut fold = reduction::Fold::default();
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(fold.extend(changes, vec![], |_, n| {
+                    std::future::ready(Ok((0..n).map(|i| (i, true)).collect()))
+                }))?;
+            self.reduced(&fold)
+        }
+    }
 
     const FIELD: &[u8] = b"\x86\x03\x01\x63Add\xf5\x07\x00";
 
@@ -446,6 +444,7 @@ mod tests {
 
     pub(super) fn entry(n: u8, kind: u32, bytes: Vec<u8>) -> Operation {
         Operation {
+            links: vec![],
             id: original(n),
             item: lalia_node::AppItem {
                 author: lalia_node::ChatAuthorId::Member([1; 32].into()),
@@ -455,7 +454,11 @@ mod tests {
                 kind,
                 root: Some(original(0)),
                 size: bytes.len().try_into().unwrap(),
-                body: Some(bytes.into()),
+                body: Some(
+                    lalia_node::sync::app_reader::Body::encode(&bytes, &[])
+                        .unwrap()
+                        .into(),
+                ),
             },
         }
     }
@@ -529,7 +532,7 @@ mod tests {
         pane.load(vec![entry(1, 7, b"\x61A".to_vec())]).unwrap();
         let sent = pane.request().unwrap();
         assert_eq!(sent.ids, [1]);
-        assert_eq!(&sent.bytes[17..], b"\x81\x84\x01\x07\x00\x61A");
+        assert_eq!(&sent.bytes[17..], b"\x81\x87\x01\x07\x00\x61A\x01\xf4\x80");
         let shown = pane.display(&Ok(tree));
         assert_eq!(shown.rows[0][0].role, Role::Field);
     }
@@ -651,15 +654,13 @@ mod tests {
             e.encode((target, false)).unwrap();
             entry(n, 2, e.into_writer())
         };
-        // 1 depends on 4, 2 on 1. With all five entries, 4 releases 1
-        // ahead of 5. With a different winner even 2 has to wait.
+        // Only 4 can release 1. A change on 1 is never a direct change.
         let history = |target| vec![set(1, target), set(2, original(1)), add(3), add(4), add(5)];
         let order = |pane: &Preview| pane.log.iter().map(|op| op.id).collect::<Vec<_>>();
         assert_eq!(pane.load(vec![add(4)]), Ok(0));
-        assert_eq!(pane.load(history(original(4))), Ok(0));
-        assert_eq!(order(&pane), [2, 1, 3, 4, 5]);
+        assert_eq!(pane.load(history(original(4))), Ok(1));
+        assert_eq!(order(&pane), [2, 1, 3, 4]);
         assert_eq!(pane.log[2].target, 1);
-        assert_eq!(pane.log[3].target, 3);
         let mut wrong = original(4);
         match tc.draw(gs::integers::<u8>().max_value(3)) {
             0 => wrong.audience = [1; 32].into(),
@@ -669,28 +670,28 @@ mod tests {
         }
         assert_eq!(pane.load(history(wrong)), Ok(2), "wrong original");
         let ids = order(&pane);
-        assert_eq!(ids, [2, 1, 5]);
+        assert_eq!(ids, [2, 1, 4]);
         let mut button = b"\x81\x81\x86\x01\x01\x61X\xf5\x03\x03".to_vec();
         assert_eq!(
             Tree::read(&button, &ids).err(),
             Some(Error::Invalid),
             "absent id"
         );
-        *button.last_mut().unwrap() = 5;
+        *button.last_mut().unwrap() = 4;
         assert!(Tree::read(&button, &ids).is_ok());
-        assert_eq!(pane.load(history(original(4))), Ok(0));
-        assert_eq!(order(&pane), [2, 1, 3, 4, 5]);
+        assert_eq!(pane.load(history(original(4))), Ok(1));
+        assert_eq!(order(&pane), [2, 1, 3, 4]);
         for data in [vec![], vec![0xf4, 0], vec![0x82, 0x83], vec![0x82, 0x85]] {
             let mut entries = history(original(4));
             entries[3] = entry(4, 1, data);
             assert_eq!(pane.load(entries), Ok(3), "unreadable target");
-            assert_eq!(order(&pane), [2, 5]);
+            assert_eq!(order(&pane), [2, 4]);
         }
         let mut entries = history(original(4));
         entries[3].item.size = tc.draw(gs::integers::<u64>().min_value(1025));
         entries[3].item.body = None;
         assert_eq!(pane.load(entries), Ok(3), "oversized target");
-        assert_eq!(order(&pane), [2, 5]);
+        assert_eq!(order(&pane), [2, 4]);
     }
 }
 
@@ -702,8 +703,8 @@ pub(crate) struct Tree {
 
 #[cfg(feature = "installed-extensions")]
 impl Tree {
-    pub(crate) fn reserved_action(&self, key: u32) -> bool {
-        matches!(self.enabled.get(&key), Some((_, 0 | AppAction::RENAME, _)))
+    pub(crate) fn action_kind(&self, key: u32) -> Option<u32> {
+        self.enabled.get(&key).map(|&(_, kind, _)| kind)
     }
 }
 

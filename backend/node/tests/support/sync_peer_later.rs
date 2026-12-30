@@ -223,10 +223,12 @@ fn on_poll(wrong: bool) -> &'static [u8] {
     }
 }
 
-// These format-1 operations name signed originals. They can arrive
+// These operations name signed originals. They can arrive
 // before their targets or after another version has displaced them.
 #[derive(Clone, Copy)]
 pub enum AppBody {
+    Link(lalia_proto::app::Root),
+    OtherFormat,
     Title(&'static str),
     Add,
     Set(lalia_proto::app::Root),
@@ -247,14 +249,24 @@ impl AppWrite {
     pub(crate) fn payload(self) -> Payload {
         if let Some(operation) = self.body {
             let click = Some(lalia_proto::app::Cause::Click);
+            let mut links = Vec::new();
+            let mut format = 1;
             let (kind, body, cause) = match operation {
+                AppBody::OtherFormat => {
+                    format = 7;
+                    (0, Vec::new(), click)
+                }
+                AppBody::Link(link) => {
+                    links.push(link);
+                    (1, encode(&"paid").unwrap(), click)
+                }
                 AppBody::Dated(kind, body) => {
                     return encode(&lalia_proto::app::Operation {
                         stamp_ms: self.stamp,
                         package: &[[8; 32].as_slice(), b"dates"].concat(),
                         format: lalia_proto::app::dated::FORMAT,
                         kind,
-                        body,
+                        body: &lalia_proto::app::Body::encode(body, &[]).unwrap(),
                         root: self.root,
                         cause: click,
                     })
@@ -272,9 +284,9 @@ impl AppWrite {
             return encode(&lalia_proto::app::Operation {
                 stamp_ms: self.stamp,
                 package: &[[7; 32].as_slice(), b"a-1"].concat(),
-                format: 1,
+                format,
                 kind,
-                body: &body,
+                body: &lalia_proto::app::Body::encode(&body, &links).unwrap(),
                 root: self.root,
                 cause,
             })

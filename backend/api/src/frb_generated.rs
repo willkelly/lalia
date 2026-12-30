@@ -6294,11 +6294,12 @@ impl SseDecode for crate::api::extension_window::ExtensionChoicesDto {
         let mut var_channel = <String>::sse_decode(deserializer);
         let mut var_read = <bool>::sse_decode(deserializer);
         let mut var_mark = <bool>::sse_decode(deserializer);
-        let mut var_pane = <bool>::sse_decode(deserializer);
+        let mut var_random = <bool>::sse_decode(deserializer);
+        let mut var_localDate = <bool>::sse_decode(deserializer);
         let mut var_sources =
             <Option<crate::api::extension_window::ExtensionSourcesDto>>::sse_decode(deserializer);
-        let mut var_dated =
-            <Option<crate::api::extension_window::ExtensionDatedAccessDto>>::sse_decode(
+        let mut var_records =
+            <Option<crate::api::extension_window::ExtensionRecordAccessDto>>::sse_decode(
                 deserializer,
             );
         let mut var_submit = <Option<bool>>::sse_decode(deserializer);
@@ -6309,9 +6310,10 @@ impl SseDecode for crate::api::extension_window::ExtensionChoicesDto {
             channel: var_channel,
             read: var_read,
             mark: var_mark,
-            pane: var_pane,
+            random: var_random,
+            local_date: var_localDate,
             sources: var_sources,
-            dated: var_dated,
+            records: var_records,
             submit: var_submit,
             post_answer: var_postAnswer,
             space_mb: var_spaceMb,
@@ -6330,12 +6332,15 @@ impl SseDecode for crate::api::extension_window::ExtensionCopyDto {
         let mut var_pane = <Option<String>>::sse_decode(deserializer);
         let mut var_sources =
             <Option<crate::api::extension_window::ExtensionSourcesDto>>::sse_decode(deserializer);
-        let mut var_dated =
-            <Option<crate::api::extension_window::ExtensionDatedAccessDto>>::sse_decode(
+        let mut var_records =
+            <Option<crate::api::extension_window::ExtensionRecordAccessDto>>::sse_decode(
                 deserializer,
             );
         let mut var_command = <Option<String>>::sse_decode(deserializer);
         let mut var_requestsPost = <bool>::sse_decode(deserializer);
+        let mut var_requestsRandom = <bool>::sse_decode(deserializer);
+        let mut var_requestsDate = <bool>::sse_decode(deserializer);
+        let mut var_cleanup = <bool>::sse_decode(deserializer);
         return crate::api::extension_window::ExtensionCopyDto {
             name: var_name,
             publisher: var_publisher,
@@ -6343,9 +6348,12 @@ impl SseDecode for crate::api::extension_window::ExtensionCopyDto {
             bytes: var_bytes,
             pane: var_pane,
             sources: var_sources,
-            dated: var_dated,
+            records: var_records,
             command: var_command,
             requests_post: var_requestsPost,
+            requests_random: var_requestsRandom,
+            requests_date: var_requestsDate,
+            cleanup: var_cleanup,
         };
     }
 }
@@ -6360,18 +6368,6 @@ impl SseDecode for crate::api::extension_window::ExtensionDamageDto {
             2 => crate::api::extension_window::ExtensionDamageDto::TooLarge,
             3 => crate::api::extension_window::ExtensionDamageDto::Unreadable,
             _ => unreachable!("Invalid variant for ExtensionDamageDto: {}", inner),
-        };
-    }
-}
-
-impl SseDecode for crate::api::extension_window::ExtensionDatedAccessDto {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut var_read = <bool>::sse_decode(deserializer);
-        let mut var_save = <bool>::sse_decode(deserializer);
-        return crate::api::extension_window::ExtensionDatedAccessDto {
-            read: var_read,
-            save: var_save,
         };
     }
 }
@@ -6668,6 +6664,18 @@ impl SseDecode for crate::api::extension_window::ExtensionPhaseDto {
             6 => crate::api::extension_window::ExtensionPhaseDto::WaitingOpen,
             7 => crate::api::extension_window::ExtensionPhaseDto::WaitingCapacity,
             _ => unreachable!("Invalid variant for ExtensionPhaseDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionRecordAccessDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_read = <bool>::sse_decode(deserializer);
+        let mut var_save = <bool>::sse_decode(deserializer);
+        return crate::api::extension_window::ExtensionRecordAccessDto {
+            read: var_read,
+            save: var_save,
         };
     }
 }
@@ -8721,19 +8729,6 @@ impl SseDecode for Option<crate::api::extension_window::ExtensionDamageDto> {
     }
 }
 
-impl SseDecode for Option<crate::api::extension_window::ExtensionDatedAccessDto> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        if (<bool>::sse_decode(deserializer)) {
-            return Some(
-                <crate::api::extension_window::ExtensionDatedAccessDto>::sse_decode(deserializer),
-            );
-        } else {
-            return None;
-        }
-    }
-}
-
 impl SseDecode for Option<crate::api::extension_window::ExtensionDestinationDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8831,6 +8826,19 @@ impl SseDecode for Option<crate::api::extension_window::ExtensionNoticeDto> {
         if (<bool>::sse_decode(deserializer)) {
             return Some(
                 <crate::api::extension_window::ExtensionNoticeDto>::sse_decode(deserializer),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::extension_window::ExtensionRecordAccessDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::extension_window::ExtensionRecordAccessDto>::sse_decode(deserializer),
             );
         } else {
             return None;
@@ -11368,9 +11376,10 @@ impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionCh
             self.channel.into_into_dart().into_dart(),
             self.read.into_into_dart().into_dart(),
             self.mark.into_into_dart().into_dart(),
-            self.pane.into_into_dart().into_dart(),
+            self.random.into_into_dart().into_dart(),
+            self.local_date.into_into_dart().into_dart(),
             self.sources.into_into_dart().into_dart(),
-            self.dated.into_into_dart().into_dart(),
+            self.records.into_into_dart().into_dart(),
             self.submit.into_into_dart().into_dart(),
             self.post_answer.into_into_dart().into_dart(),
             self.space_mb.into_into_dart().into_dart(),
@@ -11400,9 +11409,12 @@ impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionCo
             self.bytes.into_into_dart().into_dart(),
             self.pane.into_into_dart().into_dart(),
             self.sources.into_into_dart().into_dart(),
-            self.dated.into_into_dart().into_dart(),
+            self.records.into_into_dart().into_dart(),
             self.command.into_into_dart().into_dart(),
             self.requests_post.into_into_dart().into_dart(),
+            self.requests_random.into_into_dart().into_dart(),
+            self.requests_date.into_into_dart().into_dart(),
+            self.cleanup.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11438,27 +11450,6 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionDa
     for crate::api::extension_window::ExtensionDamageDto
 {
     fn into_into_dart(self) -> crate::api::extension_window::ExtensionDamageDto {
-        self
-    }
-}
-// Codec=Dco (DartCObject based), see doc to use other codecs
-impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionDatedAccessDto {
-    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
-        [
-            self.read.into_into_dart().into_dart(),
-            self.save.into_into_dart().into_dart(),
-        ]
-        .into_dart()
-    }
-}
-impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
-    for crate::api::extension_window::ExtensionDatedAccessDto
-{
-}
-impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionDatedAccessDto>
-    for crate::api::extension_window::ExtensionDatedAccessDto
-{
-    fn into_into_dart(self) -> crate::api::extension_window::ExtensionDatedAccessDto {
         self
     }
 }
@@ -11862,6 +11853,27 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionPh
     for crate::api::extension_window::ExtensionPhaseDto
 {
     fn into_into_dart(self) -> crate::api::extension_window::ExtensionPhaseDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionRecordAccessDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.read.into_into_dart().into_dart(),
+            self.save.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionRecordAccessDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionRecordAccessDto>
+    for crate::api::extension_window::ExtensionRecordAccessDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionRecordAccessDto {
         self
     }
 }
@@ -14932,13 +14944,15 @@ impl SseEncode for crate::api::extension_window::ExtensionChoicesDto {
         <String>::sse_encode(self.channel, serializer);
         <bool>::sse_encode(self.read, serializer);
         <bool>::sse_encode(self.mark, serializer);
-        <bool>::sse_encode(self.pane, serializer);
+        <bool>::sse_encode(self.random, serializer);
+        <bool>::sse_encode(self.local_date, serializer);
         <Option<crate::api::extension_window::ExtensionSourcesDto>>::sse_encode(
             self.sources,
             serializer,
         );
-        <Option<crate::api::extension_window::ExtensionDatedAccessDto>>::sse_encode(
-            self.dated, serializer,
+        <Option<crate::api::extension_window::ExtensionRecordAccessDto>>::sse_encode(
+            self.records,
+            serializer,
         );
         <Option<bool>>::sse_encode(self.submit, serializer);
         <bool>::sse_encode(self.post_answer, serializer);
@@ -14959,11 +14973,15 @@ impl SseEncode for crate::api::extension_window::ExtensionCopyDto {
             self.sources,
             serializer,
         );
-        <Option<crate::api::extension_window::ExtensionDatedAccessDto>>::sse_encode(
-            self.dated, serializer,
+        <Option<crate::api::extension_window::ExtensionRecordAccessDto>>::sse_encode(
+            self.records,
+            serializer,
         );
         <Option<String>>::sse_encode(self.command, serializer);
         <bool>::sse_encode(self.requests_post, serializer);
+        <bool>::sse_encode(self.requests_random, serializer);
+        <bool>::sse_encode(self.requests_date, serializer);
+        <bool>::sse_encode(self.cleanup, serializer);
     }
 }
 
@@ -14982,14 +15000,6 @@ impl SseEncode for crate::api::extension_window::ExtensionDamageDto {
             },
             serializer,
         );
-    }
-}
-
-impl SseEncode for crate::api::extension_window::ExtensionDatedAccessDto {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <bool>::sse_encode(self.read, serializer);
-        <bool>::sse_encode(self.save, serializer);
     }
 }
 
@@ -15237,6 +15247,14 @@ impl SseEncode for crate::api::extension_window::ExtensionPhaseDto {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionRecordAccessDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.read, serializer);
+        <bool>::sse_encode(self.save, serializer);
     }
 }
 
@@ -16843,16 +16861,6 @@ impl SseEncode for Option<crate::api::extension_window::ExtensionDamageDto> {
     }
 }
 
-impl SseEncode for Option<crate::api::extension_window::ExtensionDatedAccessDto> {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <bool>::sse_encode(self.is_some(), serializer);
-        if let Some(value) = self {
-            <crate::api::extension_window::ExtensionDatedAccessDto>::sse_encode(value, serializer);
-        }
-    }
-}
-
 impl SseEncode for Option<crate::api::extension_window::ExtensionDestinationDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -16929,6 +16937,16 @@ impl SseEncode for Option<crate::api::extension_window::ExtensionNoticeDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::extension_window::ExtensionNoticeDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::extension_window::ExtensionRecordAccessDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::extension_window::ExtensionRecordAccessDto>::sse_encode(value, serializer);
         }
     }
 }

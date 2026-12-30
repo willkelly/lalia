@@ -452,9 +452,10 @@ class ExtensionChoicesDto {
   final String channel;
   final bool read;
   final bool mark;
-  final bool pane;
+  final bool random;
+  final bool localDate;
   final ExtensionSourcesDto? sources;
-  final ExtensionDatedAccessDto? dated;
+  final ExtensionRecordAccessDto? records;
   final bool? submit;
   final bool postAnswer;
   final int spaceMb;
@@ -464,9 +465,10 @@ class ExtensionChoicesDto {
     required this.channel,
     required this.read,
     required this.mark,
-    required this.pane,
+    required this.random,
+    required this.localDate,
     this.sources,
-    this.dated,
+    this.records,
     this.submit,
     required this.postAnswer,
     required this.spaceMb,
@@ -478,9 +480,10 @@ class ExtensionChoicesDto {
       channel.hashCode ^
       read.hashCode ^
       mark.hashCode ^
-      pane.hashCode ^
+      random.hashCode ^
+      localDate.hashCode ^
       sources.hashCode ^
-      dated.hashCode ^
+      records.hashCode ^
       submit.hashCode ^
       postAnswer.hashCode ^
       spaceMb.hashCode ^
@@ -494,9 +497,10 @@ class ExtensionChoicesDto {
           channel == other.channel &&
           read == other.read &&
           mark == other.mark &&
-          pane == other.pane &&
+          random == other.random &&
+          localDate == other.localDate &&
           sources == other.sources &&
-          dated == other.dated &&
+          records == other.records &&
           submit == other.submit &&
           postAnswer == other.postAnswer &&
           spaceMb == other.spaceMb &&
@@ -514,9 +518,12 @@ class ExtensionCopyDto {
 
   /// Exactly what the verified package requests, before review.
   final ExtensionSourcesDto? sources;
-  final ExtensionDatedAccessDto? dated;
+  final ExtensionRecordAccessDto? records;
   final String? command;
   final bool requestsPost;
+  final bool requestsRandom;
+  final bool requestsDate;
+  final bool cleanup;
 
   const ExtensionCopyDto({
     required this.name,
@@ -525,9 +532,12 @@ class ExtensionCopyDto {
     required this.bytes,
     this.pane,
     this.sources,
-    this.dated,
+    this.records,
     this.command,
     required this.requestsPost,
+    required this.requestsRandom,
+    required this.requestsDate,
+    required this.cleanup,
   });
 
   @override
@@ -538,9 +548,12 @@ class ExtensionCopyDto {
       bytes.hashCode ^
       pane.hashCode ^
       sources.hashCode ^
-      dated.hashCode ^
+      records.hashCode ^
       command.hashCode ^
-      requestsPost.hashCode;
+      requestsPost.hashCode ^
+      requestsRandom.hashCode ^
+      requestsDate.hashCode ^
+      cleanup.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -553,30 +566,15 @@ class ExtensionCopyDto {
           bytes == other.bytes &&
           pane == other.pane &&
           sources == other.sources &&
-          dated == other.dated &&
+          records == other.records &&
           command == other.command &&
-          requestsPost == other.requestsPost;
+          requestsPost == other.requestsPost &&
+          requestsRandom == other.requestsRandom &&
+          requestsDate == other.requestsDate &&
+          cleanup == other.cleanup;
 }
 
 enum ExtensionDamageDto { invalid, wrongName, tooLarge, unreadable }
-
-class ExtensionDatedAccessDto {
-  final bool read;
-  final bool save;
-
-  const ExtensionDatedAccessDto({required this.read, required this.save});
-
-  @override
-  int get hashCode => read.hashCode ^ save.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ExtensionDatedAccessDto &&
-          runtimeType == other.runtimeType &&
-          read == other.read &&
-          save == other.save;
-}
 
 class ExtensionDestinationDto {
   final bool person;
@@ -993,6 +991,24 @@ enum ExtensionPhaseDto {
   waitingHistory,
   waitingOpen,
   waitingCapacity,
+}
+
+class ExtensionRecordAccessDto {
+  final bool read;
+  final bool save;
+
+  const ExtensionRecordAccessDto({required this.read, required this.save});
+
+  @override
+  int get hashCode => read.hashCode ^ save.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionRecordAccessDto &&
+          runtimeType == other.runtimeType &&
+          read == other.read &&
+          save == other.save;
 }
 
 class ExtensionRemovalDto {

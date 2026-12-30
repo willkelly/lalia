@@ -189,8 +189,7 @@ impl Runner {
         };
         let chat = self.chat.ok_or(Failure::Changed)?;
         let id = ticket.action_id();
-        let random =
-            matches!(self.copy.interface, super::Interface::Command(word) if word.random_post);
+        let random = self.saved.choices.rights.random;
         let post = self.saved.choices.rights.post_answer;
         if post != request.post_answer || request.retry && (!post || request.argument.is_none()) {
             return Err(Failure::Changed);
@@ -222,17 +221,18 @@ impl Runner {
                     .then_some(())
                     .ok_or(Failure::Changed)
             };
-            if random {
+            if random || post {
                 can_draw()?;
             }
-            let first = command::Request::new(&argument, random).map_err(|_| Failure::Invalid)?;
+            let sizing = self.copy.request.rights.random;
+            let first = command::Request::new(&argument, sizing).map_err(|_| Failure::Invalid)?;
             let reply = {
                 let mut page = self.page.lock().unwrap();
                 let s = self.entry(&mut page, &ticket)?;
                 if ticket.number == s.last {
                     return Err(Failure::Changed);
                 }
-                if random {
+                if random || post {
                     ticket.reserve_draw(owner)?;
                 }
                 *s = Submission {
@@ -245,34 +245,50 @@ impl Runner {
                     retry: None,
                 };
                 pending = Pending(Some(ticket));
-                ticket.queue(&mut page, first)
+                ticket.queue(&mut page, first.clone())
             };
-            let size = match reply.await.map_err(|_| Failure::Changed)? {
-                command::Reply::Card(answer) => return self.card(&ticket, answer).map(Some),
-                command::Reply::Size(size) => size,
-            };
-            can_draw()?;
-            let (question, reply) = {
-                let mut page = self.page.lock().unwrap();
-                if !ticket.checked(&page) {
-                    return Err(Failure::Changed);
+            let (question, answer) = match reply.await.map_err(|_| Failure::Changed)? {
+                // A sizing guest can return private help before a draw.
+                command::Reply::Card(answer) if sizing => {
+                    return self.card(&ticket, answer).map(Some);
                 }
-                let question = size
-                    .draw(&argument, |block| {
-                        SystemRandom::new()
-                            .fill(block)
-                            .map_err(|_| std::io::Error::other("no randomness"))
-                    })
-                    .map_err(|_| Failure::Unavailable)?;
-                let reply = ticket.queue(&mut page, question.clone());
-                (question, reply)
+                command::Reply::Card(answer) => (first, answer),
+                command::Reply::Size(_) if !random => {
+                    let notice = command::Answer {
+                        title: "This command needs random numbers".into(),
+                        lines: vec![
+                            "Turn on “Use random numbers” in the extension’s settings.".into(),
+                        ],
+                    };
+                    return self.card(&ticket, notice).map(Some);
+                }
+                command::Reply::Size(size) => {
+                    can_draw()?;
+                    let (question, reply) = {
+                        let mut page = self.page.lock().unwrap();
+                        if !ticket.checked(&page) {
+                            return Err(Failure::Changed);
+                        }
+                        let question = size
+                            .draw(&argument, |block| {
+                                SystemRandom::new()
+                                    .fill(block)
+                                    .map_err(|_| std::io::Error::other("no randomness"))
+                            })
+                            .map_err(|_| Failure::Unavailable)?;
+                        let reply = ticket.queue(&mut page, question.clone());
+                        (question, reply)
+                    };
+                    let command::Reply::Card(answer) = reply.await.map_err(|_| Failure::Changed)?
+                    else {
+                        return Err(Failure::Invalid);
+                    };
+                    if !size.accepts(&answer) {
+                        return Err(Failure::Invalid);
+                    }
+                    (question, answer)
+                }
             };
-            let command::Reply::Card(answer) = reply.await.map_err(|_| Failure::Changed)? else {
-                return Err(Failure::Invalid);
-            };
-            if !size.accepts(&answer) {
-                return Err(Failure::Invalid);
-            }
             if !post {
                 return self.card(&ticket, answer).map(Some);
             }

@@ -5,15 +5,46 @@ use super::dialog::Details;
 use super::fs;
 use super::{Library, io, records};
 use crate::api::extension_window::{
-    ExtensionDatedAccessDto, ExtensionSourcesDto, ExtensionStopDto as Reason,
+    ExtensionRecordAccessDto, ExtensionSourcesDto, ExtensionStopDto as Reason,
 };
 use lalia_node::sync::app_writer::{Limits, MB};
 use lalia_node::{AudienceId, DeviceId, NetworkId, decode_cbor, encode_cbor};
-use lalia_release::package::{Interface, Sources};
+use lalia_release::package::Rights as Requested;
 use minicbor::{Decode, Encode, bytes::ByteVec};
 
 #[cfg(test)]
 mod tests;
+
+/// Until the common questions are available, one worker can serve one
+/// source. Do not silently omit a requested source or combine disclosures.
+pub(super) fn supported(request: &lalia_release::package::Request) -> bool {
+    let r = request.rights;
+    let directory = r.people || r.channels;
+    let sources = [directory, r.shown, r.read_own, r.argument];
+    !request.card
+        && !r.read_card
+        && !r.share
+        && sources.into_iter().filter(|s| *s).count() == 1
+        && request.answer == r.argument
+        && request.beside == r.shown
+        && r.shown == r.mark
+        && request.pane.as_deref() == (directory || r.read_own).then_some("home")
+        && (!r.random || r.argument)
+        // Until reduce returns free positions, the disposable planner
+        // needs the complete set of kinds whose histories it interprets.
+        && (!request.cleanup
+            || request.formats.get(&1).is_some_and(|kinds| {
+                kinds.iter().copied().eq([0, 1, 2, 3, 4, u32::MAX])
+            }))
+        && (!r.local_date
+            || r.read_own
+                && !request.cleanup
+                && request
+                    .formats
+                    .get(&2)
+                    .is_some_and(|kinds| [0, 1, 2].iter().all(|k| kinds.contains(k))))
+        && request.formats.len() == usize::from(r.read_own)
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
 pub struct Rights {
@@ -22,12 +53,13 @@ pub struct Rights {
     #[n(1)]
     pub mark: bool,
     #[n(2)]
-    pub pane: bool,
+    pub random: bool,
+    #[n(7)]
+    pub local_date: bool,
     #[n(3)]
     pub sources: Option<ExtensionSourcesDto>,
     #[n(4)]
-    pub dated: Option<ExtensionDatedAccessDto>,
-    // Absent for all older records, preserving their canonical bytes.
+    pub records: Option<ExtensionRecordAccessDto>,
     #[n(5)]
     pub submit: Option<bool>,
     #[n(6)]
@@ -35,74 +67,49 @@ pub struct Rights {
     pub post_answer: bool,
 }
 
-impl From<Sources> for ExtensionSourcesDto {
-    fn from(sources: Sources) -> Self {
+impl From<Requested> for ExtensionSourcesDto {
+    fn from(r: Requested) -> Self {
         Self {
-            people: sources.people().is_some(),
-            presence: sources.people() == Some(true),
-            channels: sources.channels().is_some(),
-            unread: sources.channels() == Some(true),
+            people: r.people,
+            presence: r.presence,
+            channels: r.channels,
+            unread: r.unread,
         }
-    }
-}
-
-impl ExtensionSourcesDto {
-    fn permitted(self, request: Self) -> bool {
-        (!self.people || request.people)
-            && (!self.presence || self.people && request.presence)
-            && (!self.channels || request.channels)
-            && (!self.unread || self.channels && request.unread)
     }
 }
 
 impl Rights {
+    pub(crate) fn reads_records(self) -> bool {
+        self.records.is_some_and(|r| r.read)
+    }
+
     pub(crate) fn enabled(self) -> bool {
-        self.pane
+        self.reads_records()
             || self.submit == Some(true)
             || self.read && self.mark
             || self.sources.is_some_and(|s| s.people || s.channels)
-            || self.dated.is_some_and(|d| d.read)
     }
 
     pub(crate) fn writes(self) -> bool {
-        self.pane || self.dated.is_some_and(|d| d.save)
+        self.records.is_some_and(|r| r.save)
     }
 
     fn compatible(self, copy: &Details) -> bool {
-        if self.post_answer
-            && (self.submit != Some(true)
-                || !matches!(copy.interface, Interface::Command(word) if word.random_post))
-        {
-            return false;
-        }
-        if self.submit.is_some() {
-            return matches!(copy.interface, Interface::Command(_))
-                && !self.pane
-                && !self.read
-                && !self.mark
-                && self.sources.is_none()
-                && self.dated.is_none();
-        }
-        if let Some(dated) = self.dated {
-            return matches!(copy.interface, Interface::Dated { save } if !dated.save || save && dated.read)
-                && !self.read
-                && !self.mark
-                && !self.pane
-                && self.sources.is_none();
-        }
-        match copy.interface {
-            Interface::Dated { .. } | Interface::Command(_) => false,
-            Interface::Highlight => !self.pane && self.sources.is_none(),
-            Interface::Directory(request) => {
-                !self.pane
-                    && !self.read
-                    && !self.mark
-                    && self.sources.is_some_and(|s| s.permitted(request.into()))
-            }
-            Interface::Drawing | Interface::Reducing | Interface::Named { .. } => {
-                !self.read && !self.mark && self.sources.is_none()
-            }
-        }
+        let r = copy.request.rights;
+        let s = self.sources.unwrap_or_default();
+        self.records.is_some() == r.read_own
+            && self.sources.is_some() == (r.people || r.channels)
+            && self.submit.is_some() == r.argument
+            && (!self.read || r.shown)
+            && (!self.mark || r.mark)
+            && (!self.writes() || r.save && self.reads_records())
+            && (!self.local_date || r.local_date)
+            && (!self.random || r.random && (self.reads_records() || self.submit == Some(true)))
+            && (!self.post_answer || r.post && self.submit == Some(true))
+            && (!s.people || r.people)
+            && (!s.presence || r.presence && s.people)
+            && (!s.channels || r.channels)
+            && (!s.unread || r.unread && s.channels)
     }
 }
 
@@ -127,20 +134,23 @@ impl Choices {
     }
 
     pub fn check(self, copy: &Details) -> io::Result<()> {
-        let scoped = match self.chat {
-            Some(chat) if self.rights.submit.is_some() => {
-                chat.is_channel_id() && self.space_bytes == 0
-            }
-            Some(chat) => {
-                chat.is_channel_id()
-                    && self.rights.sources.is_none()
-                    && self.limits().valid()
-                    && self.space_bytes.is_multiple_of(MB)
-                    && u32::try_from(self.space_bytes / MB).is_ok()
-            }
-            None => self.rights.sources.is_some() && self.space_bytes == 0,
+        let r = copy.request.rights;
+        let channel = r.shown || r.argument || r.read_own;
+        let scoped =
+            self.chat.is_some() == channel && self.chat.is_none_or(|chat| chat.is_channel_id());
+        let space = if r.read_own || r.shown {
+            self.limits().valid()
+                && self.space_bytes.is_multiple_of(MB)
+                && u32::try_from(self.space_bytes / MB).is_ok()
+        } else {
+            self.space_bytes == 0
         };
-        if scoped && self.rights.compatible(copy) && (!self.on || self.rights.enabled()) {
+        if scoped
+            && space
+            && supported(&copy.request)
+            && self.rights.compatible(copy)
+            && (!self.on || self.rights.enabled() && (!r.local_date || self.rights.local_date))
+        {
             Ok(())
         } else {
             Err(io::ErrorKind::InvalidInput.into())
@@ -167,8 +177,6 @@ pub(crate) struct Saved {
     pub reason: Option<Reason>,
 }
 
-pub(crate) const FORMAT: u32 = 1;
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Switch {
     Saved,
@@ -188,11 +196,13 @@ impl Saved {
             device,
             package: copy.package.clone().into(),
             pin: copy.pin,
-            format: if choices.rights.dated.is_some() {
-                lalia_node::sync::app_reader::dated::FORMAT
-            } else {
-                FORMAT
-            },
+            format: copy
+                .request
+                .formats
+                .keys()
+                .next()
+                .copied()
+                .unwrap_or_default(),
             choices,
             reason: None,
         })
@@ -237,11 +247,12 @@ impl Saved {
         if reason == Some(Reason::AccessLost) {
             current.choices.rights = Rights {
                 sources: current.choices.rights.sources.map(|_| Default::default()),
-                dated: current.choices.rights.dated.map(|_| Default::default()),
+                records: current.choices.rights.records.map(|_| Default::default()),
                 submit: current.choices.rights.submit.map(|_| false),
                 ..Rights::default()
             };
         }
+        current.choices.check(copy)?;
         library.save(copy, &current)?;
         Ok(Switch::Saved)
     }

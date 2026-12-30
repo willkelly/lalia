@@ -7,7 +7,7 @@ mod exercise;
 
 use anyhow::{Context, Result, bail, ensure};
 use lalia_highlight_desktop::{Installed, Running};
-use lalia_release::package::{self, Interface};
+use lalia_release::package::{self, Request};
 use serde::Deserialize;
 use std::fs::{self, File};
 use std::io::{Read, Write};
@@ -35,11 +35,9 @@ struct Operation {
 #[serde(deny_unknown_fields)]
 struct Pane {
     name: String,
-    interface: String,
-    pane: String,
-    format: u32,
+    declarations: String,
+    rights: String,
     #[serde(default)]
-    clean_list: bool,
     operations: Vec<Operation>,
 }
 
@@ -58,47 +56,31 @@ fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 
 impl Pane {
-    fn interface(&self) -> Interface {
-        Interface::Named {
-            clean_list: self.clean_list,
-        }
+    fn request(&self) -> Result<Request> {
+        Ok(Request::parse(&self.declarations, &self.rights)?)
     }
 
-    fn check(&self) -> Result<()> {
-        let pane = self;
+    fn read() -> Result<Self> {
+        let pane: Self = serde_json::from_slice(&read(Path::new("pane.json"), 65536)?)?;
         ensure!(package::valid_name(&pane.name), "invalid package name");
-        ensure!(
-            pane.interface == "lalia:panes/named" && pane.pane == "home" && pane.format == 1,
-            "expected a named format 1 pane called home"
-        );
+        let request = pane.request()?;
         let kinds = &pane.operations;
-        if pane.clean_list {
-            let mut schema: Vec<_> = kinds
-                .iter()
-                .map(|op| (op.kind, op.value, op.target))
-                .collect();
-            schema.sort_by_key(|op| op.0);
+        ensure!(
+            request.pane.as_deref() == Some("home"),
+            "expected pane:home"
+        );
+        if !kinds.is_empty() {
             ensure!(
-                schema
-                    == [
-                        (1, Value::Text, None),
-                        (2, Value::Check, Some(1)),
-                        (3, Value::Empty, Some(1)),
-                        (4, Value::Text, Some(1)),
-                    ],
-                "clean_list requires Add, Set, Remove and Edit with their list meanings"
+                request.rights.read_own && request.formats.len() == 1,
+                "example operations need one readable format"
             );
         }
-        ensure!(
-            (1..=64).contains(&kinds.len()),
-            "declare 1 to 64 operations"
-        );
+        ensure!(kinds.len() <= 64, "too many example operations");
         for (i, op) in kinds.iter().enumerate() {
             ensure!(
-                op.kind != 0
-                    && op.kind != u32::MAX
+                request.formats.values().any(|set| set.contains(&op.kind))
                     && !kinds[..i].iter().any(|k| k.kind == op.kind),
-                "reserved or duplicate kind {}",
+                "undeclared or duplicate kind {}",
                 op.kind
             );
             if let Some(target) = op.target {
@@ -109,44 +91,21 @@ impl Pane {
                 );
             }
         }
-        Ok(())
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Project {
-    List(Pane),
-    Directory(directory::Manifest),
-    Calendar(calendar::Manifest),
-}
-
-impl Project {
-    fn read() -> Result<Self> {
-        let project: Self = serde_json::from_slice(&read(Path::new("pane.json"), 65536)?)?;
-        match &project {
-            Self::List(pane) => pane.check()?,
-            Self::Calendar(pane) => pane.check()?,
-            Self::Directory(pane) => {
-                pane.request()?;
-            }
-        }
-        Ok(project)
+        Ok(pane)
     }
 
-    fn name(&self) -> &str {
-        match self {
-            Self::List(pane) => &pane.name,
-            Self::Directory(pane) => &pane.name,
-            Self::Calendar(pane) => &pane.name,
-        }
-    }
-
-    fn interface(&self) -> Result<Interface> {
-        match self {
-            Self::List(pane) => Ok(pane.interface()),
-            Self::Directory(pane) => Ok(Interface::Directory(pane.request()?)),
-            Self::Calendar(pane) => Ok(Interface::Dated { save: pane.save }),
+    fn example(&self) -> Result<Example> {
+        let r = self.request()?.rights;
+        if r.local_date {
+            Ok(Example::Calendar)
+        } else if r.people || r.channels {
+            Ok(Example::Directory)
+        } else {
+            ensure!(
+                !self.operations.is_empty(),
+                "supply operations for model tests"
+            );
+            Ok(Example::List)
         }
     }
 }
@@ -209,11 +168,12 @@ fn new(name: &str, example: Example) -> Result<()> {
     Ok(())
 }
 
-fn component(project: &Project) -> Result<Vec<u8>> {
+fn component(project: &Pane) -> Result<Vec<u8>> {
     let build = tempfile::tempdir()?;
     let status = Command::new("cargo")
         .args([
             "rustc",
+            "--offline",
             "--locked",
             "--release",
             "--lib",
@@ -232,11 +192,9 @@ fn component(project: &Project) -> Result<Vec<u8>> {
         1 << 20,
     )?;
     let mut wit = wit_parser::Resolve::default();
-    let (name, source) = match project {
-        Project::List(_) => ("reducing", include_str!("../../reducing.wit")),
-        Project::Directory(_) | Project::Calendar(_) => {
-            ("drawing", include_str!("../../drawing.wit"))
-        }
+    let (name, source) = match project.example()? {
+        Example::List => ("reducing", include_str!("../../reducing.wit")),
+        Example::Directory | Example::Calendar => ("drawing", include_str!("../../drawing.wit")),
     };
     let package = wit.push_str(format!("{name}.wit"), source)?;
     let world = wit.select_world(&[package], Some(name))?;
@@ -257,13 +215,10 @@ fn worker<T>(bytes: &[u8], run: impl FnOnce(&mut Running) -> Result<T>) -> Resul
     result
 }
 
-fn verify<'a>(bytes: &'a [u8], project: &Project) -> Result<package::Package<'a>> {
-    let package = project
-        .interface()?
-        .open(bytes)
-        .map_err(|why| anyhow::anyhow!("invalid package: {why:?}"))?;
+fn verify<'a>(bytes: &'a [u8], project: &Pane) -> Result<package::Package<'a>> {
+    let package = package::inspect(bytes)?;
     ensure!(
-        package.name == project.name(),
+        package.name == project.name && package.request == project.request()?,
         "file is for a different project"
     );
     println!(
@@ -277,17 +232,17 @@ fn verify<'a>(bytes: &'a [u8], project: &Project) -> Result<package::Package<'a>
 }
 
 fn build(key: &Path) -> Result<()> {
-    let project = Project::read()?;
+    let project = Pane::read()?;
     let key = key.canonicalize().context("publisher key")?;
     ensure!(
         !key.starts_with(std::env::current_dir()?),
         "keep the signing key outside the project"
     );
     let bytes = component(&project)?;
-    match &project {
-        Project::List(pane) => worker(&bytes, |guest| exercise::empty(guest, pane))?,
-        Project::Directory(_) => directory::check(&bytes, None)?,
-        Project::Calendar(_) => {
+    match project.example()? {
+        Example::List => worker(&bytes, |guest| exercise::empty(guest, &project))?,
+        Example::Directory => directory::check(&bytes, None)?,
+        Example::Calendar => {
             calendar::check(&bytes, false)?;
         }
     }
@@ -295,10 +250,13 @@ fn build(key: &Path) -> Result<()> {
     public.push(".pub");
     let line = String::from_utf8(read(Path::new(&public), 8192)?)?;
     let fields: Vec<_> = line.split_whitespace().take(2).collect();
-    let header = project
-        .interface()?
-        .header(&fields.join(" "), project.name(), &bytes)
-        .map_err(|why| anyhow::anyhow!("invalid publisher or component: {why:?}"))?;
+    let header = package::signed_header(
+        &fields.join(" "),
+        &project.name,
+        &project.declarations,
+        &project.rights,
+        &bytes,
+    )?;
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("header");
     fs::write(&path, &header)?;
@@ -315,7 +273,7 @@ fn build(key: &Path) -> Result<()> {
     let mut out = tempfile::NamedTempFile::new_in(".")?;
     out.write_all(&file)?;
     out.as_file().sync_all()?;
-    out.persist(format!("{}.lalia", project.name()))?;
+    out.persist(format!("{}.lalia", project.name))?;
     File::open(".")?.sync_all()?;
     Ok(())
 }
@@ -328,27 +286,27 @@ fn main() -> Result<()> {
         [cmd, name, flag] if cmd == "new" && flag == "--calendar" => new(name, Example::Calendar),
         [cmd, flag, key] if cmd == "build" && flag == "--key" => build(Path::new(key)),
         [cmd, path] if cmd == "test" => {
-            let project = Project::read()?;
+            let project = Pane::read()?;
             let file = read(Path::new(path), package::MAX_LEN)?;
             let package = verify(&file, &project)?;
-            match project {
-                Project::List(pane) => exercise::test(package, &pane, Path::new(path)),
-                Project::Calendar(pane) => {
+            match project.example()? {
+                Example::List => exercise::test(package, &project, Path::new(path)),
+                Example::Calendar => {
                     let rules = calendar::check(package.component, true)?;
-                    if pane.save {
+                    if package.request.rights.save {
                         exercise::peers::test_calendar(&package, &rules)?;
                     }
                     Ok(())
                 }
-                Project::Directory(pane) => {
-                    directory::check(package.component, Some(pane.request()?))
+                Example::Directory => {
+                    directory::check(package.component, Some(package.request.rights))
                 }
             }
         }
         [cmd, path, case] if cmd == "replay" => {
-            let pane = Project::read()?;
+            let pane = Pane::read()?;
             ensure!(
-                matches!(pane, Project::List(_)),
+                matches!(pane.example()?, Example::List),
                 "only shared panes reduce histories"
             );
             let file = read(Path::new(path), package::MAX_LEN)?;

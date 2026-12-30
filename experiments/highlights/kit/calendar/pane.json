@@ -1,7 +1,5 @@
 {
   "name": "dates",
-  "interface": "lalia:panes/dated",
-  "pane": "home",
-  "format": 2,
-  "save": true
+  "declarations": "pane:home format:2:0,1,2",
+  "rights": "read-own save-on-press local-date"
 }

@@ -33,7 +33,7 @@ pub struct Lists {
 pub struct Selection {
     pub package: Vec<u8>,
     pub format: u32,
-    /// Only the named interface reserves Rename and interprets Start text.
+    /// The native title editor is available when the package declares Rename.
     pub named: bool,
     pub open: Option<Root>,
     pub after: Option<Order>,
@@ -46,6 +46,8 @@ pub type Update = (Lists, Option<Arc<Applied>>);
 /// Tied to this view (and hence its node and chat), even across a restart
 /// that happens to see the same roster, history counter and arrival number.
 pub struct Applied {
+    node: Weak<Node>,
+    chat: AudienceId,
     view: Weak<Mutex<Option<ReadingAt>>>,
     want: Selection,
     at: ReadingAt,
@@ -84,6 +86,50 @@ impl Read {
 }
 
 impl Applied {
+    /// Native picker positions name only originals in the approved page.
+    /// Keep their exact references until the writer checks the snapshot.
+    pub(in crate::sync) fn prepare(
+        &self,
+        format: u32,
+        kind: u32,
+        data: Vec<u8>,
+        handles: &[u32],
+    ) -> Result<(Stamp, AppAction)> {
+        ensure!(
+            format == self.want.format && handles.len() <= Body::LINKS,
+            "Invalid record"
+        );
+        let root = self.found.root.as_ref().map(|op| op.id);
+        ensure!(root == self.want.open, "Missing original");
+        let links = handles
+            .iter()
+            .map(|&handle| {
+                let index = usize::try_from(handle)?;
+                self.found
+                    .starts
+                    .values()
+                    .nth(index)
+                    .map(|start| start.id)
+                    .context("Missing link")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((
+            Stamp {
+                warning: readers::ReaderKind::Lists,
+                node: self.node.clone(),
+                chat: self.chat,
+                package: self.want.package.clone(),
+                at: self.at,
+            },
+            AppAction::Record {
+                root,
+                kind,
+                data,
+                links,
+            },
+        ))
+    }
+
     fn update(self) -> Update {
         let lists = self.found.clone().finish(&self.want);
         (lists, Some(Arc::new(self)))
@@ -206,6 +252,7 @@ impl<T: Send + 'static> View<T> {
         finish: impl FnOnce(Chunk) -> T + Send + 'static,
     ) -> oneshot::Receiver<Result<T>> {
         let last = self.last.clone();
+        let owner = self.node.clone();
         self.enqueue(
             Box::new(move |node, chat, current| {
                 let revision = read.revision();
@@ -227,6 +274,7 @@ impl<T: Send + 'static> View<T> {
                         let want = *want;
                         let previous = previous.filter(|old| {
                             old.view.ptr_eq(&view)
+                                && !old.found.linked
                                 && old.want == want
                                 && old.at.history == now.history
                                 && old.at.head == now.head
@@ -244,6 +292,8 @@ impl<T: Send + 'static> View<T> {
                         found.target = target;
                         (
                             Applied {
+                                node: owner,
+                                chat,
                                 view,
                                 want,
                                 at: now,
@@ -297,6 +347,23 @@ impl<T: Send + 'static> View<T> {
                                 && let Some(id) = want.open
                             {
                                 found.erased = scan.snapshot.erased(id)?;
+                            }
+                            if !matches!(batch, Batch::Incomplete) {
+                                for op in found.chunk.iter_mut().chain(&mut targets) {
+                                    scan.links(op)?;
+                                    found.linked |= !op.links.is_empty();
+                                }
+                                if matches!(batch, Batch::Complete) {
+                                    for op in found
+                                        .root
+                                        .as_deref_mut()
+                                        .into_iter()
+                                        .chain(found.children.kept.values_mut())
+                                    {
+                                        scan.links(op)?;
+                                        found.linked |= !op.links.is_empty();
+                                    }
+                                }
                             }
                             Ok(batch)
                         })
@@ -455,6 +522,8 @@ struct Found {
     children: Children,
     changes: bool,
     has_start: bool,
+    // An arrival outside the selected group can supply a missing link.
+    linked: bool,
     erased: bool,
 }
 

@@ -37,6 +37,8 @@ pub struct Event {
     pub create: Root,
     pub author: AuthorId,
     pub revision: Root,
+    pub revision_author: AuthorId,
+    pub links: Vec<Option<Root>>,
     /// Another version of this event could not be read.
     pub damaged: bool,
     pub body: Vec<u8>,
@@ -97,48 +99,43 @@ impl Month {
                 if !self.unreadable.iter().any(|&(create, _)| create == id) {
                     find(id)?;
                 }
-                AppAction::RemoveDated(id)
+                AppAction::Record {
+                    root: Some(id),
+                    kind: dated::REMOVE,
+                    data: vec![],
+                    links: vec![],
+                }
             }
             Change::Save {
                 create,
                 interval,
                 fields,
             } => {
-                let old = create
-                    .map(find)
-                    .transpose()?
+                let previous = create.map(find).transpose()?;
+                let old = previous
                     .map(|event| {
                         dated::Entry::read(&event.body, fields.len()).context("Invalid event")
                     })
                     .transpose()?;
                 let body = dated::draft(interval, fields, old.as_ref()).context("Invalid draft")?;
-                AppAction::Dated { root: create, body }
+                AppAction::Record {
+                    root: create,
+                    kind: if create.is_some() {
+                        dated::EDIT
+                    } else {
+                        dated::CREATE
+                    },
+                    data: body,
+                    links: previous
+                        .into_iter()
+                        .flat_map(|event| &event.links)
+                        .copied()
+                        .collect::<Option<Vec<_>>>()
+                        .context("Missing linked record")?,
+                }
             }
         };
         Ok((self.stamp.clone(), action))
-    }
-}
-
-#[derive(Clone)]
-pub(in crate::sync) struct Stamp {
-    node: Weak<Node>,
-    chat: AudienceId,
-    package: Vec<u8>,
-    at: ReadingAt,
-}
-
-impl Stamp {
-    pub(in crate::sync) fn current(
-        &self,
-        state: &State,
-        node: &Weak<Node>,
-        chat: AudienceId,
-        package: &[u8],
-    ) -> Result<bool> {
-        Ok(self.node.ptr_eq(node)
-            && self.chat == chat
-            && self.package == package
-            && self.at.current(state, chat)?)
     }
 }
 
@@ -167,7 +164,7 @@ struct Selected {
 
 impl Projection {
     fn add(&mut self, package: &[u8], op: Operation) -> bool {
-        let Operation { id, item } = op;
+        let Operation { id, item, .. } = op;
         if item.format != dated::FORMAT || item.package.as_slice() != package {
             return true;
         }
@@ -182,7 +179,11 @@ impl Projection {
             .entries
             .entry((create.device, create.event, create.hash))
             .or_default();
-        let body = item.body.as_ref().map(|b| b.as_slice());
+        let body = item
+            .body
+            .as_ref()
+            .and_then(|b| Body::read(b))
+            .map(|b| b.data);
         if item.kind == dated::REMOVE {
             state.removed |= matches!(body, Some([]));
             return true;
@@ -365,22 +366,26 @@ impl Calendar {
                             if !active(Step::Root) {
                                 return Ok(Some(Page::Incomplete));
                             }
-                            let Some(op) = scan.exact(chat, revision.device, revision.event)?
+                            let Some(mut op) = scan.exact(chat, revision.device, revision.event)?
                             else {
                                 return Ok(Some(Page::Incomplete));
                             };
                             if op.id != revision || scan.suspect.is_some() {
                                 return Ok(Some(Page::Incomplete));
                             }
-                            let Some(body) = op.item.body else {
+                            scan.links(&mut op)?;
+                            let Some(body) = op.item.body.as_ref().and_then(|b| Body::read(b))
+                            else {
                                 return Ok(Some(Page::Incomplete));
                             };
                             events.push(Event {
                                 create,
                                 author,
                                 revision,
+                                revision_author: op.item.author,
+                                links: op.links,
                                 damaged,
-                                body: body.into(),
+                                body: body.data.to_vec(),
                             });
                         }
                         Ok(None)
@@ -397,6 +402,7 @@ impl Calendar {
                     more_unreadable: selected.more_unreadable,
                     more: selected.more,
                     stamp: Stamp {
+                        warning: readers::ReaderKind::Dated,
                         node: owner,
                         chat,
                         package,
@@ -456,6 +462,7 @@ mod tests {
             .map(|span| draft(span, &["Event"], None).unwrap())
             .unwrap_or_default();
         Operation {
+            links: vec![],
             id,
             item: AppItem {
                 author: AuthorId::Device(id.device),
@@ -465,7 +472,7 @@ mod tests {
                 kind,
                 root: parent,
                 size: u64::try_from(bytes.len()).unwrap(),
-                body: Some(bytes.into()),
+                body: Some(Body::encode(&bytes, &[]).unwrap().into()),
             },
         }
     }

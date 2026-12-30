@@ -5,8 +5,6 @@ use lalia_node::{AudienceId, DeviceId, EventId};
 use std::sync::Arc;
 
 const BUDGET: usize = 8 << 20;
-// Separate 8 MiB for stable IDs. Charge 128 bytes per entry, including slack.
-const RUN_IDS: usize = (8 << 20) / 128;
 type Key = (AudienceId, DeviceId, EventId, EntryHash);
 
 fn key(id: Root) -> Key {
@@ -23,6 +21,8 @@ pub(crate) fn target(op: &Operation) -> Option<Root> {
 
 #[derive(Clone)]
 struct Record {
+    links: Box<[Option<EntryHash>]>,
+    author: ChatAuthorId,
     id: Root,
     stamp: i64,
     kind: u32,
@@ -39,6 +39,8 @@ impl Record {
         Some((
             target,
             Self {
+                links: op.links.iter().map(|link| link.map(|id| id.hash)).collect(),
+                author: op.item.author,
                 id: op.id,
                 stamp: op.item.stamp_ms,
                 kind: op.item.kind,
@@ -48,10 +50,11 @@ impl Record {
     }
 
     fn charge(&self) -> usize {
-        256 + match &self.value {
-            Value::Text(t) => t.len(),
-            Value::None | Value::Checked(_) => 0,
-        }
+        256 + std::mem::size_of_val(&*self.links)
+            + match &self.value {
+                Value::Text(t) => t.len(),
+                Value::None | Value::Checked(_) => 0,
+            }
     }
 }
 
@@ -93,15 +96,17 @@ pub(crate) fn check(bytes: &[u8], sent: usize) -> Result<Indices, Error> {
     Ok(kept)
 }
 
-fn request(records: &[Record]) -> Vec<u8> {
+fn request(records: &[Record], authors: &Authors) -> Result<Vec<u8>, Error> {
     let mut e = Encoder::new(Vec::new());
     e.array(2).unwrap().str("home").unwrap();
     e.array(records.len().try_into().unwrap()).unwrap();
     for record in records {
-        e.array(2).unwrap().u32(record.kind).unwrap();
+        let (author, mine) = authors.identify(record.author)?;
+        e.array(4).unwrap().u32(record.kind).unwrap();
         encode_value(&mut e, &record.value);
+        e.u32(author).unwrap().bool(mine).unwrap();
     }
-    e.into_writer()
+    Ok(e.into_writer())
 }
 
 #[derive(Default)]
@@ -130,6 +135,8 @@ impl Group {
 /// candidate; a cancelled question cannot move the published cursor.
 #[derive(Clone, Default)]
 pub(crate) struct Fold {
+    pub(crate) authors: Authors,
+    kinds: Option<std::collections::BTreeSet<u32>>,
     groups: BTreeMap<Key, Arc<Group>>,
     // A lookup may precede the original's own page. If the package
     // returns [], even that later page must not resurrect the group.
@@ -139,6 +146,15 @@ pub(crate) struct Fold {
 }
 
 impl Fold {
+    #[cfg(feature = "installed-extensions")]
+    pub(crate) fn new(authors: Authors, kinds: std::collections::BTreeSet<u32>) -> Self {
+        Self {
+            authors,
+            kinds: Some(kinds),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn finish(self: &mut Arc<Self>) {
         if !self.dropped.is_empty() {
             Arc::make_mut(self).dropped.clear();
@@ -171,11 +187,22 @@ impl Fold {
         mut ask: impl FnMut(Vec<u8>, usize) -> F,
     ) -> Result<(), Error> {
         let mut batch = BTreeMap::<Key, Incoming>::new();
+        let read = |op: &Operation| {
+            if self
+                .kinds
+                .as_ref()
+                .is_some_and(|k| !k.contains(&op.item.kind))
+            {
+                None
+            } else {
+                Record::read(op)
+            }
+        };
         let mut indirect = std::collections::BTreeSet::new();
         // A lookup can find the target before its ordinary page. Never
         // fold that original twice or count a lookup as an arrival.
         for op in targets {
-            match Record::read(&op) {
+            match read(&op) {
                 Some((None, original)) => {
                     batch.entry(key(op.id)).or_default().original = Some(original)
                 }
@@ -185,7 +212,7 @@ impl Fold {
             }
         }
         for op in changes {
-            match Record::read(&op) {
+            match read(&op) {
                 Some((None, original)) => {
                     let incoming = batch.entry(key(op.id)).or_default();
                     incoming.original = Some(original);
@@ -245,7 +272,7 @@ impl Fold {
                 }
                 records.extend(new.by_ref().take(room));
                 records[1..].sort_by_key(Record::order);
-                let indices = ask(request(&records), records.len()).await?;
+                let indices = ask(request(&records, &self.authors)?, records.len()).await?;
                 if new.len() == 0 {
                     if !indices.is_empty() {
                         let kept = indices
@@ -278,7 +305,6 @@ impl Fold {
 impl Preview {
     pub(crate) fn reduced(&mut self, fold: &Fold) -> Result<usize, Error> {
         self.clear();
-        self.reducing = true;
         let mut visible = Vec::new();
         let mut count = 0;
         for group in fold.groups.values() {
@@ -295,9 +321,13 @@ impl Preview {
         let needed = visible
             .iter()
             .flat_map(|group| group.iter())
-            .filter(|(op, draw)| *draw && !self.numbers.contains_key(&op.id.hash))
-            .count();
-        if self.numbers.len() + needed > RUN_IDS {
+            .filter(|(_, draw)| *draw)
+            .flat_map(|(op, _)| {
+                std::iter::once(op.id.hash).chain(op.links.iter().flatten().copied())
+            })
+            .filter(|hash| !self.numbers.contains_key(hash))
+            .collect::<std::collections::BTreeSet<_>>();
+        if self.numbers.len() + needed.len() > RUN_IDS {
             return Err(Error::TooMuch);
         }
         visible.sort_by_key(|group| group[0].0.order());
@@ -308,7 +338,14 @@ impl Preview {
                     continue;
                 }
                 let id = self.number(op.id.hash)?;
+                let links = op
+                    .links
+                    .iter()
+                    .map(|link| link.map(|hash| self.number(hash)).transpose())
+                    .collect::<Result<_, _>>()?;
                 self.log.push(Change {
+                    links,
+                    author: fold.authors.identify(op.author)?,
                     original: op.id,
                     id,
                     kind: op.kind,
@@ -325,11 +362,80 @@ impl Preview {
 }
 
 #[cfg(test)]
+#[cfg(feature = "highlight-trial")]
 mod tests {
     use super::super::tests::{entry, original};
     use super::*;
     use lalia_highlight_desktop::Worker;
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn both_questions_use_the_accepted_author_and_current_viewer() {
+        let original = entry(1, 1, b"\x61X".to_vec());
+        let mut edit = set(2, original.id, true);
+        edit.id.device = [8; 32].into();
+        let member = original.item.author;
+        edit.item.author = member;
+        let mut other = set(3, original.id, false);
+        other.item.author = ChatAuthorId::Device(other.id.device);
+        let linked = super::super::tests::original(4);
+        other.links = vec![Some(linked), None];
+        // Even after a roster change the viewer may change, never the saved authors.
+        for viewer in [member, other.item.author] {
+            let mut fold = Fold::default();
+            fold.authors.viewer = Some(viewer);
+            fold.kinds = Some([1, 2].into());
+            let undeclared = entry(5, 7, b"\x61Y".to_vec());
+            let mine = viewer == member;
+            let expected = [(1, mine), (1, mine), (2, !mine)];
+            let check = |bytes: Vec<u8>, n| {
+                let mut d = Decoder::new(&bytes);
+                assert_eq!(d.array().unwrap(), Some(2));
+                d.skip().unwrap();
+                assert_eq!(d.array().unwrap(), Some(3));
+                for author in expected {
+                    assert_eq!(d.array().unwrap(), Some(4));
+                    d.skip().unwrap();
+                    d.skip().unwrap();
+                    assert_eq!((d.u32().unwrap(), d.bool().unwrap()), author);
+                }
+                std::future::ready(Ok((0..n).map(|i| (i, true)).collect()))
+            };
+            let mut split = fold.clone();
+            let mut changes = vec![original.clone(), edit.clone(), other.clone(), undeclared];
+            fold.extend(changes.clone(), vec![], check).await.unwrap();
+            let last = changes.split_off(3);
+            split.extend(changes, last.clone(), check).await.unwrap();
+            assert_eq!(split.missing, 0, "a lookup is not an arrival");
+            split
+                .extend(last, vec![], |_, _| async {
+                    panic!("undeclared kind reached the guest")
+                })
+                .await
+                .unwrap();
+            assert_eq!(split.missing, fold.missing);
+            let mut pane = Preview::default();
+            assert_eq!(pane.reduced(&fold), Ok(1));
+            assert_eq!(
+                pane.log.iter().map(|op| op.author).collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(pane.log[2].links, [Some(4), None]);
+            pane.expose(
+                1,
+                Some(View {
+                    width: 100,
+                    height: 100,
+                    scale: 1000,
+                    dark: false,
+                    focused: true,
+                }),
+            );
+            let request = pane.request().unwrap();
+            assert_eq!(request.ids, [1, 2, 3], "a link cannot authorize an action");
+            assert!(request.bytes.ends_with(&[0x82, 4, 0xf6]));
+        }
+    }
 
     #[test]
     fn reject_the_whole_reply() {

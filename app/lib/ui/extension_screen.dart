@@ -34,6 +34,11 @@ String extensionTitle(ExtensionPage page, Store store) => switch (page) {
     changed ? 'Review needed' : 'Couldn’t finish',
 };
 
+const _authors =
+    'It can tell which records have the same author and which are yours.';
+const _cleanup =
+    'When space runs low, it can permanently delete changes it saved from this device. This removes them for everyone in the channel.';
+
 String _quoted(String name) {
   final safe = name
       .replaceAll(labelControls, '�')
@@ -49,9 +54,9 @@ class ExtensionScreen extends StatelessWidget {
   List<Widget> _choices(
     BuildContext context,
     ExtensionChoices c,
-    bool hasPane,
     Map<String, String> channels,
   ) {
+    final copy = dialog.copy!;
     final selected = c.sources != null || channels.containsKey(c.channel);
     void change(ExtensionChoices next) =>
         store.dispatch(ChooseExtensionRights(dialog.request, next));
@@ -66,7 +71,7 @@ class ExtensionScreen extends StatelessWidget {
       title: Text(title),
       onChanged: selected && enabled ? (_) => change(toggled) : null,
     );
-    if (dialog.copy?.sources case final request?) {
+    if (copy.sources case final request?) {
       final s = c.sources ?? noSources;
       final network = store.state.core.networkId;
       return [
@@ -124,13 +129,13 @@ class ExtensionScreen extends StatelessWidget {
           if (v != null) change(c.chooseChannel(v));
         },
       ),
-      if (dialog.copy?.command case final word?) ...[
+      if (copy.command case final word?) ...[
         right(
           'Use the text I submit to /$word in ${selected ? _quoted(channels[c.channel]!) : 'this channel'} and show me the result.',
           c.submit == true,
           c.edit(submit: c.submit != true),
         ),
-        if (dialog.copy!.requestsPost) ...[
+        if (copy.requestsPost) ...[
           right(
             'May post the answer as my message',
             c.postAnswer,
@@ -146,42 +151,42 @@ class ExtensionScreen extends StatelessWidget {
           const Text(
             'Only you see the result. The extension cannot read Chat or post messages.',
           ),
-      ] else if (dialog.copy?.dated case final request?) ...[
+      ] else if (copy.records case final request?) ...[
         right(
-          'Read this extension’s calendar in this channel',
-          c.dated?.read == true,
-          c.chooseDates(DatedAccess(read: c.dated?.read != true, save: false)),
+          'Read this extension’s records in this channel',
+          c.records?.read == true,
+          c.chooseRecords(
+            RecordAccess(read: c.records?.read != true, save: false),
+          ),
         ),
+        const Text(_authors),
+        if (copy.requestsDate)
+          right(
+            'Use my local date',
+            c.localDate,
+            c.edit(localDate: !c.localDate),
+          ),
         if (request.save) ...[
           right(
             'Also save changes when I act',
-            c.dated?.save == true,
-            c.chooseDates(DatedAccess(read: true, save: c.dated?.save != true)),
-            enabled: c.dated?.read == true,
+            c.writes,
+            c.chooseRecords(RecordAccess(read: true, save: !c.writes)),
+            enabled: c.records?.read == true,
           ),
           const Text(
-            'Everyone in the channel can see submitted events. Anyone who '
-            'can write here can edit or remove them. Typing stays private '
-            'until you submit. Removing an event keeps its signed history.',
+            'Everyone in the channel can see what you submit. Typing stays private until you submit. Turning it off keeps shared changes.',
           ),
+          if (copy.cleanup) const Text(_cleanup),
         ],
-        if (!c.enabled) const Text('Calendar access is needed to turn it on.'),
-      ] else if (hasPane) ...[
-        right(
-          'Show a pane and share list changes in this channel',
-          c.pane,
-          c.edit(pane: !c.pane),
-        ),
-        const Text(
-          'The extension can read its lists here. '
-          'It can also delete what it saved itself. '
-          'People in this channel can see what you submit and the changes '
-          'you make. Typing stays private until you submit. '
-          'Turning it off keeps shared changes.',
-        ),
-        if (!c.pane) const Text('List access is needed to turn it on.'),
       ],
-      if (hasPane && (c.dated == null || c.writes)) ...[
+      if (copy.requestsRandom)
+        right(
+          'Use random numbers',
+          c.random,
+          c.edit(random: !c.random),
+          enabled: c.submit == true || c.records?.read == true,
+        ),
+      if (c.writes) ...[
         TextFormField(
           initialValue: '${c.spaceMb}',
           enabled: selected,
@@ -211,7 +216,7 @@ class ExtensionScreen extends StatelessWidget {
               'Space used is unavailable while this channel catches up.',
             ),
         ],
-      ] else if (!hasPane && dialog.copy?.command == null) ...[
+      ] else if (copy.pane == null && copy.command == null) ...[
         right(
           'Read messages shown to you in this channel',
           c.read,
@@ -295,14 +300,11 @@ class ExtensionScreen extends StatelessWidget {
           else if (page.matches) ...[
             'Choices are saved on this device. $others',
             if (installed != null)
-              choices != null && choices.enabled && choices.on_
-                  ? 'It will stay on.'
-                  : 'It will be off.',
+              page.staysOn ? 'It will stay on.' : 'It will be off.',
           ],
         ].join(' ');
         if (copy.command case final word?) {
-          summary +=
-              ' /$word uses only the text you submit and shows a private result.';
+          summary += ' /$word receives the text you submit.';
         } else if (pane == null && choices == null) {
           summary +=
               ' It can: read messages shown to you in this channel and mark them on this device.';
@@ -316,12 +318,22 @@ class ExtensionScreen extends StatelessWidget {
           ];
           summary += ' It requests: ${requested.join(', ')}.';
         }
-        if (copy.dated case final request? when choices == null) {
+        if (copy.records case final request? when choices == null) {
           summary += request.save
-              ? ' It requests access to read its calendar and save changes when you act.'
-              : ' It requests access to read its calendar.';
+              ? ' It requests access to read its records and save changes when you act.'
+              : ' It requests access to read its records.';
+          summary += ' $_authors';
+          if (copy.cleanup) summary += ' $_cleanup';
+          if (copy.requestsDate) {
+            summary += ' It requests your local date.';
+          }
         }
-        summary += pane == null && copy.command == null
+        if (choices == null && copy.requestsRandom) {
+          summary += ' It requests random numbers.';
+        }
+        summary += copy.requestsPost
+            ? ' Posting requires separate permission.'
+            : pane == null && copy.command == null
             ? ' It cannot: read other channels, send anything, or change your notifications.'
             : ' It cannot read chat, send messages or change notifications.';
         details.addAll([
@@ -378,7 +390,7 @@ class ExtensionScreen extends StatelessWidget {
               page.edit ??
               saved ??
               copy.sources?.review(null) ??
-              copy.dated?.review(null, '') ??
+              copy.records?.review(null, '') ??
               (copy.command != null ? commandAccess('') : noAccess);
           note =
               waiting ??
@@ -474,7 +486,7 @@ class ExtensionScreen extends StatelessWidget {
         choices != null &&
         choices.valid &&
         (choices.sources != null || channels.containsKey(choices.channel));
-    final canStart = valid && choices.enabled;
+    final canStart = valid && choices.canStart(dialog.copy!);
     final install =
         page is IncomingExtension && page.installed == null && choices != null;
     final accept = choices == null || valid ? ExtensionAction.confirm : null;
@@ -514,9 +526,9 @@ class ExtensionScreen extends StatelessWidget {
         if (choices != null) ...[
           if (page is IncomingExtension) ...[
             ..._field(context, 'Publisher key', page.copy.publisher),
-            if (saved != null) ..._changes(saved, choices, channels),
+            if (saved != null) ..._changes(saved, choices, channels, page),
           ],
-          ..._choices(context, choices, pane != null, channels),
+          ..._choices(context, choices, channels),
         ],
         Wrap(
           spacing: Lalia.gap,
@@ -591,35 +603,35 @@ List<Widget> _changes(
   ExtensionChoices old,
   ExtensionChoices next,
   Map<String, String> channels,
+  IncomingExtension page,
 ) {
-  String describe(ExtensionChoices c) => [
-    if (c.sources == null) _quoted(channels[c.channel] ?? 'Unavailable'),
+  Set<String> rights(ExtensionChoices c, bool cleanup) => {
     if (c.read) 'Read',
     if (c.mark) 'Mark',
-    if (c.pane) 'Lists · ${c.spaceMb} MB',
+    if (c.localDate) 'Local date',
+    if (c.random) 'Random numbers',
     if (c.submit == true) 'Submitted command text',
     if (c.postAnswer) 'Post the answer as my message',
-    if (c.dated?.read == true) 'Read calendar',
-    if (c.dated?.save == true) 'Save changes · ${c.spaceMb} MB',
+    if (c.records?.read == true) 'Read records',
+    if (c.writes) 'Save changes',
+    if (cleanup && c.writes) 'Automatic deletion',
     if (c.sources?.people == true) 'People',
     if (c.sources?.presence == true) 'Online status',
     if (c.sources?.channels == true) 'Channels',
     if (c.sources?.unread == true) 'Unread counts',
-    if (!c.read && !c.mark && !c.pane && !c.enabled) 'No access',
+  };
+  String describe(ExtensionChoices c, Set<String> labels) => [
+    if (c.sources == null) _quoted(channels[c.channel] ?? 'Unavailable'),
+    if (labels.isEmpty) 'No access' else ...labels,
+    if (c.writes) '${c.spaceMb} MB',
   ].join(' · ');
+  final previousCleanup = page.installed?.cleanup == true;
+  final current = rights(old, previousCleanup);
+  final proposed = rights(next, page.copy.cleanup);
   final more =
+      page.requestsMore ||
       next.channel != old.channel ||
-      next.read && !old.read ||
-      next.mark && !old.mark ||
-      next.pane && !old.pane ||
-      next.submit == true && old.submit != true ||
-      next.postAnswer && !old.postAnswer ||
-      next.dated?.read == true && old.dated?.read != true ||
-      next.dated?.save == true && old.dated?.save != true ||
-      next.sources?.people == true && old.sources?.people != true ||
-      next.sources?.presence == true && old.sources?.presence != true ||
-      next.sources?.channels == true && old.sources?.channels != true ||
-      next.sources?.unread == true && old.sources?.unread != true ||
+      !current.containsAll(proposed) ||
       next.spaceMb > old.spaceMb;
   return [
     if (more)
@@ -627,8 +639,8 @@ List<Widget> _changes(
     Wrap(
       spacing: Lalia.gap,
       children: [
-        Text('Current: ${describe(old)}'),
-        Text('Proposed: ${describe(next)}'),
+        Text('Current: ${describe(old, current)}'),
+        Text('Proposed: ${describe(next, proposed)}'),
       ],
     ),
   ];

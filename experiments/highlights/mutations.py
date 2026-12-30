@@ -31,6 +31,7 @@ REVIEW = Path("review.rs")
 DESCRIPTION = Path("description.rs")
 CONSENT = Path("consent.rs")
 DRAWING = Path("extensions/drawing.rs")
+REDUCTION = Path("extensions/drawing/reduction.rs")
 
 # Name, file, unique source fragment, replacement, expected failed assertion.
 PROFILES = [
@@ -237,11 +238,11 @@ CONSENTS = [
     ("keep-hidden-pane", DRAWING, "self.view = view;", "if view.is_some() { self.view = view; }", "hidden"),
     ("long-label", DRAWING, "label.len() > TEXT", "false", "text bound"),
     ("wrong-target", DRAWING, "!ids.contains(&target)", "false", "bad leaf"),
-    ("reject-unreadable", DRAWING, "for op in children {",
-     "for op in children { if let Some(bytes) = op.item.body.as_deref() { body(bytes)?; }",
+    ("reject-unreadable", REDUCTION, "for op in changes {",
+     "for op in changes { if let Some(bytes) = op.item.body.as_deref() { body(bytes)?; }",
      "unreadable target"),
-    ("reject-oversized", DRAWING, "for op in children {",
-     "for op in children { if op.item.body.is_none() { return Err(Error::TooMuch); }",
+    ("reject-oversized", REDUCTION, "for op in changes {",
+     "for op in changes { if op.item.body.is_none() { return Err(Error::TooMuch); }",
      "oversized target"),
     ("many-leaves", DRAWING, "total + n > 256", "total + n > 264", "total"),
     ("short-reply", DRAWING, "bytes.len() > 64 << 10", "bytes.len() >= 64 << 10", "edge.len() <= 65536"),
@@ -333,10 +334,11 @@ TRIAL = [
 ]
 PACKAGE = Path("package.rs")
 BAD_HEADER = "open(&signed(&key, &bad, BODY)).is_err()"
+BAD_REQUEST = "inspect(&signed(&key, &bad, BODY)).unwrap_err()"
 PACKAGES = [
     ("comment", PACKAGE, "publisher.matches(' ').count() != 1", "false", BAD_HEADER),
-    ("another-interface", PACKAGE, "name == interface && request == rights", "request == rights", BAD_HEADER),
-    ("more-rights", PACKAGE, "name == interface && request == rights", "name == interface", BAD_HEADER),
+    ("duplicate-kind", PACKAGE, "if !kinds.insert(number(kind)?)", "if !kinds.insert(number(kind)?) && false", BAD_REQUEST),
+    ("more-rights", PACKAGE, "(!self.presence || self.people)", "true", BAD_REQUEST),
     ("unsafe-name", PACKAGE, " || b == b'-'", " || b == b'-' || b == b'/'", "header(&publisher, name, BODY)"),
     ("over-limit", PACKAGE, "if size > COMPONENT", "if size > MAX_LEN", "open(&signed(&key, &text, &body))"),
     ("oversized-armor", PACKAGE, "text.len() + length > METADATA", "length > METADATA", "open(&object).unwrap_err()"),
@@ -497,13 +499,13 @@ def consents():
             f'pub(super) const HEADER: &str = include_str!({header});'
             f'pub(super) const FRIENDS: &str = include_str!({guest});' + '}')
     src = ROOT / "backend/api/src/api"
-    drawing = {p: (src / p).read_text() for p in (DRAWING, Path("extension_window.rs"))}
+    drawing = {p: (src / p).read_text() for p in (DRAWING, REDUCTION, Path("extension_window.rs"))}
     controls = {
         CONSENT: ("control", body, files),
         # libtest matches substrings. Every fault also has a drawing:: module.
         DRAWING: ("original_pane", "use lalia_api::api::FileDto; mod extension_window; mod extensions { mod drawing; }", drawing),
     }
-    exercise(CONSENTS, controls, libraries, ["hegel", "hex", "lalia_api", "lalia_node", "lalia_release", "ring", "minicbor"])
+    exercise(CONSENTS, controls, libraries, ["hegel", "hex", "lalia_api", "lalia_node", "lalia_release", "ring", "minicbor", "tokio"])
 
 
 def trial():

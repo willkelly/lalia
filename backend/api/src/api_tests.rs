@@ -941,7 +941,10 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         bytes: 42,
         pane: None,
         sources: None,
-        dated: None,
+        records: None,
+        requests_random: false,
+        requests_date: false,
+        cleanup: false,
         command: None,
         requests_post: false,
     };

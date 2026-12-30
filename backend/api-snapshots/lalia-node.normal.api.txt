@@ -139,6 +139,7 @@
   pub field lalia_node::sync::app_reader::Lists.waiting: bool
   pub field lalia_node::sync::app_reader::Operation.id: Root
   pub field lalia_node::sync::app_reader::Operation.item: crate::AppItem
+  pub field lalia_node::sync::app_reader::Operation.links: Vec<Option<Root>>
   pub field lalia_node::sync::app_reader::Selection.after: Option<Order>
   pub field lalia_node::sync::app_reader::Selection.format: u32
   pub field lalia_node::sync::app_reader::Selection.named: bool
@@ -152,15 +153,17 @@
   pub field lalia_node::sync::app_reader::dated::Event.body: Vec<u8>
   pub field lalia_node::sync::app_reader::dated::Event.create: Root
   pub field lalia_node::sync::app_reader::dated::Event.damaged: bool
+  pub field lalia_node::sync::app_reader::dated::Event.links: Vec<Option<Root>>
   pub field lalia_node::sync::app_reader::dated::Event.revision: Root
+  pub field lalia_node::sync::app_reader::dated::Event.revision_author: lalia_proto::chat::AuthorId
   pub field lalia_node::sync::app_reader::dated::Range.days: Interval
   pub field lalia_node::sync::app_reader::dated::Range.instants: Interval
   pub field lalia_node::sync::app_reader::dated::Range.years: Interval
   pub field lalia_node::sync::app_writer::Cleanup.outcome: crate::CommandOutcome<AppRefuse>
   pub field lalia_node::sync::app_writer::Cleanup.refused: Vec<(lalia_proto::app::Root, EraseRefusal)>
   pub field lalia_node::sync::app_writer::Limits.bytes: u64
-  pub field lalia_node::sync::app_writer::ListSave.cleaned: bool
-  pub field lalia_node::sync::app_writer::ListSave.outcome: crate::CommandOutcome<AppRefuse>
+  pub field lalia_node::sync::app_writer::PressSave.cleaned: bool
+  pub field lalia_node::sync::app_writer::PressSave.outcome: crate::CommandOutcome<AppRefuse>
   pub field lalia_node::sync::files::LeftFiles.files: Vec<Option<lalia_contract::FileRef>>
   pub field lalia_node::sync::files::NoRoom.missing: u64
   pub field lalia_node::sync::files::NoRoom.no_limit: bool
@@ -1194,7 +1197,8 @@ pub lalia_node::sync::app_reader::dated::Month::fn unreadable(self: &Self) -> &[
 pub lalia_node::sync::app_writer::Grant::async fn click_at(self: &Arc<Self>, reading: u64, action_id: String, action: AppAction) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)>
 pub lalia_node::sync::app_writer::Grant::async fn erase_at(self: &Arc<Self>, reading: u64, action_id: String, targets: Vec<Root>) -> Result<Cleanup>
 pub lalia_node::sync::app_writer::Grant::async fn save_dated(self: &Arc<Self>, reading: u64, action_id: String, month: &Month, change: DatedChange<'_>) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)>
-pub lalia_node::sync::app_writer::Grant::async fn save_list(self: &Arc<Self>, reading: u64, action_id: String, action: AppAction) -> Result<(ListSave, Option<Root>)>
+pub lalia_node::sync::app_writer::Grant::async fn save_press(self: &Arc<Self>, reading: u64, action_id: String, action: AppAction, cleanup: bool) -> Result<(PressSave, Option<Root>)>
+pub lalia_node::sync::app_writer::Grant::async fn save_record(self: &Arc<Self>, reading: u64, action_id: String, page: &Applied, kind: u32, data: Vec<u8>, handles: &[u32]) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)>
 pub lalia_node::sync::app_writer::Grant::fn allow_more(self: &Self, limits: Limits) -> Result<()>
 pub lalia_node::sync::app_writer::Grant::fn cancel_pending(self: &Arc<Self>) -> Result<()>
 pub lalia_node::sync::app_writer::Grant::fn limits(self: &Self) -> Limits
@@ -1303,7 +1307,7 @@ pub struct lalia_node::sync::app_writer::Cleanup
 pub struct lalia_node::sync::app_writer::CleanupCommitted
 pub struct lalia_node::sync::app_writer::Grant
 pub struct lalia_node::sync::app_writer::Limits
-pub struct lalia_node::sync::app_writer::ListSave
+pub struct lalia_node::sync::app_writer::PressSave
 pub struct lalia_node::sync::files::DvdIndex
 pub struct lalia_node::sync::files::FilmClick
 pub struct lalia_node::sync::files::FilmIndex
@@ -1544,6 +1548,7 @@ pub use lalia_node::sync::WorkItem (= work::WorkItem)
 pub use lalia_node::sync::WriterName (= lalia_core::WriterName)
 pub use lalia_node::sync::alerts::Place (= lalia_core::Place)
 pub use lalia_node::sync::app_reader::Applied (= lists::Applied)
+pub use lalia_node::sync::app_reader::Body (= lalia_proto::app::Body)
 pub use lalia_node::sync::app_reader::Chunk (= lists::Chunk)
 pub use lalia_node::sync::app_reader::Lists (= lists::Lists)
 pub use lalia_node::sync::app_reader::Order (= lists::Order)

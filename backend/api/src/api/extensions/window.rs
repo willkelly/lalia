@@ -12,7 +12,6 @@ use super::{
 };
 use super::{Phase, RunStatus};
 use lalia_highlight_desktop::Preparation;
-use lalia_release::package::Interface;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -26,26 +25,19 @@ impl From<Details> for ExtensionCopyDto {
     fn from(copy: Details) -> Self {
         Self {
             pane: copy.pane,
-            requests_post: matches!(copy.interface, Interface::Command(word) if word.random_post),
-            command: if let Interface::Command(word) = copy.interface {
-                Some(word.as_str().to_owned())
-            } else {
-                None
-            },
-            dated: if let Interface::Dated { save } = copy.interface {
-                Some(super::super::extension_window::ExtensionDatedAccessDto { read: true, save })
-            } else {
-                None
-            },
-            sources: match copy.interface {
-                Interface::Directory(sources) => Some(sources.into()),
-                Interface::Highlight
-                | Interface::Command(_)
-                | Interface::Drawing
-                | Interface::Dated { .. }
-                | Interface::Reducing
-                | Interface::Named { .. } => None,
-            },
+            requests_post: copy.request.rights.post,
+            requests_random: copy.request.rights.random,
+            requests_date: copy.request.rights.local_date,
+            cleanup: copy.request.cleanup,
+            command: copy.request.command.clone(),
+            records: copy.request.rights.read_own.then_some(
+                super::super::extension_window::ExtensionRecordAccessDto {
+                    read: true,
+                    save: copy.request.rights.save,
+                },
+            ),
+            sources: (copy.request.rights.people || copy.request.rights.channels)
+                .then(|| copy.request.rights.into()),
             name: copy.name,
             publisher: copy.publisher,
             digest: hex::encode(copy.pin),
@@ -324,8 +316,9 @@ impl From<RunStatus<String>> for ExtensionRunDto {
                 channel: run.channel,
                 read: run.rights.read,
                 mark: run.rights.mark,
-                pane: run.rights.pane,
-                dated: run.rights.dated,
+                random: run.rights.random,
+                local_date: run.rights.local_date,
+                records: run.rights.records,
                 submit: run.rights.submit,
                 post_answer: run.rights.post_answer,
                 sources: run.rights.sources,

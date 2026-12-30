@@ -37,13 +37,13 @@ files = ["experiments/highlights/src/linux.rs", "experiments/highlights/pipe.rs"
          "experiments/highlights/kit/directory/tests.rs",
          "experiments/highlights/kit/calendar/lib.rs",
          "experiments/highlights/kit/calendar/tests.rs"]
-passed = 156
+passed = 158
 skipped = 0
 
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 471
+passed = 470
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
@@ -55,7 +55,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 344
+passed = 348
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -68,7 +68,7 @@ skipped = 0
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 339
+passed = 354
 skipped = 0
 
 # Run separately with the Windows GNU target and MinGW. LALIA_WINDOWS_CARGO

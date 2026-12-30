@@ -4,7 +4,7 @@ use super::{Grant, Node, ReaderKind, Root, Trial, join, os_bytes};
 use crate::dated::{Field, Request, Row};
 use crate::{Context, Installed, Result, bail, ensure, package};
 use lalia_node::CommandOutcome;
-use lalia_node::sync::app_reader::dated::{Change, Entry, FORMAT, Interval, Month, Page, Range};
+use lalia_node::sync::app_reader::dated::{Change, Entry, Interval, Month, Page, Range};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -67,13 +67,20 @@ async fn save(
     Ok(root)
 }
 
-fn draw(bytes: &[u8], rules: &[Field], month: &Month) -> Result<Vec<usize>> {
+fn draw(
+    trial: &Trial,
+    viewer: usize,
+    bytes: &[u8],
+    rules: &[Field],
+    month: &Month,
+) -> Result<Vec<usize>> {
     let [event] = month.events() else {
         bail!("expected one January event")
     };
     let entry = Entry::read(&event.body, rules.len()).context("reading dated fields")?;
     ensure!(entry.interval == DATES, "changed event dates");
     let row = Row {
+        author: trial.author(event.revision_author, viewer),
         reference: os_bytes()?,
         all_day: true,
         start: DATES.start,
@@ -94,9 +101,10 @@ fn draw(bytes: &[u8], rules: &[Field], month: &Month) -> Result<Vec<usize>> {
 }
 
 async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
+    let order_for = |viewer, month: &Month| draw(trial, viewer, bytes, rules, month);
     let root = trial
         .session(0, async |a| {
-            let grant = trial.grant(a, FORMAT).await?;
+            let grant = trial.grant(a).await?;
             a.acknowledge_readers(trial.chat, ReaderKind::Dated).await?;
             let empty = january(trial, a).await?;
             ensure!(empty.events().is_empty(), "non-empty new calendar");
@@ -134,7 +142,7 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
                         initial.events() == january(trial, b).await?.events(),
                         "Create did not replicate"
                     );
-                    draw(bytes, rules, &initial)?;
+                    order_for(0, &initial)?;
                     Ok(())
                 })
                 .await?;
@@ -144,7 +152,7 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
     for (index, name) in ["Lunch", "Dinner"].into_iter().enumerate() {
         trial
             .session(index, async |node| {
-                let grant = trial.grant(node, FORMAT).await?;
+                let grant = trial.grant(node).await?;
                 trial.signed(node, root, 0).await?;
                 let before = january(trial, node).await?;
                 let fields = vec![name; rules.len()];
@@ -181,18 +189,17 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
                         left.events() == right.events()
                             && event.create == root
                             && event.revision == winner.id
+                            && event.revision_author == winner.item.author
                             && winner
                                 .item
                                 .body
                                 .as_ref()
-                                .is_some_and(|body| body.as_slice() == event.body),
+                                .and_then(|body| lalia_node::sync::app_reader::Body::read(body))
+                                .is_some_and(|body| body.data == event.body),
                         "January disagrees with the winning signed edit"
                     );
-                    let order = draw(bytes, rules, &left)?;
-                    ensure!(
-                        order == draw(bytes, rules, &right)?,
-                        "January drawings differ"
-                    );
+                    let order = order_for(0, &left)?;
+                    ensure!(order == order_for(1, &right)?, "January drawings differ");
                     Ok((left, order))
                 })
                 .await
@@ -200,10 +207,10 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
         .await?;
     trial
         .session(1, async |b| {
-            let grant = trial.grant(b, FORMAT).await?;
+            let grant = trial.grant(b).await?;
             let restarted = january(trial, b).await?;
             ensure!(
-                joined.events() == restarted.events() && order == draw(bytes, rules, &restarted)?,
+                joined.events() == restarted.events() && order == order_for(1, &restarted)?,
                 "January changed after restart"
             );
             trial
@@ -212,7 +219,7 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
                     trial.signed(fresh, root, 2).await?;
                     let cold = january(trial, fresh).await?;
                     ensure!(
-                        joined.events() == cold.events() && order == draw(bytes, rules, &cold)?,
+                        joined.events() == cold.events() && order == order_for(2, &cold)?,
                         "fresh January reader disagrees"
                     );
                     let current = january(trial, b).await?;

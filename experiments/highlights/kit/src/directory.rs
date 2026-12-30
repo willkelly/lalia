@@ -1,60 +1,9 @@
 //! Exercise only signed directory requests. Never open a network or a store.
 use super::*;
-use lalia_release::package::Sources;
+use lalia_release::package::Rights;
 use minicbor::{Decoder, Encoder};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Manifest {
-    pub name: String,
-    interface: String,
-    pane: String,
-    sources: Request,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    people: Option<People>,
-    channels: Option<Channels>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct People {
-    #[serde(default)]
-    presence: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Channels {
-    #[serde(default)]
-    unread: bool,
-}
-
-impl Manifest {
-    pub(super) fn request(&self) -> Result<Sources> {
-        ensure!(package::valid_name(&self.name), "invalid package name");
-        ensure!(
-            self.interface == "lalia:panes/directory" && self.pane == "home",
-            "expected a directory pane called home"
-        );
-        Ok(match (&self.sources.people, &self.sources.channels) {
-            (Some(p), Some(c)) => Sources::Both {
-                presence: p.presence,
-                unread: c.unread,
-            },
-            (Some(p), None) => Sources::People {
-                presence: p.presence,
-            },
-            (None, Some(c)) => Sources::Channels { unread: c.unread },
-            (None, None) => bail!("request people, channels or both"),
-        })
-    }
-}
 
 fn grants(request: Option<bool>) -> impl Iterator<Item = Option<bool>> {
     [None, Some(false), Some(true)]
@@ -119,14 +68,14 @@ fn page(guest: &mut Running, grants: [Option<bool>; 2], count: u8, salt: u8) -> 
     Ok(order)
 }
 
-fn exercise(bytes: &[u8], request: Option<Sources>, salt: u8) -> Result<Vec<Vec<usize>>> {
+fn exercise(bytes: &[u8], request: Option<Rights>, salt: u8) -> Result<Vec<Vec<usize>>> {
     let image = Installed::prepare().map_err(|e| anyhow::anyhow!("{}", e.message()))?;
     let mut guest = image.drawing(bytes).map_err(anyhow::Error::msg)?;
     let result = (|| -> Result<_> {
         let mut pages = vec![page(&mut guest, [None, None], 0, salt)?];
         if let Some(sources) = request {
-            for people in grants(sources.people()) {
-                for channels in grants(sources.channels()) {
+            for people in grants(sources.people.then_some(sources.presence)) {
+                for channels in grants(sources.channels.then_some(sources.unread)) {
                     if people.is_none() && channels.is_none() {
                         continue;
                     }
@@ -150,7 +99,7 @@ fn exercise(bytes: &[u8], request: Option<Sources>, salt: u8) -> Result<Vec<Vec<
     result
 }
 
-pub(super) fn check(bytes: &[u8], request: Option<Sources>) -> Result<()> {
+pub(super) fn check(bytes: &[u8], request: Option<Rights>) -> Result<()> {
     let expected = exercise(bytes, request, 173)?;
     if request.is_some() {
         ensure!(

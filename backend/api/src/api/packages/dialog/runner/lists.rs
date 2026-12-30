@@ -5,12 +5,13 @@ use crate::api::extension_window::{
     ExtensionDrawingErrorDto as Error, ExtensionListActionDto as Button, ExtensionListDto,
     ExtensionStartDto,
 };
-use crate::api::extensions::drawing::uncertain_notice;
+use crate::api::extensions::drawing::{Authors, uncertain_notice};
 use lalia_node::sync::app_reader::{
     Applied, Chunk, Lists, Order, Preview as Read, Root, Selection, Update, View,
 };
-use lalia_node::sync::app_writer::{AppAction, AppRefuse, CleanupCommitted, ListSave};
-use lalia_node::{ChatAuthorId, CommandOutcome, CommandRefusal};
+use lalia_node::sync::app_writer::{AppAction, AppRefuse, CleanupCommitted};
+use lalia_node::sync::readers::ReaderKind;
+use lalia_node::{CommandOutcome, CommandRefusal};
 use reduction::Fold;
 use std::sync::Weak;
 use tokio::sync::oneshot;
@@ -24,7 +25,11 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn new(node: &Arc<Node>, chat: AudienceId, copy: &Details, lane: ReadLane) -> Self {
         Self {
-            named: matches!(copy.interface, Interface::Named { .. }),
+            named: copy
+                .request
+                .formats
+                .values()
+                .any(|kinds| kinds.contains(&AppAction::RENAME)),
             node: Arc::downgrade(node),
             view: node.app_chunks(chat).in_lane(lane),
         }
@@ -33,6 +38,7 @@ impl Shared {
 
 #[derive(Default)]
 pub(super) struct Pane {
+    authors: Authors,
     preview: Preview,
     open: Option<Root>,
     after: Option<Order>,
@@ -129,18 +135,10 @@ impl Pane {
             .map_err(|_| Error::Invalid)?;
         self.more = lists.more;
         self.choices = lists.choices.iter().map(|start| start.id).collect();
-        let caption = |author, stamp_ms, title| {
-            let author = match author {
-                ChatAuthorId::Member(id) => {
-                    directory.member_name(id).unwrap_or("Unknown").to_owned()
-                }
-                ChatAuthorId::Device(id) => directory.device_name(id),
-            };
-            ExtensionStartDto {
-                author,
-                stamp_ms,
-                title,
-            }
+        let caption = |author, stamp_ms, title| ExtensionStartDto {
+            author: author_name(&directory, author),
+            stamp_ms,
+            title,
         };
         let opened = match &lists.selected {
             Read::Read { root, .. } => shared
@@ -172,12 +170,16 @@ impl Pane {
             }
             Read::Preparing | Read::Incomplete => Err(Error::Invalid),
             Read::Read { overflow: true, .. } => Err(Error::TooMuch),
-            Read::Read { children, .. } => {
-                let missing = match &self.fold {
-                    Some(fold) => self.preview.reduced(fold)?,
-                    None => self.preview.load(children)?,
-                };
+            Read::Read { root, .. } => {
+                let missing = self
+                    .preview
+                    .reduced(self.fold.as_ref().ok_or(Error::Invalid)?)?;
                 shown.missing = missing.try_into().map_err(|_| Error::TooMuch)?;
+                if root.links.contains(&None) || self.preview.missing_links() {
+                    shown
+                        .notice
+                        .get_or_insert_with(|| "Missing linked record".into());
+                }
                 Ok(self.preview.request())
             }
         }
@@ -228,8 +230,14 @@ impl Ticket {
         mut chunk: Chunk,
         mut fold: Option<Arc<Fold>>,
     ) -> Result<(Update, Option<Arc<Fold>>), Error> {
-        if chunk.reset && fold.is_some() {
-            fold = Some(Arc::default());
+        if chunk.reset {
+            let fresh = self.with_page(|run, page, shared| {
+                let directory = shared.node.upgrade()?.directory().ok()?;
+                page.pane.authors.viewing(&directory);
+                let kinds = run.copy.request.formats.get(&run.saved.format)?.clone();
+                Some(Fold::new(page.pane.authors.clone(), kinds))
+            })?;
+            fold = Some(Arc::new(fresh.ok_or(Error::Invalid)?));
         }
         let mut full = false;
         loop {
@@ -341,26 +349,15 @@ impl Runner {
         };
         let want = Selection {
             package: self.copy.package.clone(),
-            format: FORMAT,
+            format: self.saved.format,
             named: shared.named,
             open: pane.open,
             after: pane.after,
         };
-        let reducing = matches!(
-            self.copy.interface,
-            Interface::Reducing | Interface::Named { .. }
-        );
-        let fold = reducing.then(|| pane.fold.clone().unwrap_or_default());
-        let answer = shared.view.begin(
-            at,
-            want,
-            pane.applied.clone(),
-            if reducing {
-                Some(reduction::target)
-            } else {
-                None
-            },
-        );
+        let fold = pane.fold.clone();
+        let answer = shared
+            .view
+            .begin(at, want, pane.applied.clone(), Some(reduction::target));
         let ticket = Ticket {
             run: Arc::downgrade(self),
             instance: page.instance,
@@ -506,8 +503,7 @@ impl Runner {
                 return Err(Failure::Changed);
             }
         }
-        let reading = page.reading.ok_or(Failure::Changed)?;
-        let writer = self.writer.as_ref().ok_or(Failure::Changed)?;
+        let reading = page.reading;
         let Page {
             questions, pane, ..
         } = &mut *page;
@@ -521,24 +517,24 @@ impl Runner {
         };
         let action_id = std::mem::take(&mut action.action_id);
         let confirmed = action.list == Some(Button::StartAnyway);
+        let allowed = |kind| {
+            self.writer.is_some() && self.copy.request.formats[&self.saved.format].contains(&kind)
+        };
         let command = if let Some(button) = action.list {
             let title = shared.named
                 && matches!(button, Button::Start | Button::StartAnyway | Button::Rename);
             if action.text.is_some() != title
-                || action
-                    .text
-                    .as_deref()
-                    .is_some_and(|text| !AppAction::valid_title(text))
                 || action.checked.is_some()
                 || button != Button::Open && action.control != 0
             {
                 return Err(Failure::Changed);
             }
             match button {
-                Button::Start | Button::StartAnyway => {
-                    Some(action.text.map_or(AppAction::Start, AppAction::NamedStart))
-                }
-                Button::Rename => {
+                Button::Start | Button::StartAnyway if allowed(0) => Some(match action.text {
+                    None => AppAction::Start,
+                    Some(name) => AppAction::titled(name).ok_or(Failure::Changed)?,
+                }),
+                Button::Rename if allowed(AppAction::RENAME) => {
                     let root = pane.open.ok_or(Failure::Changed)?;
                     if !pane.shown.as_ref().is_some_and(|list| list.selected) {
                         return Err(Failure::Changed);
@@ -561,10 +557,14 @@ impl Runner {
                     pane.after.take().ok_or(Failure::Changed)?;
                     None
                 }
+                Button::Start | Button::StartAnyway | Button::Rename => {
+                    return Err(Failure::Changed);
+                }
             }
         } else {
             let tree = result.as_ref().map_err(|_| Failure::Changed)?;
-            if shared.named && tree.reserved_action(action.control) {
+            let kind = tree.action_kind(action.control).ok_or(Failure::Changed)?;
+            if !allowed(kind) || shared.named && matches!(kind, 0 | AppAction::RENAME) {
                 return Err(Failure::Changed);
             }
             let root = pane.open.ok_or(Failure::Changed)?;
@@ -595,49 +595,28 @@ impl Runner {
             self.refresh(&mut page);
             return Ok(());
         };
+        let writer = self.writer.as_ref().ok_or(Failure::Changed)?;
+        let reading = reading.ok_or(Failure::Changed)?;
+        let node = shared.node.upgrade().ok_or(Failure::Changed)?;
+        let chat = self.chat.ok_or(Failure::Changed)?;
         pane.saving = true;
         drop(page);
         (self.wake)();
         let start = command.starts();
         let answer = runtime().block_on(async {
-            let plain = |outcome, root| {
-                (
-                    ListSave {
-                        outcome,
-                        cleaned: false,
-                    },
-                    root,
-                )
-            };
-            if confirmed {
-                let changed = || {
-                    Ok(plain(
-                        CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable)),
-                        None,
-                    ))
-                };
-                let Some(node) = shared.node.upgrade() else {
-                    return changed();
-                };
-                let Some(chat) = self.chat else {
-                    return changed();
-                };
-                if node
-                    .acknowledge_readers(chat, lalia_node::sync::readers::ReaderKind::Lists)
+            if confirmed
+                && node
+                    .acknowledge_readers(chat, ReaderKind::Lists)
                     .await
                     .is_err()
-                {
-                    return changed();
-                }
+            {
+                let reason = CommandRefusal::Feature(AppRefuse::Unavailable);
+                return Ok((CommandOutcome::Refused(reason), None, false));
             }
-            if matches!(self.copy.interface, Interface::Named { clean_list: true }) {
-                writer.save_list(reading, action_id, command).await
-            } else {
-                writer
-                    .click_at(reading, action_id, command)
-                    .await
-                    .map(|(outcome, root)| plain(outcome, root))
-            }
+            writer
+                .save_press(reading, action_id, command, self.copy.request.cleanup)
+                .await
+                .map(|(save, chosen)| (save.outcome, chosen, save.cleaned))
         });
         let mut page = self.page.lock().unwrap();
         self.check_pane(&page, instance)?;
@@ -645,25 +624,13 @@ impl Runner {
         schedule::wake();
         (self.wake)();
         let result = match answer {
-            Ok((
-                ListSave {
-                    outcome: CommandOutcome::Done { .. },
-                    ..
-                },
-                chosen,
-            )) => {
+            Ok((CommandOutcome::Done { .. }, chosen, _)) => {
                 if start {
                     page.pane.choose(chosen);
                 }
                 Ok(())
             }
-            Ok((
-                ListSave {
-                    outcome: CommandOutcome::Refused(reason),
-                    cleaned,
-                },
-                _,
-            )) => {
+            Ok((CommandOutcome::Refused(reason), _, cleaned)) => {
                 let (full, notice) = refusal(reason);
                 page.pane.full = full;
                 page.pane.notice = notice;

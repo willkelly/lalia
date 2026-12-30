@@ -845,6 +845,67 @@ async fn run(h: &mut History, waves: &[Wave], t: &mut Trace) {
     }
 }
 
+// The leaves have never met. Each can give only its own witness.
+async fn return_chats(late: usize) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+    let (mut t, mut totals) = (Trace::default(), Seen::default());
+    h.add_peer(1, 3_600_000).await;
+    let lose = restore::Step::Lose(0, broken::Damage::Roster);
+    h.restore(lose, &mut t, &mut totals).await;
+
+    // Stop one answer after its first byte. The other leaf gives both
+    // chats. Now the hub needs no second request to the late leaf.
+    let first = 3 - late;
+    let sender = id(h.peers[late].seed);
+    let (wait, resume) = network_writer::gate(h.wire_of(late), sender, Some(0), |frame| {
+        matches!(frame, Network::Witness(..))
+    });
+    let slow = connect(&mut h, late).await;
+    let (Network::Witness(both, ..), 1) = wait.await.unwrap() else {
+        panic!("expected the first byte of a witness from leaf {late}");
+    };
+    assert!(PRIVATE.map(Room::a).contains(&both));
+    let fast = connect(&mut h, first).await;
+    listed(&h, first, &PRIVATE).await;
+    let hub = &h.peers[0];
+    assert_eq!(hub.wiring.introductions().len(), 2, "first leaf {first}");
+    resume.send(()).unwrap();
+    listed(&h, late, &PRIVATE).await;
+
+    // No audience stream has opened yet. Check the order, the witnesses
+    // themselves, and which replies the history counted.
+    let mut expected = BTreeMap::new();
+    for r in PRIVATE {
+        let a = r.a();
+        let (_, _, rows) = hub.node.inclusion_page(a, 0, 1000).unwrap();
+        let count = 1 + usize::from(a == both);
+        assert_eq!(rows.len(), count, "{r:?}: leaf {first} before {late}");
+        for (row, i) in rows.iter().zip([first, late]) {
+            let seed = h.peers[i].seed;
+            let env = trust::sign_attestation(&seed_sk(seed), a).unwrap();
+            let hash = entry_envelope_hash(&env);
+            assert_eq!((row.key.id(), row.origin), (hash, None), "{r:?}: leaf {i}");
+            assert!(expected.insert((a, hash), Some(id(seed))).is_none());
+        }
+    }
+    let given = hub.wiring.introductions();
+    assert_eq!(given, expected, "leaf {first} before {late}");
+    h.disconnect(&mut t).await;
+    slow.cancel();
+    fast.cancel();
+    for p in &h.peers {
+        live::close(p).await;
+    }
+}
+
+#[test]
+fn two_leaves_return_the_same_chat() {
+    for late in [1, 2] {
+        evidence::fixed(|| worker::run(return_chats(late)));
+    }
+}
+
 #[test]
 fn unknown_dm_via_blind_holder() {
     evidence::histories("peer-discovery", 100, |tc, t| {

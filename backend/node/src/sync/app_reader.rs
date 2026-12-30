@@ -4,7 +4,7 @@ use super::*;
 use crate::{AppFeature, AppItem};
 use lalia_contract::{ItemStatus, NotShown, WindowRow, decode_default_item_key, default_item_key};
 use lalia_core::sync::windows::{Snapshot, Windows};
-pub use lalia_proto::app::Root;
+pub use lalia_proto::app::{Body, Root};
 use lalia_proto::sync_gate::{FeatureLabel, read_stored_envelope};
 use lalia_proto::wire::decode;
 use std::sync::{Mutex, Weak};
@@ -48,6 +48,9 @@ const CHILDREN: usize = 255;
 pub struct Operation {
     pub id: Root,
     pub item: AppItem,
+    /// One slot per link, in signed order. None means Missing. No linked
+    /// body or authority crosses into this operation.
+    pub links: Vec<Option<Root>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -130,6 +133,30 @@ impl ReadLane {
             }
         })?;
         read()
+    }
+}
+
+#[derive(Clone)]
+pub(in crate::sync) struct Stamp {
+    pub(super) warning: readers::ReaderKind,
+    node: Weak<Node>,
+    chat: AudienceId,
+    package: Vec<u8>,
+    at: ReadingAt,
+}
+
+impl Stamp {
+    pub(in crate::sync) fn current(
+        &self,
+        state: &State,
+        node: &Weak<Node>,
+        chat: AudienceId,
+        package: &[u8],
+    ) -> Result<bool> {
+        Ok(self.node.ptr_eq(node)
+            && self.chat == chat
+            && self.package == package
+            && self.at.current(state, chat)?)
     }
 }
 
@@ -506,6 +533,33 @@ impl Children {
 }
 
 impl Scan<'_> {
+    fn links(&mut self, op: &mut Operation) -> Result<()> {
+        let Some(body) = op.item.body.as_ref().and_then(|bytes| Body::read(bytes)) else {
+            return Ok(());
+        };
+        op.links.clear();
+        for id in body.links {
+            let available = id.audience == op.id.audience
+                && Some(id) != op.item.root
+                && id != op.id
+                && self
+                    .exact(id.audience, id.device, id.event)?
+                    .is_some_and(|other| {
+                        other.id == id
+                            && other.item.root.is_none()
+                            && other.item.package == op.item.package
+                            && other
+                                .item
+                                .body
+                                .as_ref()
+                                .and_then(|bytes| Body::read(bytes))
+                                .is_some()
+                    });
+            op.links.push(available.then_some(id));
+        }
+        Ok(())
+    }
+
     // A missing Start or Add normally means the reader should wait.
     // Only the effective signed erase can turn that into a final absence.
     fn obsolete(&mut self, chat: AudienceId, op: &Operation) -> Result<bool> {
@@ -613,7 +667,11 @@ impl Scan<'_> {
             hash,
         };
         Ok(Some(Signed {
-            op: Operation { id, item },
+            op: Operation {
+                id,
+                item,
+                links: vec![],
+            },
             protected: body.erase.present(),
             bytes: lalia_proto::seal::signed_content_len(&env),
         }))
@@ -643,7 +701,7 @@ impl Scan<'_> {
                 Preview::Pending
             });
         };
-        let Some(root) = self.operation(chat, row)? else {
+        let Some(mut root) = self.operation(chat, row)? else {
             return Ok(Preview::Incomplete);
         };
         if root.id != wanted || root.item.root.is_some() {
@@ -665,7 +723,12 @@ impl Scan<'_> {
             children.add(op)
         })?;
         Ok(match batch {
-            Batch::Complete => children.finish(Box::new(root)),
+            Batch::Complete => {
+                for op in std::iter::once(&mut root).chain(children.kept.values_mut()) {
+                    self.links(op)?;
+                }
+                children.finish(Box::new(root))
+            }
             Batch::Next(_) | Batch::Incomplete => Preview::Incomplete,
         })
     }

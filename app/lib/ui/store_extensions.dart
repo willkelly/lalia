@@ -262,7 +262,9 @@ extension SavedExtensions on Store {
         }
         final installed = await window.confirm(
           decision,
-          choices?.edit(on: page.start || choices.on_ && choices.enabled),
+          choices?.edit(
+            on: page.start || expected is IncomingExtension && expected.staysOn,
+          ),
           switch (expected) {
             IncomingExtension(:final installed) => installed,
             RemoveExtension(:final copy) => copy,
@@ -317,37 +319,45 @@ extension SavedExtensions on Store {
         if (!current()) return;
         review.decision = result.decision;
         final previous = review.saved = result.previous;
-        final prior =
-            previous?.sources == null &&
-                previous?.dated == null &&
-                previous?.submit == null
-            ? previous ?? noAccess
-            : noAccess;
         final channel = previous == null || previous.channel.isEmpty
             ? card.file.key.chatIdHex
             : previous.channel;
         final selected = window.channels.containsKey(channel) ? channel : '';
-        final pane = result.incoming.pane != null;
-        final requested =
-            old == null ||
-            old.sources == null &&
-                old.dated == null &&
-                (old.pane != null) != pane;
+        final copy = result.incoming;
+        final same = previous?.channel == selected ? previous : null;
+        final prior =
+            same?.records == null &&
+                same?.submit == null &&
+                same?.sources == null
+            ? same ?? noAccess
+            : noAccess;
+        final records = copy.records?.review(
+          same,
+          selected,
+          addsCleanup: copy.cleanup && old?.cleanup != true,
+        );
         answer = IncomingExtension(
           result.incoming,
           poster: (name: result.author, device: result.device),
           installed: old,
           allowed: result.decision != null,
-          choices: result.incoming.command != null
+          choices: copy.command != null
               ? commandAccess(selected)
-              : result.incoming.sources?.review(previous) ??
-                    result.incoming.dated?.review(previous, selected) ??
-                    prior.edit(
-                      channel: selected,
-                      read: !pane && (requested || prior.read),
-                      mark: !pane && (requested || prior.mark),
-                      pane: pane && (requested || prior.pane),
-                    ),
+              : copy.sources?.review(previous) ??
+                    records?.edit(
+                      random:
+                          records.enabled &&
+                          copy.requestsRandom &&
+                          same?.random == true,
+                      localDate:
+                          records.enabled &&
+                          copy.requestsDate &&
+                          same?.localDate == true,
+                      on:
+                          records.on_ &&
+                          (!copy.requestsDate || same?.localDate == true),
+                    ) ??
+                    prior.edit(channel: selected),
         );
       }
       if (!current()) return;

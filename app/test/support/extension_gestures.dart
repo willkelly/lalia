@@ -78,6 +78,9 @@ class _Host extends ExtensionWindow {
             grant: instance,
             instance: instance,
             copy: const ExtensionCopyDto(
+              requestsRandom: false,
+              requestsDate: false,
+              cleanup: false,
               requestsPost: false,
               name: 'sample',
               publisher: 'Ada',
@@ -88,7 +91,9 @@ class _Host extends ExtensionWindow {
             choices: ExtensionChoicesDto(
               postAnswer: false,
               channel: d.chat,
-              pane: allowed,
+              random: false,
+              localDate: false,
+              records: ExtensionRecordAccessDto(read: allowed, save: allowed),
               spaceMb: 50,
               on_: phase == ExtensionPhaseDto.on_,
               read: false,

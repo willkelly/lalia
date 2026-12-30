@@ -41,9 +41,9 @@ class PaneDrafts {
           : null;
     }
 
-    _retain((pane, grant, _) => live(pane, grant)?.pane == true);
+    _retain((pane, grant, _) => live(pane, grant)?.writes == true);
     for (final id in _events.keys.toList()) {
-      if (live(id.$1, id.$2)?.dated?.save != true) _forgetEvent(id);
+      if (live(id.$1, id.$2)?.records?.save != true) _forgetEvent(id);
     }
   }
 
@@ -117,8 +117,7 @@ class ExtensionPane extends StatefulWidget {
         _ => 'Off · Check the extension in Settings.',
       },
       ExtensionPhaseDto.on_ =>
-        run!.choices.pane ||
-                run.choices.dated?.read == true ||
+        run!.choices.records?.read == true ||
                 run.choices.sources != null && run.choices.enabled
             ? null
             : 'Permission needed',
@@ -158,7 +157,7 @@ class ExtensionPane extends StatefulWidget {
                         run?.copy.sources != null
                             ? run!.copy.name
                             : store.extensionChannels[run?.choices.channel] ??
-                                  (run?.copy.dated != null
+                                  (run?.copy.requestsDate == true
                                       ? 'Shared calendar'
                                       : 'Shared list'),
                         style: TextStyle(color: Look.of(context).dim),
@@ -643,7 +642,7 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
             ),
-            if (_renaming)
+            if (widget.run.choices.writes && _renaming)
               _input(
                 drawing,
                 _rename,
@@ -651,7 +650,7 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
                 true,
                 list: ExtensionListActionDto.rename,
               )
-            else
+            else if (widget.run.choices.writes)
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TextButton(
@@ -685,7 +684,9 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
                   button('Open', ExtensionListActionDto.open, index),
                 ],
               ),
-            if (list.named && (_naming || !list.selected))
+            if (widget.run.choices.writes &&
+                list.named &&
+                (_naming || !list.selected))
               _input(
                 drawing,
                 _newName,
@@ -717,12 +718,12 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
                       list: ExtensionListActionDto.startAnyway,
                     ),
                   )
-                else if (!list.named)
+                else if (widget.run.choices.writes && !list.named)
                   button(
                     list.selected || list.waiting ? 'New list' : 'Start',
                     ExtensionListActionDto.start,
                   )
-                else if (list.selected && !_naming)
+                else if (widget.run.choices.writes && list.selected && !_naming)
                   TextButton(
                     onPressed: () => setState(() => _naming = true),
                     child: const Text('New list'),
@@ -736,7 +737,8 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
   }
 
   Widget _leaf(ExtensionDrawingDto drawing, ExtensionLeafDto leaf) {
-    final enabled = leaf.enabled && drawing.error == null;
+    final enabled =
+        widget.run.choices.writes && leaf.enabled && drawing.error == null;
     final label = leaf.label.replaceAll(labelControls, '�');
     final key = leaf.key;
     switch (leaf.role) {

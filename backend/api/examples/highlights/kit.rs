@@ -35,7 +35,9 @@ fn show(package: Package<'_>) {
     println!("name {}", package.name);
     println!("publisher {}", package.publisher);
     println!("component bytes {}", package.component.len());
-    println!("read+mark: read new eligible text and mention/reply facts; suggest a local mark");
+    println!(
+        "shown-text mark: read new eligible text and mention/reply facts; suggest a local mark"
+    );
     println!("bundle sha256 {}", hex::encode(package.pin));
 }
 

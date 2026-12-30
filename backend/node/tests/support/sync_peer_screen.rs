@@ -606,6 +606,78 @@ impl voice::App {
 }
 
 #[test]
+fn a_click_on_the_same_app_starts_a_recording_only_after_a_break() {
+    use std::task::{Context, Waker};
+    use voice::Act::{Join, Screen};
+
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut seen = Seen::default();
+            let click = Screen(Act::Sound(Some(0)));
+            let join = Join((Channel, None));
+            for act in [join, Screen(Act::Share), Screen(Act::Pick), click] {
+                h.act_voice(0, act, &mut seen).await;
+                h.voices(&mut seen, true).await;
+            }
+            let recorder = h.peers[0].voice.recorder.as_ref().unwrap();
+            let old = recorder.number;
+            let word = recorder.word.subscribe();
+            let shown = |v: &View| {
+                let share = v.mine.as_ref().unwrap().share.as_ref().unwrap();
+                (share.sound.as_ref().map(|s| s.number), v.notice)
+            };
+            let playing = (Some(old), None);
+
+            // Withhold the answer even if the driver already heard the click.
+            h.act_voice(0, click, &mut seen).await;
+            {
+                let view = &mut h.peers[0].voice.view;
+                let before = view.borrow().clone();
+                let (release, held) = tokio::sync::watch::channel(before.clone());
+                let mut real = std::mem::replace(view, held);
+                let mut breaks = Box::pin(h.act_screen(0, Act::Breaks, &mut seen));
+                let mut cx = Context::from_waker(Waker::noop());
+                let waiting = breaks.as_mut().poll(&mut cx).is_pending();
+                assert!(waiting, "break passed the click");
+                assert!(word.has_changed().is_ok(), "recorder dropped before click");
+                let answer = real.wait_for(|v| v.volumes != before.volumes);
+                let heard = worker::waits("same app click", answer)
+                    .await
+                    .unwrap()
+                    .clone();
+                assert_eq!(shown(&heard), playing, "click before break");
+                release.send_replace(heard);
+                breaks.await;
+                h.peers[0].voice.view = real;
+            }
+
+            let failed = Some((1, Notice::ShareSoundFailed));
+            {
+                let view = &mut h.peers[0].voice.view;
+                let change = view.wait_for(|v| shown(v) != playing);
+                let after = worker::waits("click then break", change).await.unwrap();
+                assert_eq!(shown(&after), (None, failed), "click then break");
+            }
+            h.voices(&mut seen, true).await;
+
+            // Now the same click must give the app a new recording line.
+            h.act_voice(0, click, &mut seen).await;
+            let voice = &h.peers[0].voice;
+            let new = voice.recorder.as_ref().expect("break then click").number;
+            assert!(new > old, "break then click: {old} followed by {new}");
+            let now = shown(&voice.view.borrow());
+            assert_eq!(now, (Some(new), failed), "break then click");
+            h.voices(&mut seen, true).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
+#[test]
 fn a_viewer_hears_each_new_app_sound_with_or_without_silence_between() {
     use voice::Act::{Join, Screen};
 

@@ -8,9 +8,9 @@ pub const CREATE: u32 = 0;
 pub const EDIT: u32 = 1;
 pub const REMOVE: u32 = 2;
 
-// Array of four byte strings: three 32-byte IDs and one 16-byte ID.
-// Reserve the reference even on Create, where it has yet to be assigned.
-pub const BODY_LIMIT: usize = 1024 - (1 + 3 * 34 + 17);
+// The grouping original lives in key 6. Allow for the body array,
+// three-byte data header and empty link array in key 5.
+pub const BODY_LIMIT: usize = super::Body::data_limit(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interval {

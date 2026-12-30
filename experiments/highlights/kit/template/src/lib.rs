@@ -29,7 +29,8 @@ pub fn reduce(_: &str, entries: &[Change<'_>]) -> Kept {
         entries[0],
         Change {
             kind: ADD,
-            value: Value::Text(_)
+            value: Value::Text(_),
+            ..
         }
     ) {
         return vec![];

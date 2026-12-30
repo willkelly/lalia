@@ -15,6 +15,9 @@ import 'support/fonts.dart';
 import 'support/hegel.dart';
 
 const _copy = ExtensionCopy(
+  requestsRandom: false,
+  requestsDate: false,
+  cleanup: false,
   requestsPost: false,
   name: 'friends',
   publisher:
@@ -28,8 +31,11 @@ const _incoming = IncomingExtension(
   poster: (name: 'Mira', device: '00a3cc9267001ee9023512fea31346ad'),
   allowed: true,
 );
-const _cleanup = 'It can also delete what it saved itself.';
+const _cleanup = 'permanently delete changes it saved from this device';
 final _older = ExtensionCopy(
+  requestsRandom: false,
+  requestsDate: false,
+  cleanup: false,
   requestsPost: false,
   name: _copy.name,
   publisher: _copy.publisher,
@@ -174,26 +180,48 @@ void main() {
     expect(find.textContaining('confirm removal'), findsNothing);
   });
 
-  test('calendar replacements keep only reviewed calendar rights', () {
-    const request = DatedAccess(read: true, save: true);
-    const reader = DatedAccess(read: true, save: false);
+  test('record replacements keep only reviewed record rights', () {
+    const request = RecordAccess(read: true, save: true);
+    const reader = RecordAccess(read: true, save: false);
     final first = request.review(null, 'general');
-    expect(first.dated, noDates);
+    expect(first.records, noRecords);
     expect(first.enabled, isFalse);
     expect(first.valid, isTrue);
     expect(
-      first.edit(dated: const DatedAccess(read: false, save: true)).valid,
+      first.edit(records: const RecordAccess(read: false, save: true)).valid,
       isFalse,
     );
-    expect(first.edit(pane: true).valid, isFalse);
-    expect(first.edit(read: true).valid, isFalse);
-    final list = noAccess.edit(channel: 'general', pane: true, on: true);
-    expect(request.review(list, 'general'), first);
-    final saved = first.edit(dated: request, spaceMb: 70, on: true);
+    expect(first.edit(random: true).valid, isFalse);
+    expect(
+      request.review(noAccess.edit(channel: 'general', read: true), 'general'),
+      first,
+    );
+    final saved = first.edit(records: request, spaceMb: 70, on: true);
     expect(request.review(saved, 'general'), saved);
+    expect(
+      request.review(saved, 'general', addsCleanup: true),
+      saved.edit(records: reader),
+    );
     expect(saved.chooseChannel('general'), saved);
     final fresh = request.review(null, 'trips');
     expect(saved.chooseChannel('trips'), fresh);
+    const calendar = ExtensionCopy(
+      name: 'dates',
+      publisher: 'test',
+      digest: 'new',
+      bytes: 123,
+      records: request,
+      cleanup: false,
+      requestsPost: false,
+      requestsRandom: false,
+      requestsDate: true,
+    );
+    bool staysOn(ExtensionChoices c) =>
+        IncomingExtension(calendar, allowed: true, choices: c).staysOn;
+    final dated = saved.edit(localDate: true);
+    expect(staysOn(dated), isTrue);
+    expect(staysOn(dated.edit(localDate: false)), isFalse);
+    expect(dated.chooseChannel('trips'), fresh);
     expect(request.review(saved, 'trips'), fresh);
     expect(fresh.spaceMb, 50);
     expect(fresh.on_, isFalse);
@@ -201,8 +229,8 @@ void main() {
     // prevent the user from revoking that permission.
     final unfinished = saved.edit(spaceMb: 0);
     expect(unfinished.valid, isFalse);
-    expect(unfinished.chooseDates(reader).valid, isTrue);
-    expect(unfinished.chooseDates(reader).writes, isFalse);
+    expect(unfinished.chooseRecords(reader).valid, isTrue);
+    expect(unfinished.chooseRecords(reader).writes, isFalse);
     final restricted = reader.review(saved, 'general');
     expect(restricted.enabled, isTrue);
     expect(restricted.writes, isFalse);
@@ -222,15 +250,24 @@ void main() {
       channels: true,
       unread: true,
     );
-    final copy = ExtensionCopy(
+    ExtensionCopy directory(ExtensionSources sources) => ExtensionCopy(
+      requestsRandom: false,
+      requestsDate: false,
+      cleanup: false,
       requestsPost: false,
       name: 'directory',
       publisher: _copy.publisher,
       digest: _copy.digest,
       bytes: _copy.bytes,
       pane: 'extension:${'a' * 64}:directory:home',
-      sources: request,
+      sources: sources,
     );
+    final copy = directory(request);
+    final fewer = directory(request.change(presence: false));
+    bool asksForMore(ExtensionCopy old, ExtensionCopy next) =>
+        IncomingExtension(next, installed: old, allowed: true).requestsMore;
+    expect(asksForMore(fewer, copy), isTrue);
+    expect(asksForMore(copy, fewer), isFalse);
     store.dispatch(const OpenExtension());
     store.dispatch(
       ExtensionInspected(
@@ -273,7 +310,7 @@ void main() {
       await _press(tester, label);
     }
     expect(selected().sources, request);
-    expect(selected().pane || selected().read || selected().mark, isFalse);
+    expect(selected().writes || selected().read || selected().mark, isFalse);
     await _press(tester, people);
     expect(selected().sources, noSources.change(channels: true, unread: true));
     await _press(tester, people);
@@ -577,6 +614,10 @@ void main() {
       // Before granting list access, the same review must explain cleanup
       // without requiring a trip to Details or an initial save.
       final list = ExtensionCopy(
+        records: const RecordAccess(read: true, save: true),
+        requestsRandom: false,
+        requestsDate: false,
+        cleanup: true,
         requestsPost: false,
         name: 'picnic',
         publisher: _copy.publisher,
@@ -588,6 +629,10 @@ void main() {
       inspect(IncomingExtension(list, choices: noAccess, allowed: true));
       await tester.pumpAndSettle();
       final disclosure = find.textContaining(_cleanup);
+      expect(
+        find.textContaining('same author and which are yours'),
+        findsOneWidget,
+      );
       expect(disclosure, findsOneWidget);
       await tester.ensureVisible(disclosure);
       await tester.pumpAndSettle();
@@ -673,6 +718,9 @@ void main() {
       final update = draw();
       final sameName = draw(), sameKey = draw(), allowed = draw();
       final installed = ExtensionCopy(
+        requestsRandom: false,
+        requestsDate: false,
+        cleanup: false,
         requestsPost: false,
         name: sameName ? _copy.name : 'other',
         publisher: sameKey ? _copy.publisher : 'another key',
@@ -784,6 +832,9 @@ void main() {
           _copy,
           allowed: true,
           installed: ExtensionCopy(
+            requestsRandom: false,
+            requestsDate: false,
+            cleanup: false,
             requestsPost: false,
             name: byName ? 'different' : _copy.name,
             publisher: byName ? _copy.publisher : 'different',

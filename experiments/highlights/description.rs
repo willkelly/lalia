@@ -18,5 +18,5 @@ pub(super) fn source(poster: &PostedBy) -> String {
 
 pub(super) const VERIFY: &str =
     "Compare the publisher key and package SHA-256 with the author over a trusted channel.\n";
-pub(super) const ACCESS: &str = "Requested access (read+mark): read new eligible text and mention and reply facts \
+pub(super) const ACCESS: &str = "Requested access (shown-text mark): read new eligible text and mention and reply facts \
      in one chat, and suggest a local mark. Lalia decides what rings.\n";
