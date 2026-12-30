@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show utf8;
 import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/gestures.dart';
@@ -15,7 +16,8 @@ import 'package:flutter/material.dart'
         Scrollable,
         ScrollableState,
         Scrollbar,
-        Text;
+        Text,
+        TextSpan;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
@@ -25,19 +27,34 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
 import 'package:lalia/core/core.dart' show DraftStore, SavedDraft;
 import 'package:lalia/core/protocol.dart' show Command, Snapshot;
 import 'package:lalia/core/reference_core.dart' show ReferenceCore;
-import 'package:lalia/ui/app.dart' show Shell, leaveChats;
+import 'package:lalia/ui/app.dart' show LaliaApp, Shell, leaveChats;
+import 'package:lalia/ui/appearance_file.dart';
 import 'package:lalia/ui/calendar_time.dart'
     show restOfDay, transcriptDivider, utcOffset;
 import 'package:lalia/ui/desktop_files.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart' show Log, clock;
 import 'package:lalia/ui/theme.dart' show Look;
+import 'package:lalia/ui/theme_file.dart';
 
 import 'support/app.dart';
 import 'support/hegel.dart';
 import 'support/time_zone.dart';
 
 const chat = '#general';
+
+Finder codeIn(String id) => find.descendant(
+  of: byId('msg:$chat:$id'),
+  matching: find.byWidgetPredicate(
+    (w) => w is Text && w.textSpan?.toPlainText().startsWith('Code\n') == true,
+  ),
+);
+
+TextSpan codeSpan(WidgetTester t, String id) {
+  final span = t.widget<Text>(codeIn(id)).textSpan;
+  if (span is TextSpan) return span;
+  fail('Expected one code paragraph for $id');
+}
 
 /// Hold the shell in its closing state until the core refuses to leave.
 class _RefusingCore extends ReferenceCore implements DraftStore {
@@ -611,6 +628,171 @@ void main() {
   });
 
   testWidgets(
+    'code inks change with the theme and only a complete block gets colour',
+    (t) async {
+      final store = await pumpApp(t, size: const Size(900, 920));
+      const raw = 'final\tx = 42; // note\n"hi"\t👩🏾‍💻 á שלום';
+      const drawn = 'final   x = 42; // note\n"hi"    👩🏾‍💻 á שלום';
+      say(store, chat, 'plain', '```none\n$raw\n```');
+      say(store, chat, 'shown', '```dart\n$raw\n```\n');
+      say(store, chat, 'cluster', '```dart\nfinal x = "a"\u0301;\n```');
+      say(store, chat, 'split', '||hidden ```dart\nsecret ||final a = 2;\n```');
+      say(store, chat, 'whole', '||```dart\nfinal x = 42;\n```||');
+      await t.pumpAndSettle();
+      expect(codeSpan(t, 'plain').children, isNull);
+      expect(codeSpan(t, 'cluster').children, isNull);
+      expect(codeSpan(t, 'split').children, isNull);
+      expect(codeSpan(t, 'split').toPlainText(), 'Code\nfinal a = 2;');
+      expect(codeIn('whole'), findsNothing);
+      for (final show in [true, false, true]) {
+        await t.tap(byId('spoiler:$chat:whole:0'));
+        await t.pumpAndSettle();
+        if (show) {
+          expect(codeSpan(t, 'whole').children, isNotEmpty);
+        } else {
+          expect(codeIn('whole'), findsNothing);
+        }
+      }
+      final app = t.widget<LaliaApp>(find.byType(LaliaApp));
+      final mono = SharedTheme.read(
+        AppearanceFile.read(
+          'mono.lalia-theme',
+          utf8.encode(
+            '{"name":"Mono","names":["#ffffff"],"colours":{"text":"#ffffff",'
+            '"textFaint":"#ffffff","accent":"#ffffff","warning":"#ffffff",'
+            '"danger":"#ffffff","dmNumber":"#ffffff"}}',
+          ),
+        ),
+      ).look;
+      for (final look in [Look.standard, Look.light, mono]) {
+        await t.pumpWidget(LaliaApp(key: app.key, store: store, look: look));
+        await t.pumpAndSettle();
+        final span = codeSpan(t, 'shown');
+        expect(span.toPlainText(includeSemanticsLabels: false), drawn);
+        expect(span.toPlainText(), 'Code\n$raw');
+        expect(t.getSemantics(codeIn('shown')).label, contains('Code\n$raw'));
+        expect(
+          [
+            for (final child in span.children!)
+              (
+                child.toPlainText(includeSemanticsLabels: false),
+                child.style?.color,
+              ),
+          ],
+          [
+            ('final', look.nameColour(0)),
+            ('   x = ', look.text),
+            ('42', look.warning),
+            ('; ', look.text),
+            ('// note', look.textFaint),
+            ('\n', look.text),
+            ('"hi"', look.accent),
+            ('    👩🏾‍💻 á שלום', look.text),
+          ],
+        );
+        final a = t.renderObject<RenderParagraph>(codeIn('shown'));
+        final b = t.renderObject<RenderParagraph>(codeIn('plain'));
+        expect(a.size, b.size);
+        for (var i = 0; i < drawn.length; i++) {
+          final range = TextSelection(baseOffset: i, extentOffset: i + 1);
+          final boxes = a.getBoxesForSelection(range);
+          expect(boxes, b.getBoxesForSelection(range), reason: 'place $i');
+          for (final box in boxes) {
+            final at = box.toRect().center;
+            expect(a.getPositionForOffset(at), b.getPositionForOffset(at));
+          }
+        }
+      }
+    },
+  );
+
+  testWidgets('the entire mirrored message counts towards the code limit', (
+    t,
+  ) async {
+    final store = await pumpApp(t);
+    const blocks = '```js\nconst a = 2;\n```\n```rust\nlet x = 3;\n```';
+    say(store, chat, 'mirror', blocks);
+    await t.pumpAndSettle();
+    for (final n in [16383, 16384, 16385]) {
+      final core = store.state.core;
+      store.dispatch(
+        CoreSnapshot(
+          Snapshot.fromJson({
+            ...core.toJson(),
+            'rev': core.rev + 1,
+            'rows': [
+              for (final r in core.rows)
+                {
+                  ...r.toJson(),
+                  if (r.id == 'mirror') ...{
+                    'text': blocks + '\n' * (n - blocks.length),
+                    'outside': {
+                      'name': 'Bee',
+                      'program': false,
+                      'files': 0,
+                      'stickers': <String>[],
+                    },
+                  },
+                },
+            ],
+          }),
+        ),
+      );
+      await t.pumpAndSettle();
+      final texts = t.widgetList<Text>(codeIn('mirror')).toList();
+      expect(texts, hasLength(2));
+      for (final text in texts) {
+        final span = text.textSpan;
+        if (span is! TextSpan) fail('Missing code paragraph');
+        expect(span.children, n <= 16384 ? isNotEmpty : isNull);
+      }
+    }
+  });
+
+  testWidgets(
+    'editing only the fence word replaces the colours and preserves width',
+    (t) async {
+      final store = await pumpApp(t);
+      final body = 'final x = 42; // ${'a' * 200}';
+      say(store, chat, 'edit', '```dart\n$body\n```');
+      await t.pumpAndSettle();
+      final row = byId('msg:$chat:edit');
+      final block = find.descendant(of: row, matching: find.byType(Scrollable));
+      double extent() =>
+          t.state<ScrollableState>(block).position.maxScrollExtent;
+      final width = extent();
+      final height = t.getSize(row).height;
+      expect(width, greaterThan(0));
+      expect(codeSpan(t, 'edit').children, isNotEmpty);
+      for (final tag in ['none', 'dart']) {
+        final core = store.state.core;
+        store.dispatch(
+          CoreSnapshot(
+            Snapshot.fromJson({
+              ...core.toJson(),
+              'rev': core.rev + 1,
+              'rows': [
+                for (final r in core.rows)
+                  {
+                    ...r.toJson(),
+                    if (r.id == 'edit') 'text': '```$tag\n$body\n```',
+                  },
+              ],
+            }),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(
+          codeSpan(t, 'edit').children,
+          tag == 'dart' ? isNotEmpty : isNull,
+        );
+        expect(extent(), width);
+        expect(t.getSize(row).height, height);
+      }
+    },
+  );
+
+  testWidgets(
     'code keeps tabs and lines when selected, and its menu keeps the marks',
     (t) async {
       final store = await pumpApp(t);
@@ -624,7 +806,7 @@ void main() {
           return null;
         },
       );
-      const code = 'a\ttrain\nnext line';
+      const code = '1\ttrain\nnext line';
       const body = 'begin `inline` ```dart\n$code\n```\n';
       say(store, chat, 'code', body);
       await t.pumpAndSettle();
@@ -634,7 +816,7 @@ void main() {
           (w) =>
               w is Text &&
               w.textSpan?.toPlainText(includeSemanticsLabels: false) ==
-                  'a       train\nnext line',
+                  '1       train\nnext line',
         ),
       );
       expect(block, findsOneWidget);
@@ -669,7 +851,7 @@ void main() {
       for (final (from, to) in [(a, b), (b, a)]) {
         await drag(t, from, to);
         await copy(t);
-        expect(copied, 'a\ttrain\nnext');
+        expect(copied, '1\ttrain\nnext');
       }
       await t.tap(byId('actions:$chat:code'));
       await t.pumpAndSettle();

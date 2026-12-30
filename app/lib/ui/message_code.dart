@@ -5,6 +5,12 @@ part of 'pane.dart';
 class _CodeText {
   _CodeText(String text, Code code, int first, int last)
     : block = code.block && (first == code.start || first < code.to),
+      language =
+          text.length <= codeColourLimit &&
+              first == code.start &&
+              last == code.end
+          ? code.language(text)
+          : '',
       from = code.from.clamp(first, last),
       to = code.to.clamp(first, last) {
     original = text.substring(from, to);
@@ -31,6 +37,7 @@ class _CodeText {
   }
 
   final bool block;
+  final String language;
   final int from, to;
   late final String original, drawn;
   final _tabs = <(int, int, int)>[];
@@ -55,7 +62,47 @@ class _CodeText {
     }
     return offset;
   }
+
+  // Both lists advance together. A colour boundary inside a grapheme
+  // would change shaping; keep the ordinary drawing for the entire block.
+  List<({CodeRole role, String text, String label})> colours() {
+    final runs = codeColours(language, original.codeUnits);
+    if (runs.isEmpty || runs.length == 1 && runs.first.role == CodeRole.plain) {
+      return const [];
+    }
+    final parts = <({CodeRole role, String text, String label})>[];
+    final letters = original.characters.iterator;
+    var boundary = 0, start = 0, left = 0, tab = 0, extra = 0;
+    for (final (:role, :end) in runs) {
+      while (boundary < end && letters.moveNext()) {
+        boundary += letters.current.length;
+      }
+      if (boundary != end) return const [];
+      while (tab < _tabs.length && _tabs[tab].$1 < from + end) {
+        extra += _tabs[tab++].$3 - 1;
+      }
+      final right = end + extra;
+      parts.add((
+        role: role,
+        text: drawn.substring(left, right),
+        label: '${start == 0 ? 'Code\n' : ''}${original.substring(start, end)}',
+      ));
+      left = right;
+      start = end;
+    }
+    return parts;
+  }
 }
+
+Color _codeInk(Look look, CodeRole role) => switch (role) {
+  CodeRole.plain || CodeRole.call || CodeRole.type => look.text,
+  CodeRole.keyword => look.nameColour(0),
+  CodeRole.comment => look.textFaint,
+  CodeRole.string || CodeRole.added => look.accent,
+  CodeRole.constant || CodeRole.number => look.warning,
+  CodeRole.key || CodeRole.variable || CodeRole.header => look.dmNumber,
+  CodeRole.removed => look.danger,
+};
 
 /// Only the horizontal place outlives the row widget. Keep it with the
 /// log entry, so neither an edit nor another chat can inherit it.
@@ -78,6 +125,17 @@ class _CodeBlock extends StatefulWidget {
 
 class _CodeBlockState extends State<_CodeBlock> {
   final _scroll = ScrollController();
+  late var _parts = widget.code.colours();
+
+  @override
+  void didUpdateWidget(_CodeBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final old = oldWidget.code;
+    final code = widget.code;
+    if (old.language != code.language || old.original != code.original) {
+      _parts = code.colours();
+    }
+  }
 
   @override
   void dispose() {
@@ -95,7 +153,21 @@ class _CodeBlockState extends State<_CodeBlock> {
       controller: _scroll,
       scrollDirection: Axis.horizontal,
       child: Text.rich(
-        TextSpan(text: code.drawn, semanticsLabel: 'Code\n${code.original}'),
+        _parts.isEmpty
+            ? TextSpan(
+                text: code.drawn,
+                semanticsLabel: 'Code\n${code.original}',
+              )
+            : TextSpan(
+                children: [
+                  for (final (:role, :text, :label) in _parts)
+                    TextSpan(
+                      text: text,
+                      semanticsLabel: label,
+                      style: TextStyle(color: _codeInk(look, role)),
+                    ),
+                ],
+              ),
         key: entry.insets.putIfAbsent(start, GlobalKey.new),
         softWrap: false,
         strutStyle: logStrut,

@@ -437,7 +437,7 @@ class _History {
     }
   }
 
-  void join() {
+  void join({bool empty = false}) {
     final own = alone ? store.film : null;
     final mine = own == null || own.phase == FilmPhase.end ? 0 : own.positionMs;
     alone = hidden = false;
@@ -450,7 +450,7 @@ class _History {
       ..waits = null
       ..there = [
         for (final name in _names)
-          if (tc.draw(booleans())) name,
+          if (!empty && tc.draw(booleans())) name,
       ]
       ..step = _Core.first;
     if (core.there.isNotEmpty) {
@@ -687,7 +687,7 @@ class _History {
     'continue on my own',
   ]);
 
-  /// Goes from there to the room, where nobody is, and takes it.
+  /// Takes my place back to the room unless somebody gets there first.
   Future<void> rare() async {
     await goAlone();
     await _steps(['nobody is there', 'watch it together']);
@@ -702,6 +702,18 @@ class _History {
     'play the last part',
     'in place',
     'pause while loading',
+  ]);
+
+  // A wait stops presses for everyone. It must still be possible to
+  // give up my own pause and follow the others again.
+  Future<void> backWhileWaiting() => _steps([
+    'somebody comes',
+    'the core gives the film',
+    'opened',
+    'play the last part',
+    'the person button',
+    'a later step waits',
+    'the person button',
   ]);
 
   Future<void> runDry() => _steps([
@@ -811,6 +823,7 @@ class _History {
     await step('in place');
     expect(store.film!.phase, FilmPhase.end);
     expect(store.film!.tooMuch, isNull);
+    await step('all goes well');
 
     // Leave this much film after the half second it takes to start.
     Future<void> play(int left, int speed) async {
@@ -1554,6 +1567,7 @@ Future<_History> _join(
   required int lengthMs,
   required Size size,
   required double scale,
+  int emptyJoins = 0,
 }) async {
   final runner = FilmRunner(lengthMs: lengthMs)..now = 100000;
   final core = _Core(runner.wrong)..clock = () => runner.now;
@@ -1571,7 +1585,7 @@ Future<_History> _join(
   await tester.pump();
   final history = _History(tc, tester, store, core, runner, reached)
     ..small = size.height < 800 || scale > 1;
-  core.onJoin = history.join;
+  core.onJoin = () => history.join(empty: core.joins < emptyJoins);
   core.tell();
   store.watchPosted(_film);
   await tester.pump();
@@ -1733,6 +1747,37 @@ class _TimedPlayer extends FilmRunner {
 }
 
 void main() {
+  testWidgets('a new step can bring the start of the lag forward', (
+    tester,
+  ) async {
+    for (final replaced in [false, true]) {
+      final runner = _TimedPlayer(tester)..move = 5000;
+      final film = runner.film;
+      try {
+        await runner.joinRoom();
+        film.told(_running(runner.now + 300, 10000, 1000, count: 3));
+        await runner.pass(50);
+        if (replaced) {
+          // The others are already playing. My picture still stands.
+          film.told(_running(runner.now - 2000, 20000, 1000, count: 4));
+        } else {
+          await runner.pass(250);
+        }
+        FilmSignDto? sign;
+        film.addListener(() => sign = film.sign);
+        await runner.pass(999);
+        expect(film.catchingUp, isFalse);
+        expect(film.sign, isNull);
+        await runner.pass(1);
+        expect(film.catchingUp, isTrue);
+        expect(sign, FilmSignDto.loads);
+        expect(runner.wrong.all, isEmpty);
+      } finally {
+        film.dispose();
+      }
+    }
+  });
+
   testWidgets('late starts need at most two corrections', (tester) async {
     for (final (first, delay, corrections) in [
       (0, 0, 0),
@@ -2365,6 +2410,7 @@ void main() {
                 tc.draw(integers(min: 400, max: 700)).toDouble(),
                 drawn.height,
               );
+        final start = tc.draw(integers(min: 0, max: 9));
         final history = await _join(
           tester,
           tc,
@@ -2373,12 +2419,19 @@ void main() {
           lengthMs: lengthMs,
           size: size,
           scale: scale,
+          // For rare and runDry the globe button must start the film.
+          // On 0 I come back to an empty room. On 5 somebody may beat me.
+          emptyJoins: switch (start) {
+            0 => 2,
+            2 || 5 => 1,
+            _ => 0,
+          },
         );
         try {
-          final start = tc.draw(integers(min: 0, max: 9));
-          if (start == 0) await history.rare();
+          if (start == 0 || start == 5) await history.rare();
           if (start == 1) await history.lastPart();
           if (start == 2) await history.runDry();
+          if (start == 3) await history.backWhileWaiting();
           if (start == 4) await history.endsEarly();
           for (var n = tc.draw(integers(min: 1, max: 40)); n > 0; n--) {
             await history.step();

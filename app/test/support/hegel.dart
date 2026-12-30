@@ -1,5 +1,9 @@
 import 'dart:async';
+import 'dart:io' show Platform;
+import 'dart:math' show Random;
 
+import 'package:flutter_test/flutter_test.dart'
+    show Timeout, printOnFailure, test;
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 
 // Every Hegel run goes through these two functions, so that there is one
@@ -16,12 +20,12 @@ void property(
   FutureOr<void> Function(TestCase tc) body, {
   int? testCases,
   Object? skip,
-}) => hegelFlutterTest(
+}) => test(
   description,
-  body,
-  testCases: testCases,
+  () => checkProperty(body, testCases: testCases, databaseKey: description),
+  // Keep hegelFlutterTest's allowance for a whole property.
+  timeout: const Timeout(Duration(minutes: 10)),
   skip: skip,
-  suppressHealthChecks: _suppressed,
 );
 
 /// Runs [body] as a property from inside another test, such as a widget
@@ -30,12 +34,25 @@ Future<void> checkProperty(
   FutureOr<void> Function(TestCase tc) body, {
   int? testCases,
   int? seed,
-}) => HegelRunner().run(
-  body,
-  testCases: testCases,
-  seed: seed,
-  suppressHealthChecks: _suppressed,
-);
+  String? databaseKey,
+}) {
+  // The test can fail after the last draw, e.g. when checking coverage.
+  // Attach the seed to the enclosing test before running any cases.
+  final given = Platform.environment['HEGEL_SEED'];
+  final chosen =
+      seed ??
+      (given == null || given.isEmpty
+          ? Random().nextInt(1 << 31)
+          : int.parse(given));
+  printOnFailure('HEGEL_SEED=$chosen');
+  return HegelRunner().run(
+    body,
+    testCases: testCases,
+    seed: chosen,
+    databaseKey: databaseKey,
+    suppressHealthChecks: _suppressed,
+  );
+}
 
 // Build visible names without filtering through the validator under test.
 // Include combining marks, supplementary characters and URI punctuation.

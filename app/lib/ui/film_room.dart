@@ -505,7 +505,9 @@ class RoomFilm extends MyFilm {
     final lags = runs && _isOpen && _plays && _phase != FilmPhase.playing;
     final now = _now();
     // After a press the film goes on for nobody until it begins there.
-    _lagsSince = lags ? (_sinceMs > now ? _sinceMs : _lagsSince ?? now) : null;
+    // A new step can have started before the one we were waiting for.
+    final since = _sinceMs > now ? _sinceMs : min(_lagsSince ?? now, now);
+    _lagsSince = lags ? since : null;
     if (runs && _phase != FilmPhase.closed) {
       final quiet = _phase != FilmPhase.playing;
       final wait = catchingUp ? 1000 : min(1000, _saysLagIn);

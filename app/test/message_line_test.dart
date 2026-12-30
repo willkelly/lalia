@@ -1179,77 +1179,151 @@ void main() {
     expect(position.pixels, position.maxScrollExtent);
   }, variant: desktop);
 
+  // The hidden rows have grown past the old distance to the end. Putting
+  // back one per layout used up the viewport's allowance before it got there.
+  testWidgets(
+    'rows grow out of sight before a jump back to the last message',
+    (tester) async {
+      final store = await pumpApp(tester, size: const Size(600, 480));
+      var rev = store.state.core.rev;
+      void show(bool grown) => store.dispatch(
+        CoreSnapshot(
+          Snapshot(
+            rev: ++rev,
+            online: true,
+            defaultChat: '#general',
+            chats: const [generalChannel],
+            rows: [
+              for (var i = 0; i < 80; i++)
+                Row(
+                  chat: '#general',
+                  id: 'r$i',
+                  author: 'mira',
+                  ts: i,
+                  text: grown && i >= 40 && i < 79 ? 'more\n' * 12 : 'Hi',
+                  status: 'received',
+                ),
+            ],
+          ),
+        ),
+      );
+      show(false);
+      await tester.pumpAndSettle();
+      final scroll = await toFirstRow(tester, find.byType(Log));
+      final first = byId('msg:#general:r0');
+      final last = byId('msg:#general:r79');
+      expect(first, findsOneWidget);
+      expect(last, findsNothing);
+      show(true);
+      await tester.pumpAndSettle();
+      expect(first, findsOneWidget);
+      scroll.jumpTo(scroll.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(last, findsOneWidget);
+      expect(scroll.pixels, closeTo(scroll.maxScrollExtent, 1));
+    },
+    variant: desktop,
+  );
+
   // A list that has moved by itself takes the message away from under the
   // pointer. Every way in which its rows change is here, wide or narrow.
   for (final way in ['size', 'shorter', 'fewer', 'other rows']) {
     testWidgets('a message stays while its menu opens: $way', (tester) async {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      final store = await pumpApp(tester);
-      var rev = store.state.core.rev;
       const words = 'A few words that fill a line and go on in the next one. ';
       final texts = ['Hi', words, words * 6, words * 40, 'one\ntwo'];
       const loaded = 40;
-      void show({Set<int> changed = const {}, int from = 0}) => store.dispatch(
-        CoreSnapshot(
-          Snapshot(
-            rev: ++rev,
-            online: true,
-            reactions: true,
-            defaultChat: '#general',
-            chats: const [generalChannel],
-            rows: [
-              for (var i = from; i < from + loaded; i++)
-                if (way != 'fewer' || !changed.contains(i))
-                  Row(
-                    chat: '#general',
-                    id: 'r$i',
-                    author: i.isEven ? 'mira' : localMember,
-                    ts: i,
-                    text: changed.contains(i)
-                        ? 'Hi'
-                        : texts[(i * 7 + i ~/ 5) % texts.length],
-                    status: 'received',
-                  ),
-            ],
-          ),
-        ),
-      );
-      show();
-      await tester.pumpAndSettle();
       var opened = 0;
-      await checkProperty((tc) async {
-        var size = const Size(600, 800);
-        if (way == 'size') {
-          size = Size(
-            tc.draw(sampled(const [320, 380, 600, 1000])),
-            tc.draw(sampled(const [480, 800, 1200])),
-          );
-          tester.view.physicalSize = size;
-          tester.platformDispatcher.textScaleFactorTestValue = tc.draw(
-            sampled(const [1.0, 1.5, 2.0]),
-          );
-        } else if (way == 'other rows') {
-          show(from: loaded ~/ 2 * tc.draw(integers(min: 0, max: 4)));
-        } else if (tc.draw(booleans())) {
-          show(
-            changed: {
-              for (var i = 0; i < loaded; i++)
-                if (tc.draw(integers(min: 0, max: 3)) > 0) i,
-            },
-          );
+      Future<void> attempt(TestCase tc, Store store) async {
+        var rev = store.state.core.rev;
+        void show({Set<int> changed = const {}, int from = 0}) =>
+            store.dispatch(
+              CoreSnapshot(
+                Snapshot(
+                  rev: ++rev,
+                  online: true,
+                  reactions: true,
+                  defaultChat: '#general',
+                  chats: const [generalChannel],
+                  rows: [
+                    for (var i = from; i < from + loaded; i++)
+                      if (way != 'fewer' || !changed.contains(i))
+                        Row(
+                          chat: '#general',
+                          id: 'r$i',
+                          author: i.isEven ? 'mira' : localMember,
+                          ts: i,
+                          text: changed.contains(i)
+                              ? 'Hi'
+                              : texts[(i * 7 + i ~/ 5) % texts.length],
+                          status: 'received',
+                        ),
+                  ],
+                ),
+              ),
+            );
+        show();
+        await tester.pumpAndSettle();
+        // Keep the preceding change and scroll in the same example, so
+        // replay can reproduce rows growing while outside the viewport.
+        for (var step = 0; step < 2; step++) {
+          var size = tester.view.physicalSize;
+          if (way == 'size') {
+            size = Size(
+              tc.draw(sampled(const [320, 380, 600, 1000])),
+              tc.draw(sampled(const [480, 800, 1200])),
+            );
+            tester.view.physicalSize = size;
+            tester.platformDispatcher.textScaleFactorTestValue = tc.draw(
+              sampled(const [1.0, 1.5, 2.0]),
+            );
+          } else if (way == 'other rows') {
+            show(from: loaded ~/ 2 * tc.draw(integers(min: 0, max: 4)));
+          } else {
+            show(
+              changed: tc.draw(booleans())
+                  ? {
+                      for (var i = 0; i < loaded; i++)
+                        if (tc.draw(integers(min: 0, max: 3)) > 0) i,
+                    }
+                  : const {},
+            );
+          }
+          await tester.pumpAndSettle();
+          final by = 400.0 * tc.draw(integers(min: -3, max: 6));
+          await tester.dragFrom(size.center(Offset.zero), Offset(0, by));
+          await tester.pumpAndSettle();
         }
-        await tester.pumpAndSettle();
-        final by = 400.0 * tc.draw(integers(min: -3, max: 6));
-        await tester.dragFrom(size.center(Offset.zero), Offset(0, by));
-        await tester.pumpAndSettle();
-        final shown = [
+        Finder button(String id) => byId('actions:#general:$id');
+        List<String> inReach() => [
           for (final row in store.state.core.rows)
-            if (byId(
-              'actions:#general:${row.id}',
-            ).hitTestable().evaluate().isNotEmpty)
-              row.id,
+            if (button(row.id).hitTestable().evaluate().isNotEmpty) row.id,
         ];
-        if (shown.isEmpty) return;
+        var shown = inReach();
+        if (shown.isEmpty) {
+          // A tall row can fill several screens, leaving its button
+          // above the view. Jump to the nearest built button just once.
+          final built = [
+            for (final row in store.state.core.rows)
+              if (button(row.id).evaluate().isNotEmpty) button(row.id),
+          ];
+          if (built.isEmpty) {
+            expect(
+              find.bySemanticsIdentifier(RegExp('^msg:#general:')),
+              findsNothing,
+            );
+            return;
+          }
+          final log = Scrollable.of(tester.element(built.first));
+          final middle = tester.getCenter(find.byWidget(log.widget)).dy;
+          double distance(Finder f) => (tester.getCenter(f).dy - middle).abs();
+          final nearest = built.reduce(
+            (a, b) => distance(a) <= distance(b) ? a : b,
+          );
+          await _bring(tester, nearest, 0.5);
+          shown = inReach();
+          expect(shown, isNotEmpty);
+        }
         final id = tc.draw(sampled(shown));
         final message = byId('msg:#general:$id');
         final top = tester.getTopLeft(message).dy;
@@ -1258,10 +1332,20 @@ void main() {
         opened++;
         expect(message, findsOneWidget);
         expect(tester.getTopLeft(message).dy, closeTo(top, 1));
-        await tester.tapAt(const Offset(1, 1));
-        await tester.pumpAndSettle();
+      }
+
+      await checkProperty((tc) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 1;
+        final store = await pumpApp(tester, disposeAtEnd: false);
+        try {
+          await attempt(tc, store);
+        } finally {
+          // Discard the route and the list even after a failed check.
+          await tester.pumpWidget(const SizedBox());
+          store.dispose();
+        }
       }, testCases: 100);
-      expect(opened, greaterThan(20));
+      expect(opened, greaterThanOrEqualTo(95));
     }, variant: desktop);
   }
 }

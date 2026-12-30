@@ -36,6 +36,9 @@ class Code {
 
   /// The part to display or copy, without the marks or a language word.
   late final int from, to;
+
+  /// Only the word already consumed with the opening line break.
+  String language(String text) => text.substring(afterMark, from).trimRight();
 }
 
 final _ticks = RegExp(r'`+|[\r\n]');
