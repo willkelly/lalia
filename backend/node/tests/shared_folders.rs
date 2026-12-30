@@ -2050,6 +2050,7 @@ fn only_folder(device: &Device) -> OwnFolder {
     device.node.own_folders().unwrap().remove(0)
 }
 
+#[track_caller]
 fn away(device: &Device, why: &str) {
     let own = only_folder(device);
     assert_eq!(own.look, Look::Away);
@@ -3492,6 +3493,114 @@ fn a_refused_names_list_waits_for_a_successful_send() {
         let sent = folder(&device).unwrap().list.unwrap().hash;
         assert_eq!(sent, list_of(&files.into()));
         assert_eq!(only_folder(&device).problem, None, "sent the full list");
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+/// No further notice or click after the last read. Its list alone does
+/// not fit, and the folder must try it again by itself.
+#[test]
+fn a_refused_final_list_goes_out_when_room_returns() {
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    let first = write(&root, "first.txt", 1);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), Some(Watches::None)).await;
+        let node = &device.node;
+        let next = write(&root, "next.txt", 2);
+        node.look_again((seed_aud(1), only_folder(&device).share.share));
+        node.looks_end().await.unwrap();
+        let names = folder(&device).unwrap().list.unwrap();
+        assert_eq!(names.files, 2);
+        assert_eq!(only_folder(&device).look, Look::Reading { left: 1 });
+        assert_eq!(node.folders_due(), Some(device.now() + MINUTE));
+        node.set_free_room(Some(0)).await.unwrap();
+        goes_on(&device);
+        node.looks_end().await.unwrap();
+        let own = only_folder(&device);
+        assert_eq!(node.folder_reading(&own.share).await.unwrap().ready, 2);
+        for (mb, room) in [(1, -2_000_000), (3, -2_000_000), (3, 1_000_000)] {
+            let due = device.now() + MINUTE;
+            let own = only_folder(&device);
+            assert_eq!(own.look, Look::Quiet);
+            assert!(own.written.is_empty());
+            let why = own.problem.unwrap();
+            assert_eq!(
+                why,
+                format!("Not enough room. Free up another {mb} MB to add this file.")
+            );
+            assert_eq!(node.folders_due(), Some(due), "nothing retries the list");
+            node.set_free_room(Some(room)).await.unwrap();
+            device.advance(due - 1);
+            node.looks_end().await.unwrap();
+            assert_eq!(folder(&device).unwrap().list, Some(names));
+            assert_eq!(only_folder(&device).problem, Some(why));
+            device.advance(due);
+            node.looks_end().await.unwrap();
+        }
+        let files = [("first.txt".into(), first), ("next.txt".into(), next)];
+        let sent = folder(&device).unwrap().list.unwrap().hash;
+        assert_eq!(sent, list_of(&files.into()));
+        assert_eq!(node.folders_due(), None);
+        assert_eq!(only_folder(&device).problem, None);
+        worker::shutdown(node, "sharer").await;
+    });
+}
+
+/// The walk finishes, but before its names can go out an earlier read
+/// learns that the disk has gone. The older answer must not win.
+#[test]
+fn a_read_loses_the_disk_while_the_look_sends_names() {
+    use lalia_node::sync::folders::observe::silence;
+
+    let (base, profiles) = (place(), place());
+    let base = fs::canonicalize(base.path()).unwrap();
+    let root = base.join("Films");
+    let first = write(&root, "first.txt", 1);
+    worker::run(async {
+        let device = sharing(&base, profiles.path(), Some(Watches::None)).await;
+        let node = &device.node;
+        let key = (seed_aud(1), only_folder(&device).share.share);
+        let long = write(&root, "long.mkv", 3);
+        node.look_again(key.clone());
+        node.looks_end().await.unwrap();
+        let names = folder(&device).unwrap().list;
+        let read = node.hold_finished_read();
+        goes_on(&device);
+        let (path, resume) = worker::waits("the first read", read).await.unwrap();
+        assert_eq!(path, "long.mkv");
+        // The walk has passed the root. Only the next check of the
+        // root, before saving the names, asks about its parent again.
+        let wait = async |gate: &Arc<silence::Silent>, what: &str| {
+            let held = gate.clone();
+            let asked = tokio::task::spawn_blocking(move || held.is_asked());
+            worker::waits(what, asked).await.unwrap();
+        };
+        let walk = Arc::new(silence::drive(root.join("first.txt")));
+        node.look_again(key.clone());
+        wait(&walk, "the walk to enter Films").await;
+        let send = Arc::new(silence::drive(base.join(".lalia-own")));
+        drop(walk);
+        wait(&send, "the names to reach the disk check").await;
+        fs::rename(&root, base.join("away")).unwrap();
+        resume.send(()).unwrap();
+        worker::waits("the read to cancel the send", node.lists_sent())
+            .await
+            .unwrap();
+        away(&device, MISSING);
+        drop(send);
+        node.looks_end().await.unwrap();
+        away(&device, MISSING);
+        assert_eq!(folder(&device).unwrap().list, names);
+        fs::rename(base.join("away"), &root).unwrap();
+        node.look_again(key);
+        settled(&device).await;
+        let files = [("first.txt".into(), first), ("long.mkv".into(), long)];
+        let sent = folder(&device).unwrap().list.unwrap().hash;
+        assert_eq!(sent, list_of(&files.into()));
+        assert_eq!(only_folder(&device).look, Look::Quiet);
+        assert_eq!(only_folder(&device).problem, None);
         worker::shutdown(node, "sharer").await;
     });
 }

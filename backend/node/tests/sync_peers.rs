@@ -1058,8 +1058,15 @@ impl History {
         if i == 1 {
             self.disconnect_secondary(t).await;
         }
-        self.peers[i].shutdown_with_click().await;
         let p = &self.peers[i];
+        let failures = p.failures();
+        p.node.shutdown().await.unwrap();
+        if p.node.voice().choice_views().1.is_some() {
+            assert!(
+                p.failures() > failures,
+                "last choice lost without a refusal"
+            );
+        }
         if i != 2
             && let Some(cut) = self.connected.take()
         {
@@ -1124,12 +1131,7 @@ impl History {
         }
         // An older copy of the file brings back older ones.
         if !self.restored.any() {
-            if p.voice.unsaved.as_ref() != Some(&reopened.voice.volumes) {
-                assert_eq!(reopened.voice.volumes, p.voice.volumes);
-            }
-            assert_eq!(reopened.voice.places, p.voice.places);
-            assert_eq!(reopened.voice.way, p.voice.way);
-            assert_eq!(reopened.voice.muted, p.voice.muted);
+            reopened.voice.check_restart(p);
         }
         reopened
             .voice
@@ -2172,6 +2174,19 @@ impl History {
                     totals.count("restarts");
                     totals.many("linked restarts", usize::from(self.connected.is_some()));
                     self.count_bridge(i, bridge::RESTARTED, totals);
+                    // A real click can race the drawn refusal and shutdown.
+                    // Do not wait for either the driver or the save here.
+                    if let [.., Change::Fail(f)] = &changes[..index]
+                        && f.peer == i
+                    {
+                        let volume = self.peers[i].voice.volumes.get(&2);
+                        let level = if volume == Some(&60) { 160 } else { 60 };
+                        let note = format!("peer {i} volume 2 to {level} at shutdown step {index}");
+                        eprintln!("peer-voice: {note}");
+                        first::note(format_args!("{note}"));
+                        self.act_voice(i, voice::Act::Volume(2, level), totals)
+                            .await;
+                    }
                     self.restart(i, t).await;
                     self.count_pages(i, Some(PAGE_RESTARTED), totals);
                     if let Some(cut) = repair_cut {

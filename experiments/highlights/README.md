@@ -31,8 +31,9 @@ stops the run before the worker tests.
 
 The script builds the worker in its own workspace. It supplies the
 absolute worker path to the API tests via `LALIA_HIGHLIGHT_WORKER`. The tests run
-the two `highlight.wit` components `friends.wat` (highlight the substring
-`film`) and `quiet.wat` (suppress direct mentions) on a disposable network.
+two [draw and reduce](reducing.wit) components on a disposable network:
+`friends.wat` (highlight the substring `film`) and `quiet.wat` (simulate
+a veto for direct mentions in the developer comparison only).
 The existing alert model checks the actual frames and rings. The guest
 sees only new eligible text and two facts in one chat. Closing the session
 ends the grant. Reopening starts without a filter.
@@ -60,12 +61,11 @@ crate with `installed` alone gives callers no choice of worker path.
 On Linux and Mac the disposable installation check builds the helper
 and stand-in with `--release`. The first successful check reports the
 digest time (including reading), final identity check and launch to `A`,
-and `A` to `R` (including host checks, transfer and compilation). Total
+and `A` to `S` (including host checks, transfer and compilation). Total
 time includes preparation and the sealed copy on Linux. Times are in
 microseconds. If startup fails, the check prints the completed phases
 and marks the others `incomplete` before failing. The original five-second
-deadline covers the entire start. Only the example prints timings; the
-worker protocol is unchanged.
+deadline covers the entire start. Only the example prints timings.
 
 On Mac `check_macos.py` runs the installed stand-in in a disposable
 `Trial.app/Contents/MacOS` with the pinned worker in `Contents/Helpers`.
@@ -156,6 +156,9 @@ before the writer, and can expire the next two drawing deadlines. It fills
 the worker limit with panes and reservations. The caller checks admission
 order, displacement, stale input, receipts, usage, and chat and a sibling
 save across both a timeout and a trap inside the signed guest.
+The siblings use the flat format 3 checklist. Create a record, restart,
+reject a creation confirmation on a targeted action and remove the
+restored record with its own button.
 
 ### Linux window exercise
 

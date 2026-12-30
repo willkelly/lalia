@@ -1,12 +1,13 @@
 //! A saving package also gets a loopback exercise using the real App
 //! writer. Only host-created fields and actions enter these histories.
-use super::{Grant, Node, ReaderKind, Root, Trial, join, os_bytes};
+use super::{Grant, Node, Query, ReaderKind, Root, Trial, Update, deadline, join};
 use crate::dated::{Field, Request, Row};
-use crate::{Context, Installed, Result, bail, ensure, package};
+use crate::{Context, Result, bail, ensure, package, wire, worker};
 use lalia_node::CommandOutcome;
 use lalia_node::sync::app_reader::dated::{Change, Entry, Interval, Month, Page, Range};
+use lalia_node::sync::app_reader::fold::{Error, Fold};
+use std::future::ready;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 const DATES: Interval = Interval {
     all_day: true,
@@ -14,7 +15,12 @@ const DATES: Interval = Interval {
     end: 2,
 };
 
-async fn january(trial: &Trial, node: &Arc<Node>) -> Result<Month> {
+async fn january(
+    trial: &Trial,
+    package: &package::Package<'_>,
+    viewer: usize,
+    node: &Arc<Node>,
+) -> Result<Month> {
     const DAY: i64 = 86_400_000;
     let range = Range {
         days: Interval {
@@ -33,9 +39,46 @@ async fn january(trial: &Trial, node: &Arc<Node>) -> Result<Month> {
             end: 2_932_897 * DAY,
         },
     };
-    let view = node.dated_entries(trial.chat, trial.package.clone());
+    let view = node.app_chunks(trial.chat);
     let at = view.revision()?;
-    let Page::Ready(month) = view.month(at, range).await.context("opening January")?? else {
+    let mut next = view.records(at, trial.package.clone(), trial.format, Query::All, None);
+    let mut fold = Fold::new(
+        package.request.formats[&trial.format].clone(),
+        package.request.cleanup,
+        true,
+    );
+    let applied = loop {
+        let chunk = next.await.context("opening January")??;
+        let mut guest_error = None;
+        fold.extend(chunk.changes, chunk.targets, |group| {
+            let reduced = worker(package.component, |guest| {
+                let mut e = wire::group(trial.format, group.len());
+                for record in group {
+                    wire::change(
+                        &mut e,
+                        record.kind,
+                        &record.data,
+                        trial.author(record.author, viewer),
+                    );
+                }
+                let reply = guest.reduce(wire::finish(e)?, deadline())?;
+                Ok(wire::reduction(&reply, group.len())?)
+            });
+            ready(reduced.map_err(|error| {
+                guest_error = Some(error);
+                Error::Invalid
+            }))
+        })
+        .await
+        .map_err(|error| guest_error.unwrap_or_else(|| error.into()))?;
+        match chunk.result {
+            Err(resume) => next = view.resume(resume),
+            Ok(Update::Ready(applied)) => break applied,
+            Ok(_) => bail!("incomplete calendar"),
+        }
+    };
+    fold.finish()?;
+    let Page::Ready(month) = fold.month(&applied, range)? else {
         bail!("incomplete calendar")
     };
     ensure!(
@@ -79,34 +122,31 @@ fn draw(
     };
     let entry = Entry::read(&event.body, rules.len()).context("reading dated fields")?;
     ensure!(entry.interval == DATES, "changed event dates");
+    ensure!(event.links.is_empty(), "unexpected event links");
     let row = Row {
         author: trial.author(event.revision_author, viewer),
-        reference: os_bytes()?,
-        all_day: true,
-        start: DATES.start,
-        end: DATES.end,
+        id: 1,
+        data: &event.body,
+        links: Vec::new(),
         local_start: (1969, 12, 31, 0, 0),
         local_end: (1970, 1, 3, 0, 0),
-        fields: &entry.fields,
     };
     let request = Request::new((360, 640, 1000, true), (1970, 1), &[row])?;
-    let image = Installed::prepare().map_err(|e| anyhow::anyhow!("{}", e.message()))?;
-    let mut guest = image.drawing(bytes).map_err(anyhow::Error::msg)?;
-    let result = request.ask(
-        |bytes| guest.draw(bytes, Instant::now() + Duration::from_millis(50)),
-        Some(rules),
-    );
-    guest.shutdown().context("stopping dated worker")?;
-    Ok(result?.1)
+    worker(bytes, |guest| {
+        let (_, order) = request.ask(|bytes| guest.draw(bytes, deadline()), Some(rules))?;
+        Ok(order)
+    })
 }
 
-async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
+async fn run(trial: &Trial, package: &package::Package<'_>, rules: &[Field]) -> Result<()> {
+    let bytes = package.component;
+    let open = async |viewer, node: &Arc<Node>| january(trial, package, viewer, node).await;
     let order_for = |viewer, month: &Month| draw(trial, viewer, bytes, rules, month);
     let root = trial
         .session(0, async |a| {
             let grant = trial.grant(a).await?;
             a.acknowledge_readers(trial.chat, ReaderKind::Dated).await?;
-            let empty = january(trial, a).await?;
+            let empty = open(0, a).await?;
             ensure!(empty.events().is_empty(), "non-empty new calendar");
             let fields = vec!["Picnic"; rules.len()];
             let create = || Change::Save {
@@ -137,9 +177,9 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
                             && groups.inline == groups.old,
                         "the first Hello did not distinguish dated panes from groups"
                     );
-                    let initial = january(trial, a).await?;
+                    let initial = open(0, a).await?;
                     ensure!(
-                        initial.events() == january(trial, b).await?.events(),
+                        initial.events() == open(1, b).await?.events(),
                         "Create did not replicate"
                     );
                     order_for(0, &initial)?;
@@ -154,7 +194,7 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
             .session(index, async |node| {
                 let grant = trial.grant(node).await?;
                 trial.signed(node, root, 0).await?;
-                let before = january(trial, node).await?;
+                let before = open(index, node).await?;
                 let fields = vec![name; rules.len()];
                 let edit = Change::Save {
                     create: Some(root),
@@ -171,22 +211,23 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
             trial
                 .session(1, async |b| {
                     join(a, b).await?;
-                    let edits = trial.signed(a, root, 2).await?;
+                    let group = trial.signed(a, root, 2).await?;
                     ensure!(
-                        edits == trial.signed(b, root, 2).await?,
+                        group == trial.signed(b, root, 2).await?,
                         "different signed edits"
                     );
-                    let winner = edits
-                        .iter()
-                        .max_by_key(|op| (op.item.stamp_ms, op.id.device, op.id.event))
-                        .context("lost both edits")?;
-                    let left = january(trial, a).await?;
-                    let right = january(trial, b).await?;
+                    let winner = &group[2];
+                    let left = open(0, a).await?;
+                    let right = open(1, b).await?;
                     let [event] = left.events() else {
                         bail!("lost the event on reunion")
                     };
+                    let reduced = worker(bytes, |guest| trial.fold_signed(&group, 0, guest))?;
+                    let interval = wire::Key::Interval(DATES.start, DATES.end);
                     ensure!(
                         left.events() == right.events()
+                            && reduced.free.is_empty()
+                            && reduced.keep == [(0, true, None), (2, true, Some(interval))]
                             && event.create == root
                             && event.revision == winner.id
                             && event.revision_author == winner.item.author
@@ -208,7 +249,7 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
     trial
         .session(1, async |b| {
             let grant = trial.grant(b).await?;
-            let restarted = january(trial, b).await?;
+            let restarted = open(1, b).await?;
             ensure!(
                 joined.events() == restarted.events() && order == order_for(1, &restarted)?,
                 "January changed after restart"
@@ -217,21 +258,26 @@ async fn run(trial: &Trial, bytes: &[u8], rules: &[Field]) -> Result<()> {
                 .session(2, async |fresh| {
                     join(b, fresh).await?;
                     trial.signed(fresh, root, 2).await?;
-                    let cold = january(trial, fresh).await?;
+                    let cold = open(2, fresh).await?;
                     ensure!(
                         joined.events() == cold.events() && order == order_for(2, &cold)?,
                         "fresh January reader disagrees"
                     );
-                    let current = january(trial, b).await?;
+                    let current = open(1, b).await?;
                     ensure!(
                         current.events() == restarted.events(),
                         "event changed before removal"
                     );
                     save(&grant, &current, "remove", Change::Remove(root), false).await?;
-                    trial.signed(fresh, root, 3).await?;
-                    for node in [b, fresh] {
+                    let group = trial.signed(fresh, root, 3).await?;
+                    let removed = worker(bytes, |guest| trial.fold_signed(&group, 2, guest))?;
+                    ensure!(
+                        removed.free.is_empty() && removed.keep.iter().all(|&(_, show, _)| !show),
+                        "the guest showed or freed a removed event"
+                    );
+                    for (viewer, node) in [(1, b), (2, fresh)] {
                         ensure!(
-                            january(trial, node).await?.events().is_empty(),
+                            open(viewer, node).await?.events().is_empty(),
                             "Remove left an event visible"
                         );
                     }
@@ -252,5 +298,5 @@ pub(crate) fn test(package: &package::Package<'_>, rules: &[Field]) -> Result<()
         .worker_threads(2)
         .enable_all()
         .build()?
-        .block_on(run(&trial, package.component, rules))
+        .block_on(run(&trial, package, rules))
 }

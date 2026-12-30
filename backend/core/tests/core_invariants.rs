@@ -31,7 +31,7 @@ use lalia_core::{
     StepWorkerOutcome, StoreFault, TxPlan,
 };
 use lalia_features::AppFeature;
-use lalia_features::app::{AppAction, AppCommand, AppRefuse, AppValue};
+use lalia_features::app::{AppAction, AppCommand, AppRefuse};
 use lalia_features::{ChatCommand, ChatFeature, ChatItemData, builtin_features, chat_item_key};
 use lalia_proto::app::{Cause, Root};
 use lalia_proto::chat::{AuthorId, ChatPayload, MAX_ORDER_TIMESTAMP_MS, MessageRef};
@@ -241,7 +241,7 @@ fn app_request(id: &str, action: AppAction) -> CommandRequest<AppCommand> {
         base_fingerprint: None,
         explicit_event_id: None,
         command: AppCommand {
-            package: [[7; 32].as_slice(), b"list"].concat(),
+            package: [[7; 32].as_slice(), b"board"].concat(),
             format: 1,
             cause: Cause::Click,
             action,
@@ -317,34 +317,34 @@ fn write_app(store: &mut CoreStore, req: &CommandRequest<AppCommand>) -> Root {
     }
 }
 
-fn add_to(root: Root) -> CommandRequest<AppCommand> {
+fn original(id: &str) -> CommandRequest<AppCommand> {
     app_request(
-        "add",
-        AppAction::Apply {
-            root,
+        id,
+        AppAction::Record {
+            root: None,
             kind: 1,
-            target: None,
-            value: AppValue::Text("Tea".into()),
+            data: vec![],
+            links: vec![],
         },
     )
 }
 
-fn check_line(root: Root, line: Root) -> CommandRequest<AppCommand> {
+fn change(id: &str, root: Root, links: Vec<Root>) -> CommandRequest<AppCommand> {
     app_request(
-        "check",
-        AppAction::Apply {
-            root,
+        id,
+        AppAction::Record {
+            root: Some(root),
             kind: 2,
-            target: Some(Box::new(line)),
-            value: AppValue::Checked(true),
+            data: vec![42],
+            links,
         },
     )
 }
 
 #[test]
-fn app_receipt_precedes_authority_and_even_start_needs_ready() {
+fn app_receipt_precedes_authority_and_even_an_original_needs_ready() {
     let mut store = open_mem_store();
-    let req = app_request("start", AppAction::Start);
+    let req = original("start");
     let ordinary = |store: &mut CoreStore, r: &CommandRequest<AppCommand>| {
         store
             .execute_command_tx::<AppFeature, ()>(
@@ -406,7 +406,7 @@ fn app_receipt_precedes_authority_and_even_start_needs_ready() {
     store
         .start_chat_rebuild_version(req.chat, CURRENT_VIEW_VERSION)
         .unwrap();
-    let fresh = app_request("another", AppAction::Start);
+    let fresh = original("another");
     assert!(matches!(
         click(&mut store, &fresh, false),
         CommandOutcome::Refused(CommandRefusal::NotOpenYet { .. })
@@ -417,43 +417,54 @@ fn app_receipt_precedes_authority_and_even_start_needs_ready() {
 }
 
 #[test]
-fn app_children_name_the_exact_winning_originals_and_leave_chat_counts_alone() {
+fn app_records_name_the_exact_winning_originals_and_leave_chat_counts_alone() {
     let mut store = open_mem_store();
-    let start = app_request("start", AppAction::Start);
+    let start = original("start");
     let root = write_app(&mut store, &start);
-    let other = write_app(&mut store, &app_request("other", AppAction::Start));
-    let line = write_app(&mut store, &add_to(root));
+    let mut another = original("other");
+    another.command.format = 7;
+    let other = write_app(&mut store, &another);
+    let child = write_app(&mut store, &change("add", root, vec![]));
     let mut elsewhere = start.clone();
     elsewhere.chat = seed_aud(2);
     let foreign = write_app(&mut store, &elsewhere);
-    let mut add = add_to(foreign);
+    let mut add = change("add", foreign, vec![]);
     add.chat = elsewhere.chat;
-    let foreign_line = write_app(&mut store, &add);
-    let stale = |r: Root| Root {
+    let foreign_child = write_app(&mut store, &add);
+    let stale = Root {
         hash: other.hash,
-        ..r
+        ..root
+    };
+    let stale_link = Root {
+        hash: root.hash,
+        ..other
     };
     for bad in [
-        add_to(stale(root)),
-        check_line(stale(root), line),
-        check_line(root, stale(line)),
-        check_line(root, foreign_line),
+        change("wrong", stale, vec![]),
+        change("wrong", stale, vec![other]),
+        change("wrong", root, vec![stale_link]),
+        change("wrong", root, vec![foreign]),
+        change("wrong", root, vec![foreign_child]),
     ] {
-        let mut fresh = bad;
-        fresh.action_id = "wrong".into();
         assert_eq!(
-            click(&mut store, &fresh, false),
+            click(&mut store, &bad, false),
             CommandOutcome::Refused(CommandRefusal::NotFound)
         );
     }
     assert!(store.store_damage_rows().unwrap().is_empty());
-    for bad in [check_line(other, line), check_line(root, other)] {
+    for bad in [
+        change("wrong", child, vec![]),
+        change("wrong", root, vec![child]),
+        change("wrong", root, vec![root]),
+        change("wrong", other, vec![]),
+    ] {
         assert_eq!(
             click(&mut store, &bad, false),
             CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
         );
     }
-    write_app(&mut store, &check_line(root, line));
+    // A different format is allowed for a link, but not for the group.
+    write_app(&mut store, &change("link", root, vec![other]));
     let before = small_snapshot(&store);
     assert!(before.last_counts.is_empty());
     assert_eq!(before.sent.len(), 6);

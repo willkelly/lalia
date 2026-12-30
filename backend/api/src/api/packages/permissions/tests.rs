@@ -5,9 +5,13 @@ use lalia_release::package::Request;
 #[test]
 fn unimplemented_questions_never_share_a_worker_or_a_grant() {
     let save = "read-own save-on-press";
-    assert!(supported(
-        &Request::parse("pane:home format:1:0,1,2,3,4,4294967295 cleanup", save).unwrap()
-    ));
+    for declaration in [
+        "pane:home format:1:0,1,2,3,4,4294967295 cleanup",
+        "pane:home format:1:0,1,3 cleanup",
+        "pane:home format:2:0,1,2,3,4,4294967295 cleanup",
+    ] {
+        assert!(supported(&Request::parse(declaration, save).unwrap()));
+    }
     for (places, rights) in [
         ("card", "read-card share"),
         ("pane:x", "people"),
@@ -15,8 +19,6 @@ fn unimplemented_questions_never_share_a_worker_or_a_grant() {
         ("pane:home answer command:y", "argument channels"),
         ("pane:home format:1:1", "read-own people"),
         ("pane:home format:1:1 format:2:2", "read-own"),
-        ("pane:home format:1:0,1,3 cleanup", save),
-        ("pane:home format:2:0,1,2,3,4,4294967295 cleanup", save),
         ("pane:home format:1:0", "read-own random"),
         (
             "pane:home format:2:0,2",

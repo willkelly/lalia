@@ -601,6 +601,22 @@ class Discord:
             if names[place] in perhaps:
                 self.playful[place] = names[place], perhaps[names[place]]
 
+    async def ask_lalia(self, places, ask, text):
+        answer = await ask(text)
+        # After a lost spool, have() takes the name on Discord when Lalia
+        # answers. A new list can arrive while the question is in flight.
+        place = text.removeprefix("called ")
+        if place != text and place in self.stays:
+            if places._db.execute("SELECT 1 FROM names WHERE id = ?", (place,)).fetchone():
+                del self.stays[place]
+            else:
+                with self.world:
+                    name = shown_name(places.name(place), place)
+                    last = max(n for n, title in enumerate(self.titles[place], 1)
+                               if shown_name(title, place) == name)
+                    self.playful[place] = self.stays[place], last
+        return answer
+
     def may_be_called(self, place):
         """The newest name, wherever it was given."""
         titles = [fitted(shown_name(name, place), place, self.name_room)
@@ -1306,6 +1322,59 @@ class Mirror(unittest.TestCase):
             self.assertEqual(asyncio.run(start(Path(tmp))),
                              {CHANNEL: (["general"], 2), "9": (["small"], 2)})
 
+    def test_the_first_name_after_losing_the_notes_is_taken_at_the_answer(self):
+        async def check(home, places, when):
+            discord = Discord()
+            driver = await mirror.Driver.start(BINARIES[0], "run", home)
+            discord.name_room = driver.name_room
+
+            def listed():
+                places.listed([discord.known(discord.places[CHANNEL])], [])
+
+            class Lalia:
+                name_room = driver.name_room
+
+                async def ask(inner, text, *why):
+                    return await discord.ask_lalia(places, inner.read, text)
+
+                async def read(inner, text):
+                    answer = await driver.ask(text)
+                    if when == "during" and text == f"called {CHANNEL}":
+                        listed()
+                    return answer
+
+            try:
+                await driver.ask(f"channels 1\n{CHANNEL} {b'general'.hex()} -")
+                # The first list got as far as a read, but no name was noted.
+                discord.stays[CHANNEL] = "general"
+                listed()
+                places.begin(discord.answered())
+                places.allowed(CHANNEL, discord.answered())
+                discord.rename(CHANNEL, "room 2")
+                bridge = Lalia()
+                if when == "before":
+                    listed()
+                await mirror.have(places, bridge)
+                if when == "after":
+                    # Now there is a note. This is a new rename and must reach Lalia.
+                    listed()
+                    self.assertEqual(places.unnamed(), [CHANNEL])
+                    await mirror.have(places, bridge)
+                expected = "room 2" if when == "after" else "general"
+                self.assertEqual(discord.may_be_called(CHANNEL), {expected})
+                row, = await driver.ask(f"called {CHANNEL}")
+                self.assertEqual(mirror.named(row), expected)
+                self.assertEqual(places.unnamed(), [])
+            finally:
+                await driver.close()
+
+        for when in ("before", "during", "after"):
+            with self.subTest(when=when), TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+                home = Path(tmp)
+                network(home)
+                with closing(Places(home / "spool", "1")) as places:
+                    asyncio.run(check(home, places, when))
+
     def test_a_person_who_renames_while_the_bridge_stops_keeps_the_name(self):
         ask, stopped = mirror.Driver.ask, []
 
@@ -1624,14 +1693,6 @@ class Mirror(unittest.TestCase):
         async def faulty(text, *why):
             nonlocal asked
             asked += 1
-            if (place := text.removeprefix("called ")) in discord.stays and place != text:
-                noted = places._db.execute("SELECT 1 FROM names WHERE id = ?", (place,)).fetchone()
-                stays = discord.stays.pop(place) if noted else discord.stays[place]
-                if not noted:  # It takes the name that Discord has now for one that was dealt with.
-                    with discord.world:
-                        now = [n for n, name in enumerate(discord.titles[place], 1)
-                               if shown_name(name, place) == shown_name(places.name(place), place)]
-                        discord.playful[place] = stays, now[-1]
             for part in text.split("\n"):
                 if not part.startswith("put "):
                     continue
@@ -1678,7 +1739,7 @@ class Mirror(unittest.TestCase):
                         discord.asked.pop(place, None)
 
             if fault is None or asked < count:
-                answer = await ask(text)
+                answer = await discord.ask_lalia(places, ask, text)
                 told(answer)
                 progress.set()
                 return answer

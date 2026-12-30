@@ -71,7 +71,7 @@ fn check() -> Result<(), &'static str> {
         let [digest, spawn, compile] =
             times.map(|us| us.map_or_else(|| "incomplete".to_owned(), |n| n.to_string()));
         println!(
-            "Startup digest_us={digest} spawn_to_A_us={spawn} A_to_R_us={compile} total_us={total}"
+            "Startup digest_us={digest} spawn_to_A_us={spawn} A_to_S_us={compile} total_us={total}"
         );
     };
     let installed = Installed::prepare().map_err(|why| {

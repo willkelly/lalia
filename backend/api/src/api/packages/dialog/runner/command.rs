@@ -1,5 +1,6 @@
 //! Only explicit submissions cross this boundary. No Chat or pane context.
-use minicbor::{Decoder, bytes::ByteVec};
+use crate::api::extensions::drawing::wire;
+use minicbor::bytes::ByteVec;
 use std::io;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -18,22 +19,9 @@ pub struct Size {
     maximum: usize,
 }
 
-const MAX_ANSWER: usize = 1024 + 7;
+const SUPPORTED: &[u8] = &[0];
 
 impl Size {
-    fn read(raw: &[u8]) -> Option<Self> {
-        let mut d = Decoder::new(raw);
-        if d.array().ok()? != Some(3) || d.u8().ok()? != 1 {
-            return None;
-        }
-        let random = usize::from(d.u16().ok()?);
-        let maximum = usize::from(d.u16().ok()?);
-        (d.position() == raw.len()
-            && (1..=1024).contains(&random)
-            && (1..=MAX_ANSWER).contains(&maximum))
-        .then_some(Self { random, maximum })
-    }
-
     /// The encoded question owns the whole block. Only these same bytes
     /// can be given to another worker on a pure-question retry.
     pub fn draw(
@@ -68,22 +56,19 @@ impl Request {
     }
 
     fn encode(argument: &str, block: Option<ByteVec>, allow_random: bool) -> io::Result<Self> {
+        let mut e = wire::begin("", (0, 0, 0, false), SUPPORTED);
+        e.array(0).unwrap();
+        wire::sources(&mut e, 2, &[], 0);
+        e.encode((argument, block)).unwrap();
         Ok(Self {
-            bytes: minicbor::to_vec((argument, block)).map_err(|_| io::ErrorKind::InvalidInput)?,
+            bytes: wire::finish(e)?,
             allow_random,
         })
     }
 
     pub fn ask(self, draw: impl FnOnce(Vec<u8>) -> io::Result<Vec<u8>>) -> io::Result<Reply> {
         let raw = draw(self.bytes)?;
-        if self.allow_random
-            && let Some(size) = Size::read(&raw)
-        {
-            return Ok(Reply::Size(size));
-        }
-        answer(&raw)
-            .map(Reply::Card)
-            .ok_or_else(|| io::ErrorKind::InvalidData.into())
+        reply(&raw, self.allow_random).ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 }
 
@@ -97,43 +82,64 @@ fn plain(text: &str) -> bool {
     })
 }
 
-fn answer(raw: &[u8]) -> Option<Answer> {
-    let mut d = Decoder::new(raw);
-    if d.array().ok()? != Some(3) || d.u8().ok()? != 0 {
+fn reply(raw: &[u8], allow_random: bool) -> Option<Reply> {
+    let tree = wire::tree(raw, SUPPORTED).ok()?;
+    // The signed right permits sizing. The caller checks consent before
+    // filling the block, so it can explain a declined draw privately.
+    if let Some(wire::Effect::Random(random, maximum)) = tree.effect {
+        return allow_random.then_some(Reply::Size(Size { random, maximum }));
+    }
+    let rows = tree
+        .single_rows(|leaf| {
+            let wire::Leaf::Text(text) = leaf else {
+                return None;
+            };
+            plain(text).then_some(*text)
+        })
+        .ok()?;
+    let (&title, lines) = rows.split_first()?;
+    if title.len() > 128
+        || !(1..=8).contains(&lines.len())
+        || lines.iter().map(|s| s.len()).sum::<usize>() > 1024
+    {
         return None;
     }
-    let title = d.str().ok()?;
-    let count = d.array().ok()??;
-    if title.len() > 128 || !plain(title) || !(1..=8).contains(&count) {
-        return None;
-    }
-    let mut left = 1024usize;
-    let mut lines = Vec::new();
-    for _ in 0..count {
-        let line = d.str().ok()?;
-        left = left.checked_sub(line.len())?;
-        if !plain(line) {
-            return None;
-        }
-        lines.push(line.to_owned());
-    }
-    (d.position() == raw.len()).then(|| Answer {
+    Some(Reply::Card(Answer {
         title: title.to_owned(),
-        lines,
-    })
+        lines: lines.iter().map(|s| (*s).to_owned()).collect(),
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const PRIVATE: &[u8] = b"\x8b\x60\0\0\0\xf4\x81\0\x80\x02\x40\x80";
+
+    fn card(title: &str, lines: &[&str]) -> Vec<u8> {
+        let rows: Vec<_> = std::iter::once(title)
+            .chain(lines.iter().copied())
+            .map(|line| [(0, line)])
+            .collect();
+        minicbor::to_vec(([rows], ByteVec::from(vec![]), None::<()>)).unwrap()
+    }
+
+    fn size(random: u16, maximum: u16) -> Vec<u8> {
+        minicbor::to_vec((
+            Vec::<()>::new(),
+            ByteVec::from(vec![]),
+            (1, random, maximum),
+        ))
+        .unwrap()
+    }
+
     #[test]
     fn the_guest_gets_only_the_literal_argument_and_null() {
         let request = Request::new(" /msg", false).unwrap();
         let Reply::Card(card) = request
             .ask(|bytes| {
-                assert_eq!(bytes, b"\x82\x65 /msg\xf6");
-                Ok(minicbor::to_vec((0, "Result", ["/msg", "next"])).unwrap())
+                assert_eq!(bytes, [PRIVATE, b"\x82\x65 /msg\xf6"].concat());
+                Ok(card("Result", &["/msg", "next"]))
             })
             .unwrap()
         else {
@@ -154,28 +160,30 @@ mod tests {
             let first = Request::new(argument, true).unwrap();
             assert!(matches!(
                 first.ask(|bytes| {
-                    assert_eq!(bytes, minicbor::to_vec((argument, None::<()>)).unwrap());
-                    Ok(minicbor::to_vec((0, "Help", ["Try again"])).unwrap())
+                    let event = minicbor::to_vec((argument, None::<()>)).unwrap();
+                    assert_eq!(bytes, [PRIVATE, &event].concat());
+                    Ok(card("Help", &["Try again"]))
                 }),
                 Ok(Reply::Card(_))
             ));
         }
         let request = Request::new("private", false).unwrap();
-        assert!(request.ask(|_| Ok(vec![0x83, 1, 1, 1])).is_err());
-        let size = |n: u16, max: u16| {
+        assert!(request.ask(|_| Ok(size(1, 1))).is_err());
+        let ask = |n, max| {
             Request::new("4d6", true).unwrap().ask(|bytes| {
-                assert_eq!(bytes, b"\x82\x634d6\xf6");
-                Ok(minicbor::to_vec((1, n, max)).unwrap())
+                assert_eq!(bytes, [PRIVATE, b"\x82\x634d6\xf6"].concat());
+                Ok(size(n, max))
             })
         };
         for (n, max) in [(0, 8), (1025, 8), (1, 0), (1, 1032)] {
-            assert!(size(n, max).is_err());
+            assert!(ask(n, max).is_err());
         }
-        let Reply::Size(size) = size(32, 8).unwrap() else {
+        assert!(matches!(ask(1024, 1031), Ok(Reply::Size(_))));
+        let Reply::Size(bound) = ask(32, 8).unwrap() else {
             panic!()
         };
         let mut draws = 0;
-        let request = size
+        let request = bound
             .draw("4d6", |block| {
                 draws += 1;
                 assert_eq!(block.len(), 32);
@@ -183,44 +191,61 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert!(request.clone().ask(|_| Ok(vec![0x83, 1, 1, 1])).is_err());
+        assert!(request.clone().ask(|_| Ok(size(1, 1))).is_err());
         for (question, last) in [(request.clone(), "10"), (request, "100")] {
             let Reply::Card(card) = question
                 .ask(|bytes| {
-                    assert_eq!(&bytes[..7], b"\x82\x634d6\x58\x20");
-                    assert_eq!(&bytes[7..], &[7; 32]);
-                    Ok(minicbor::to_vec((0, "roll", ["4d6: ", last])).unwrap())
+                    assert_eq!(bytes, [PRIVATE, b"\x82\x634d6\x58\x20", &[7; 32]].concat());
+                    Ok(card("roll", &["4d6: ", last]))
                 })
                 .unwrap()
             else {
                 panic!()
             };
-            assert_eq!(size.accepts(&card), last == "10");
+            assert_eq!(bound.accepts(&card), last == "10");
         }
         assert_eq!(draws, 1);
     }
 
     #[test]
     fn accept_exactly_one_bounded_plain_answer() {
-        let encode = |title: &str, lines: &[&str]| minicbor::to_vec((0, title, lines)).unwrap();
         let line = "é".repeat(64);
-        let mut valid = encode(&line, &[line.as_str(); 8]);
-        assert!(answer(&valid).is_some());
+        let mut valid = card(&line, &[line.as_str(); 8]);
+        assert!(matches!(reply(&valid, false), Some(Reply::Card(_))));
         valid.push(0);
         for bad in [
             valid,
-            encode(&"é".repeat(65), &["ok"]),
-            encode("x", &[]),
-            encode("x", &[""; 9]),
-            encode("x", &[&"a".repeat(1024), "b"]),
-            encode("x\n", &["ok"]),
-            encode("x", &["a\u{2066}"]),
-            encode("x", &["a\0"]),
-            vec![0x83, 1, 0, 0],
-            vec![0x83, 0, 0x60, 0x9f, 0x60, 0xff],
-            vec![0x83, 0, 0x60, 0x81, 0x61, 0xff],
+            card(&"é".repeat(65), &["ok"]),
+            card("x", &[]),
+            card("x", &[""; 9]),
+            card("x", &[&"a".repeat(1024), "b"]),
+            card("x\n", &["ok"]),
+            card("x", &["a\u{2066}"]),
+            card("x", &["a\0"]),
+            minicbor::to_vec((0, "old", ["answer"])).unwrap(),
+            b"\x83\x81\x9f\x81\x82\0\x60\x81\x82\0\x60\xff\x40\xf6".to_vec(),
+            b"\x83\x81\x82\x81\x82\0\x60\x81\x82\0\x61\xff\x40\xf6".to_vec(),
         ] {
-            assert!(answer(&bad).is_none());
+            assert!(reply(&bad, false).is_none());
+        }
+    }
+
+    #[test]
+    fn private_answers_cannot_add_columns_leaves_state_or_effects() {
+        let row = [(0, "text")];
+        let column = [row, row];
+        let empty = ByteVec::from(vec![]);
+        let state = ByteVec::from(vec![1]);
+        let effect = (1, 32, 8);
+        for bad in [
+            minicbor::to_vec(([column, column], &empty, None::<()>)).unwrap(),
+            minicbor::to_vec(([(row, [row[0]; 2])], &empty, None::<()>)).unwrap(),
+            minicbor::to_vec(([(row, [[4]])], &empty, None::<()>)).unwrap(),
+            minicbor::to_vec(([column], &state, None::<()>)).unwrap(),
+            minicbor::to_vec(([column], &empty, effect)).unwrap(),
+            minicbor::to_vec((Vec::<()>::new(), &state, effect)).unwrap(),
+        ] {
+            assert!(reply(&bad, true).is_none());
         }
     }
 }

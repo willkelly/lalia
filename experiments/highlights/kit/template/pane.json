@@ -1,11 +1,13 @@
 {
   "name": "picnic",
-  "declarations": "pane:home format:1:0,1,2,3,4,4294967295 cleanup",
+  "declarations": "pane:home format:3:0,1,2,3,4,5 cleanup",
   "rights": "read-own save-on-press",
   "operations": [
+    { "kind": 0, "value": "text",  "target": null },
     { "kind": 1, "value": "text",  "target": null },
     { "kind": 2, "value": "check", "target": 1 },
     { "kind": 3, "value": "empty", "target": 1 },
-    { "kind": 4, "value": "text",  "target": 1 }
+    { "kind": 4, "value": "text",  "target": 1 },
+    { "kind": 5, "value": "text",  "target": 0 }
   ]
 }

@@ -40,7 +40,7 @@ impl Kit {
         name: MessageRef,
         mut pick: Pick,
     ) -> Option<Written> {
-        use lalia_node::sync::app_writer::{AppAction, AppValue};
+        use lalia_node::sync::app_writer::AppAction;
         use lalia_proto::app::{self, Cause};
         use lalia_proto::wire::encode;
 
@@ -52,7 +52,7 @@ impl Kit {
         if !before.ready(chat) {
             return None;
         }
-        let package = [[7; 32].as_slice(), b"list"].concat();
+        let package = [[7; 32].as_slice(), b"board"].concat();
         let here = before.tape.live_numbers();
         let mut roots = Vec::new();
         for (&key, &hash) in &self.app_ids {
@@ -72,23 +72,28 @@ impl Kit {
             }
         }
         let root = pick.of(&roots).filter(|_| pick.next(4) != 0);
-        let (command, action, kind, body) = if let Some(root) = root {
-            let text = format!("item {}", pick.0);
-            let body = encode(&text).unwrap();
-            let action = AppAction::Apply {
-                root,
-                kind: 1,
-                target: None,
-                value: AppValue::Text(text),
-            };
-            ("Apply", action, 1, body)
+        // The peer suite counts originals and changes under these two labels.
+        let (command, kind) = if root.is_some() {
+            ("Apply", 1)
         } else {
-            ("Start", AppAction::Start, 0, Vec::new())
+            ("Start", 0)
         };
-        let body = lalia_proto::app::Body::encode(&body, &[]).unwrap();
-        if matches!(action, AppAction::Start) {
+        let data = pick.0.to_be_bytes().to_vec();
+        let links: Vec<_> = pick
+            .of(&roots)
+            .filter(|id| Some(*id) != root)
+            .into_iter()
+            .collect();
+        let body = app::Body::encode(&data, &links).unwrap();
+        let action = AppAction::Record {
+            root,
+            kind,
+            data,
+            links,
+        };
+        if action.starts() {
             p.node
-                .acknowledge_readers(chat, lalia_node::sync::readers::ReaderKind::Lists)
+                .acknowledge_readers(chat, lalia_node::sync::readers::ReaderKind::Records)
                 .await
                 .unwrap();
         }

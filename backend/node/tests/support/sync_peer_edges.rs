@@ -536,6 +536,9 @@ impl History {
         self.peers[0].fail(0, disk::BROKEN);
         self.post(3 - broken, room, totals).await;
         self.run_out(goal).await;
+        // A clean-up commit after repair would release work before the
+        // hub's own timer. Only this device is about to be repaired.
+        self.files_rest_at(&[&self.peers[0]]).await;
         let stopped = self.peers[0].blockers();
         self.peers[0].mend();
         if stopped.is_empty() {

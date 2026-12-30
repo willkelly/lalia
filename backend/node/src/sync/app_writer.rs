@@ -7,7 +7,7 @@ use crate::{AppFeature, ChatAuthorId, CommandOutcome, CommandRequest};
 pub use lalia_core::sync::EraseRefusal;
 use lalia_core::tx::CommandSource;
 use lalia_features::app::AppCommand;
-pub use lalia_features::app::{AppAction, AppRefuse, AppValue};
+pub use lalia_features::app::{AppAction, AppRefuse};
 use lalia_proto::app::{Cause, Root};
 use lalia_proto::sync_gate::Erase;
 use std::collections::VecDeque;
@@ -97,6 +97,12 @@ struct Usage {
     commits: u64,
 }
 
+impl Usage {
+    fn near_limit(&self) -> bool {
+        self.used >= self.limits.bytes - self.limits.bytes / 5
+    }
+}
+
 impl Rate {
     fn expire(&mut self, now: Instant) {
         while self
@@ -155,10 +161,10 @@ enum Turn {
     Answer(Cleanup, Option<Root>, bool),
 }
 
-enum Save {
-    Plain,
-    Cleanup(usize),
-    Reviewed(Stamp),
+#[derive(Default)]
+struct Save<'a> {
+    page: Option<Stamp>,
+    cleanup: Option<(&'a Applied, &'a [Root])>,
 }
 
 pub struct Cleanup {
@@ -174,7 +180,7 @@ pub struct PressSave {
 
 /// The writer confirmed the cleanup before losing the answer to the save.
 #[derive(Debug, thiserror::Error)]
-#[error("list cleanup committed")]
+#[error("cleanup committed")]
 pub struct CleanupCommitted;
 
 impl<R> Budget<R> {
@@ -268,7 +274,7 @@ impl AccessWatch {
     }
 
     /// One writer per package and channel. Other devices' versions affect
-    /// the native warning at Start, never the writer's channel rights.
+    /// the warning on a new record, never the writer's channel rights.
     pub fn grant_app(&self, chat: AudienceId, package: Vec<u8>, format: u32) -> Result<Arc<Grant>> {
         self.grant_limited(chat, package, format, Limits::DEFAULT)
     }
@@ -446,35 +452,34 @@ impl Grant {
         Ok(())
     }
 
-    /// Keep the read generation from the displayed drawing through the
-    /// writer queue. Resolve a successful Start before another winner can
-    /// displace it. Never follow a receipt on behalf of a revoked grant.
-    pub async fn click_at(
+    /// The host resolved the drawing's handles on this complete records
+    /// page. The writer checks the same revision even without cleanup.
+    /// Supply offers only with signed opt-in. An empty offer still permits
+    /// cleanup proven by an applicable erase. Each command has its own receipt.
+    pub async fn save_visible(
         self: &Arc<Self>,
         reading: u64,
         action_id: String,
         action: AppAction,
-    ) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)> {
-        let (result, root) = self.save_press(reading, action_id, action, false).await?;
-        Ok((result.outcome, root))
-    }
-
-    /// Resolve this page's picker handles. The writer rechecks the page,
-    /// the grant and each exact original after looking for a receipt.
-    pub async fn save_record(
-        self: &Arc<Self>,
-        reading: u64,
-        action_id: String,
         page: &Applied,
-        kind: u32,
-        data: Vec<u8>,
-        handles: &[u32],
-    ) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)> {
-        let (stamp, action) = page.prepare(self.format, kind, data, handles)?;
-        let (result, root, _) = self
-            .submit(reading, action_id, action, Save::Reviewed(stamp))
-            .await?;
-        Ok((result.outcome, root))
+        offers: Option<&[Root]>,
+    ) -> Result<(PressSave, Option<Root>)> {
+        ensure!(
+            matches!(action, AppAction::Record { .. }),
+            "Expected a visible record action"
+        );
+        let save = Save {
+            page: Some(page.stamp(self.format)?),
+            cleanup: offers.map(|ids| (page, ids)),
+        };
+        let (result, root, cleaned) = self.submit(reading, action_id, action, save).await?;
+        Ok((
+            PressSave {
+                outcome: result.outcome,
+                cleaned,
+            },
+            root,
+        ))
     }
 
     /// Only the native editor can submit a change. Hold the exact month
@@ -491,56 +496,12 @@ impl Grant {
             "Expected a dated pane"
         );
         let (stamp, action) = month.prepare(change)?;
-        let (result, root, _) = self
-            .submit(reading, action_id, action, Save::Reviewed(stamp))
-            .await?;
+        let save = Save {
+            page: Some(stamp),
+            cleanup: None,
+        };
+        let (result, root, _) = self.submit(reading, action_id, action, save).await?;
         Ok((result.outcome, root))
-    }
-
-    /// A native press. Only the verified header may opt into automatic
-    /// cleanup. Both commands have independent receipts.
-    pub async fn save_press(
-        self: &Arc<Self>,
-        reading: u64,
-        action_id: String,
-        action: AppAction,
-        cleanup: bool,
-    ) -> Result<(PressSave, Option<Root>)> {
-        self.save_press_with(reading, action_id, action, cleanup.then_some(65_536))
-            .await
-    }
-
-    pub(super) async fn save_press_with(
-        self: &Arc<Self>,
-        reading: u64,
-        action_id: String,
-        action: AppAction,
-        evidence_limit: Option<usize>,
-    ) -> Result<(PressSave, Option<Root>)> {
-        ensure!(
-            (evidence_limit.is_none() || self.format == 1)
-                && match &action {
-                    AppAction::Record { root, links, .. } => root.is_none() && links.is_empty(),
-                    AppAction::Erase(_) => false,
-                    AppAction::Start | AppAction::Apply { .. } => true,
-                },
-            "Expected an ordinary press"
-        );
-        let (result, root, cleaned) = self
-            .submit(
-                reading,
-                action_id,
-                action,
-                evidence_limit.map_or(Save::Plain, Save::Cleanup),
-            )
-            .await?;
-        Ok((
-            PressSave {
-                outcome: result.outcome,
-                cleaned,
-            },
-            root,
-        ))
     }
 
     /// One grant, one receipt, one permanently retained signed record.
@@ -551,9 +512,14 @@ impl Grant {
         action_id: String,
         targets: Vec<Root>,
     ) -> Result<Cleanup> {
-        self.submit(reading, action_id, AppAction::Erase(targets), Save::Plain)
-            .await
-            .map(|(result, _, _)| result)
+        self.submit(
+            reading,
+            action_id,
+            AppAction::Erase(targets),
+            Save::default(),
+        )
+        .await
+        .map(|(result, _, _)| result)
     }
 
     async fn submit(
@@ -561,7 +527,7 @@ impl Grant {
         reading: u64,
         action_id: String,
         action: AppAction,
-        save: Save,
+        save: Save<'_>,
     ) -> Result<(Cleanup, Option<Root>, bool)> {
         let refuse = |why| {
             Ok((
@@ -595,20 +561,13 @@ impl Grant {
         if self.count(&node, reading).is_err() {
             return refuse(AppRefuse::Unavailable);
         }
-        let near = || {
-            let usage = self.usage.lock().unwrap();
-            usage.used >= usage.limits.bytes - usage.limits.bytes / 5
-        };
-        // A failed or incomplete scan costs this press only its cleanup.
-        let (evidence_limit, page_stamp) = match save {
-            Save::Cleanup(limit) => (Some(limit), None),
-            Save::Reviewed(stamp) => (None, Some(stamp)),
-            Save::Plain => (None, None),
-        };
-        let mut plan = evidence_limit
-            .filter(|_| near() && self.reading() == Some(reading))
-            .and_then(|limit| {
-                node.list_cleanup(self.chat, &self.package, limit, || {
+        // A failed lookup costs this press only its cleanup. Never renew
+        // the revision under which the package made its offers.
+        let mut plan = save
+            .cleanup
+            .filter(|_| self.reading() == Some(reading) && self.usage.lock().unwrap().near_limit())
+            .and_then(|(page, offers)| {
+                page.cleanup(&node, self.chat, &self.package, self.format, offers, || {
                     self.reading() == Some(reading)
                 })
                 .ok()
@@ -621,11 +580,11 @@ impl Grant {
             };
             let reserved = self.rate.lock().unwrap().reserve(Instant::now());
             // The writer settles the reservation even if the caller goes away.
-            // A stale plan costs only the cleanup. Never plan it a second time.
+            // Never renew a cleanup plan, even if the count must be refreshed.
             let grant = self.clone();
             let plan = plan.take();
             // A recount never renews the displayed page's authority.
-            let page_stamp = page_stamp.clone();
+            let page_stamp = save.page.clone();
             let turn = node
                 .input_at(place, move |s| {
                     grant.turn(s, reading, request, plan, page_stamp.as_ref(), reserved)
@@ -656,10 +615,14 @@ impl Grant {
         let mut cleaned = false;
         // Only a different history can send this press back. None
         // means an impossible credit; keep that refusal definitive.
-        let counted = self.usage.lock().unwrap().counted;
+        let usage = self.usage.lock().unwrap();
+        let counted = usage.counted;
+        let near = usage.near_limit();
+        drop(usage);
         let stale = counted.is_some_and(|token| token != s.store.app_history_token(self.chat));
-        let plan =
-            plan.filter(|p| !stale && reserved.is_ok() && p.current(s, self.chat).unwrap_or(false));
+        let plan = plan.filter(|p| {
+            near && !stale && reserved.is_ok() && p.current(s, self.chat).unwrap_or(false)
+        });
         let result = (|| {
             if stale || plan.is_some() || page_stamp.is_some() {
                 // Check the receipt before recounting, erasing or
@@ -683,11 +646,11 @@ impl Grant {
                     }
                 }
             }
-            if let Some(plan) = plan {
-                if request.command.action.starts()
-                    && s.reader_warning(self.chat, readers::ReaderKind::Lists)?
-                        .ask()
-                {
+            let kind = page_stamp.map_or(readers::ReaderKind::Records, |stamp| stamp.warning);
+            if let Some(plan) = plan
+                && self.keeps_originals(s, &request.command.action, &plan)?
+            {
+                if request.command.action.starts() && s.reader_warning(self.chat, kind)?.ask() {
                     return Ok((
                         CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Readers)),
                         None,
@@ -706,10 +669,7 @@ impl Grant {
                     let charge = result.as_ref().ok().and_then(|(_, charge)| *charge);
                     self.finish(charge, s.store.app_history_token(self.chat));
                     if let Some(charge) = charge {
-                        ensure!(
-                            charge.removed == u64::try_from(bytes)?,
-                            "List space changed"
-                        );
+                        ensure!(charge.removed == u64::try_from(bytes)?, "App space changed");
                     }
                     let (outcome, _) = result?;
                     if matches!(
@@ -727,10 +687,7 @@ impl Grant {
                 &request,
                 reserved,
                 reading,
-                Write::Requested(
-                    &mut refused,
-                    page_stamp.map_or(readers::ReaderKind::Lists, |stamp| stamp.warning),
-                ),
+                Write::Requested(&mut refused, kind),
             )
         })();
         if reserved.is_ok() {
@@ -738,7 +695,7 @@ impl Grant {
             self.finish(bytes, s.store.app_history_token(self.chat));
         }
         // Preserve the first receipt even when the second command or
-        // the lookup of its Start cannot return an answer.
+        // the lookup of its original cannot return an answer.
         let failed = |error: anyhow::Error| {
             if cleaned {
                 error.context(CleanupCommitted)
@@ -782,6 +739,53 @@ impl Grant {
         Ok(Turn::Answer(Cleanup { outcome, refused }, started, cleaned))
     }
 
+    // The record transaction resolves the originals again after cleanup.
+    // Before spending a separate commit, check that each is still an
+    // exact original and that this erase cannot invalidate the press.
+    fn keeps_originals(
+        &self,
+        s: &mut State,
+        action: &AppAction,
+        plan: &app_reader::pool::Plan,
+    ) -> Result<bool> {
+        let AppAction::Record { root, links, .. } = action else {
+            return Ok(false);
+        };
+        if root.is_some_and(|id| links.contains(&id)) {
+            return Ok(false);
+        }
+        for &id in root.iter().chain(links) {
+            if id.audience != self.chat
+                || plan.entries.iter().any(|(target, _)| *target == id)
+                || s.store.sync()?.winner(self.chat, id.device, id.event)? != Some(id.hash)
+            {
+                return Ok(false);
+            }
+            let key = lalia_contract::default_item_key(id.device, id.event);
+            let (page, whole) =
+                s.window_page::<AppFeature>(self.chat, Some(&key), WindowPart::Newest, 1)?;
+            let [lalia_contract::WindowRow::Item { view, .. }] = page.rows.as_slice() else {
+                return Ok(false);
+            };
+            let Ok(item) = lalia_proto::wire::decode::<crate::AppItem>(&view.data) else {
+                return Ok(false);
+            };
+            if !whole
+                || item.root.is_some()
+                || item.package.as_slice() != self.package
+                || (Some(id) == *root && item.format != self.format)
+                || item
+                    .body
+                    .as_ref()
+                    .and_then(|b| app_reader::Body::read(b))
+                    .is_none()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn write(
         self: &Arc<Self>,
         s: &mut State,
@@ -797,13 +801,13 @@ impl Grant {
             && request.command.package == self.package
             && request.command.format == self.format
             && s.can_save(self.chat)?;
-        // A reader can join between the displayed Start and its turn on
+        // A reader can join between the displayed action and its turn on
         // the writer. Ask in the new frame; an earlier receipt still wins.
-        // Format numbers are scoped to a package. A list can also have
-        // a second format without becoming a dated pane.
+        // Format numbers are scoped to a package. Only the native dated
+        // editor supplies a dated stamp.
         let kind = match &write {
             Write::Requested(_, kind) => *kind,
-            Write::Automatic => readers::ReaderKind::Lists,
+            Write::Automatic => readers::ReaderKind::Records,
         };
         let warn =
             current && request.command.action.starts() && s.reader_warning(self.chat, kind)?.ask();
@@ -902,6 +906,24 @@ mod observe {
     use super::*;
 
     impl Grant {
+        /// Test actors supply exact original IDs without opening a page.
+        /// The writer resolves them and checks the grant as for a visible save.
+        pub async fn click_at(
+            self: &Arc<Self>,
+            reading: u64,
+            action_id: String,
+            action: AppAction,
+        ) -> Result<(CommandOutcome<AppRefuse>, Option<Root>)> {
+            ensure!(
+                matches!(action, AppAction::Record { .. }),
+                "Expected a record"
+            );
+            let (result, root, _) = self
+                .submit(reading, action_id, action, Save::default())
+                .await?;
+            Ok((result.outcome, root))
+        }
+
         pub fn recount_observed(self: &Arc<Self>, closed: impl FnOnce()) -> Result<()> {
             let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
             let reading = self.reading().context("Lost permission")?;
@@ -913,7 +935,10 @@ mod observe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::{input_tests, relays::tests::peers};
+    use crate::sync::{
+        input_tests::{self, original},
+        relays::tests::peers,
+    };
 
     async fn installed(path: &std::path::Path) -> (Arc<Node>, Arc<Grant>) {
         let node = input_tests::open(path).await;
@@ -931,14 +956,14 @@ mod tests {
         let grant = node
             .watch_access()
             .unwrap()
-            .grant_app(chat, [[7; 32].as_slice(), b"list"].concat(), 1)
+            .grant_app(chat, [[7; 32].as_slice(), b"board"].concat(), 1)
             .unwrap();
         (node, grant)
     }
 
     async fn start(grant: &Arc<Grant>, id: &str) -> Root {
         let (outcome, root) = grant
-            .click_at(grant.reading().unwrap(), id.into(), AppAction::Start)
+            .click_at(grant.reading().unwrap(), id.into(), original())
             .await
             .unwrap();
         assert!(
@@ -1028,7 +1053,7 @@ mod tests {
                 tokio::join!(
                     biased;
                     queued.erase_at(reading, "erase".into(), vec![root]),
-                    queued.save_press(reading, "new".into(), AppAction::Start, true),
+                    queued.click_at(reading, "new".into(), original()),
                 )
             })
             .await
@@ -1042,26 +1067,21 @@ mod tests {
         ));
         assert!(node.record(root.audience, root.hash).unwrap().is_none());
         let (answer, created) = save.unwrap();
-        assert!(!answer.cleaned);
         assert!(
             matches!(
-                answer.outcome,
+                answer,
                 CommandOutcome::Done {
                     replayed: false,
                     ..
                 }
             ),
-            "{:?}",
-            answer.outcome
+            "{answer:?}"
         );
         let (again, replay) = grant
-            .save_press(reading, "new".into(), AppAction::Start, true)
+            .click_at(reading, "new".into(), original())
             .await
             .unwrap();
-        assert!(matches!(
-            again.outcome,
-            CommandOutcome::Done { replayed: true, .. }
-        ));
+        assert!(matches!(again, CommandOutcome::Done { replayed: true, .. }));
         assert!(created.is_some());
         assert_eq!(replay, created);
         check_charges(&node, &grant, 3);
@@ -1086,7 +1106,7 @@ mod tests {
                 tokio::join!(
                     biased;
                     queued.erase_at(reading, "free".into(), batch),
-                    queued.click_at(reading, "fits".into(), AppAction::Start),
+                    queued.click_at(reading, "fits".into(), original()),
                 )
             })
             .await
@@ -1179,11 +1199,11 @@ mod tests {
                         })?;
                         Ok(())
                     }),
-                    queued.click_at(reading, "first".into(), AppAction::Start),
+                    queued.click_at(reading, "first".into(), original()),
                     caller.apply_roster(archived),
-                    queued.click_at(reading, "blocked".into(), AppAction::Start),
+                    queued.click_at(reading, "blocked".into(), original()),
                     caller.apply_roster(roster(3)),
-                    queued.click_at(reading, "new".into(), AppAction::Start),
+                    queued.click_at(reading, "new".into(), original()),
                 )
             })
             .await
@@ -1214,7 +1234,7 @@ mod tests {
         check_charges(&node, &grant, 0);
         grant.allow_more(Limits::DEFAULT).unwrap();
         let (saved, _) = grant
-            .click_at(reading, "again".into(), AppAction::Start)
+            .click_at(reading, "again".into(), original())
             .await
             .unwrap();
         assert!(matches!(

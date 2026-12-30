@@ -22,7 +22,7 @@ fn main() -> std::io::Result<()> {
                 io::stdin().read_exact(&mut byte)?;
                 return io::stdout().write_all(b"E");
             }
-            "refused" => return io::stdout().write_all(b"R"),
+            "refused" => return io::stdout().write_all(b"S"),
             "failed" => return Ok(()),
             _ => {}
         }
@@ -50,9 +50,11 @@ fn main() -> std::io::Result<()> {
             prepared.start(include_bytes!("../friends.wat")).err(),
             Some("The worker startup deadline expired.")
         );
-        let mut worker = Worker::start(&exe, &[])?;
+        let mut worker = Worker::start(&exe, b"C")?;
         let deadline = Instant::now() + Duration::from_secs(5);
-        let facts = worker.filter(String::new(), false, false, deadline)?;
+        let reply = worker.draw(vec![0x80], deadline)?;
+        assert_eq!(reply.len(), 1);
+        let facts = reply[0];
         assert_ne!(facts & 1, 0, "inherited environment");
         assert_ne!(facts & 2, 0, "wrong working directory");
         assert_ne!(facts & 4, 0, "stderr is not the null device");
@@ -71,16 +73,16 @@ fn main() -> std::io::Result<()> {
         | (u8::from(read_link("/proc/self/fd/2")? == Path::new("/dev/null")) << 2)
         | (u8::from(pipes) << 3);
 
-    // Answer only the empty component and one empty message.
+    // Answer only the stand-in component and one empty array.
     let mut request = [0; 5];
     io::stdout().write_all(b"A")?;
     io::stdout().flush()?;
-    io::stdin().read_exact(&mut request[..4])?;
-    assert_eq!(request, [0; 5]);
-    io::stdout().write_all(b"R")?;
+    io::stdin().read_exact(&mut request)?;
+    assert_eq!(request, [1, 0, 0, 0, b'C']);
+    io::stdout().write_all(b"S")?;
     io::stdout().flush()?;
     io::stdin().read_exact(&mut request)?;
-    assert_eq!(request, [0; 5]);
-    io::stdout().write_all(&[facts])?;
+    assert_eq!(request, [1, 0, 0, 0, 0x80]);
+    io::stdout().write_all(&[1, 0, 0, 0, facts])?;
     io::stdout().flush()
 }

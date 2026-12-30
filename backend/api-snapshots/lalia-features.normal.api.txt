@@ -169,19 +169,14 @@
   variant lalia_features::PersonalRefuse::Encoding
   variant lalia_features::PollPart::Close
   variant lalia_features::PollPart::Vote(lalia_proto::chat::AuthorId)
-  variant lalia_features::app::AppAction::Apply { root: lalia_proto::app::Root, kind: u32, target: Option<Box<lalia_proto::app::Root>>, value: AppValue }
   variant lalia_features::app::AppAction::Erase(Vec<lalia_proto::app::Root>)
   variant lalia_features::app::AppAction::Record { root: Option<lalia_proto::app::Root>, kind: u32, data: Vec<u8>, links: Vec<lalia_proto::app::Root> }
-  variant lalia_features::app::AppAction::Start
   variant lalia_features::app::AppRefuse::Full
   variant lalia_features::app::AppRefuse::Invalid
   variant lalia_features::app::AppRefuse::Limited
   variant lalia_features::app::AppRefuse::Readers
   variant lalia_features::app::AppRefuse::TooLarge
   variant lalia_features::app::AppRefuse::Unavailable
-  variant lalia_features::app::AppValue::Checked(bool)
-  variant lalia_features::app::AppValue::None
-  variant lalia_features::app::AppValue::Text(String)
   variant lalia_features::chat::ChatCommand::Close { target: lalia_proto::chat::MessageRef, closed: bool }
   variant lalia_features::chat::ChatCommand::Delete { target: lalia_proto::chat::MessageRef, for_good: bool }
   variant lalia_features::chat::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview>, origin: Option<Box<lalia_proto::origin::Changing>>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, base: Option<[u8; 32]> }
@@ -245,7 +240,6 @@ impl Clone for lalia_features::app::AppAction
 impl Clone for lalia_features::app::AppCommand
 impl Clone for lalia_features::app::AppItem
 impl Clone for lalia_features::app::AppRefuse
-impl Clone for lalia_features::app::AppValue
 impl Clone for lalia_features::chat::ChatCommand
 impl Clone for lalia_features::chat::ChatItemData
 impl Clone for lalia_features::chat::ChatItemState
@@ -296,7 +290,6 @@ impl Debug for lalia_features::app::AppAction
 impl Debug for lalia_features::app::AppCommand
 impl Debug for lalia_features::app::AppItem
 impl Debug for lalia_features::app::AppRefuse
-impl Debug for lalia_features::app::AppValue
 impl Debug for lalia_features::chat::ChatCommand
 impl Debug for lalia_features::chat::ChatItemData
 impl Debug for lalia_features::chat::ChatItemState
@@ -377,7 +370,6 @@ impl Eq for lalia_features::app::AppAction
 impl Eq for lalia_features::app::AppCommand
 impl Eq for lalia_features::app::AppItem
 impl Eq for lalia_features::app::AppRefuse
-impl Eq for lalia_features::app::AppValue
 impl Eq for lalia_features::chat::ChatCommand
 impl Eq for lalia_features::chat::ChatItemData
 impl Eq for lalia_features::chat::ChatItemState
@@ -429,7 +421,6 @@ impl PartialEq for lalia_features::app::AppAction
 impl PartialEq for lalia_features::app::AppCommand
 impl PartialEq for lalia_features::app::AppItem
 impl PartialEq for lalia_features::app::AppRefuse
-impl PartialEq for lalia_features::app::AppValue
 impl PartialEq for lalia_features::chat::ChatCommand
 impl PartialEq for lalia_features::chat::ChatItemData
 impl PartialEq for lalia_features::chat::ChatItemState
@@ -471,7 +462,6 @@ impl StructuralPartialEq for lalia_features::app::AppAction
 impl StructuralPartialEq for lalia_features::app::AppCommand
 impl StructuralPartialEq for lalia_features::app::AppItem
 impl StructuralPartialEq for lalia_features::app::AppRefuse
-impl StructuralPartialEq for lalia_features::app::AppValue
 impl StructuralPartialEq for lalia_features::chat::ChatCommand
 impl StructuralPartialEq for lalia_features::chat::ChatItemData
 impl StructuralPartialEq for lalia_features::chat::ChatItemState
@@ -492,7 +482,6 @@ impl StructuralPartialEq for lalia_features::poll::PollPart
 impl StructuralPartialEq for lalia_features::poll::PollView
 pub const lalia_features::ChatFeature::EDIT: usize
 pub const lalia_features::MENTION_LIMIT: usize
-pub const lalia_features::app::AppAction::RENAME: u32
 pub const lalia_features::chat::ChatFeature::EDIT: usize
 pub const lalia_features::chat::MAX_REACTION_BYTES: usize
 pub const lalia_features::chat::MENTION_LIMIT: usize
@@ -508,7 +497,6 @@ pub enum lalia_features::PersonalRefuse
 pub enum lalia_features::PollPart
 pub enum lalia_features::app::AppAction
 pub enum lalia_features::app::AppRefuse
-pub enum lalia_features::app::AppValue
 pub enum lalia_features::chat::ChatCommand
 pub enum lalia_features::chat::ChatRefuse
 pub enum lalia_features::folders::FoldersCommand
@@ -527,12 +515,8 @@ pub fn lalia_features::feature(label: lalia_proto::sync_gate::FeatureLabel) -> O
 pub lalia_features::ChatFeature::fn edit_names(payload: &[u8], me: MemberId) -> Result<Option<bool>, WireError>
 pub lalia_features::ChatItemState::fn visible_reactions(self: &Self) -> BTreeMap<String, BTreeSet<AuthorId>>
 pub lalia_features::PollView::fn tally(self: &Self) -> Vec<u32>
-pub lalia_features::app::AppAction::fn rename(root: Root, name: String) -> Option<Self>
 pub lalia_features::app::AppAction::fn starts(self: &Self) -> bool
-pub lalia_features::app::AppAction::fn titled(name: String) -> Option<Self>
-pub lalia_features::app::AppAction::fn valid_title(name: &str) -> bool
 pub lalia_features::app::AppCommand::fn body(self: &Self) -> Result<Vec<u8>, AppRefuse>
-pub lalia_features::app::AppValue::fn read(bytes: &[u8]) -> Option<(Option<Root>, Self)>
 pub lalia_features::chat::ChatFeature::fn edit_names(payload: &[u8], me: MemberId) -> Result<Option<bool>, WireError>
 pub lalia_features::chat::ChatItemState::fn visible_reactions(self: &Self) -> BTreeMap<String, BTreeSet<AuthorId>>
 pub lalia_features::notes::tree::Entry::fn change(key: MessageRef, change: &'a Change) -> Self

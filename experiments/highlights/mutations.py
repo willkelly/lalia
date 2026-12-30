@@ -19,7 +19,7 @@ import planted
 
 POLICY = Path("extension_points.rs")
 GUEST = Path("friends.wat")
-LIST = Path("list.wat")
+LIST = Path("reducing-list.wat")
 GUEST_TEST = Path("tests/guest.rs")
 PIPE = Path("pipe.rs")
 MARK = Path("tests/marks.rs")
@@ -31,6 +31,7 @@ REVIEW = Path("review.rs")
 DESCRIPTION = Path("description.rs")
 CONSENT = Path("consent.rs")
 DRAWING = Path("extensions/drawing.rs")
+WIRE = Path("extensions/drawing/wire.rs")
 REDUCTION = Path("extensions/drawing/reduction.rs")
 
 # Name, file, unique source fragment, replacement, expected failed assertion.
@@ -236,16 +237,16 @@ CONSENTS = [
     ("repeat-pane", DRAWING, "self.revision == action.revision", "true", "duplicate submit"),
     ("blurred-pane", DRAWING, "self.view.is_some_and(|v| v.focused)", "true", "blurred"),
     ("keep-hidden-pane", DRAWING, "self.view = view;", "if view.is_some() { self.view = view; }", "hidden"),
-    ("long-label", DRAWING, "label.len() > TEXT", "false", "text bound"),
+    ("long-label", WIRE, "label.len() > 1024", "false", "text bound"),
     ("wrong-target", DRAWING, "!ids.contains(&target)", "false", "bad leaf"),
-    ("reject-unreadable", REDUCTION, "for op in changes {",
-     "for op in changes { if let Some(bytes) = op.item.body.as_deref() { body(bytes)?; }",
+    ("reject-unreadable", REDUCTION, "self.records\n            .extend(",
+     "if changes.iter().any(|op| op.item.body.as_deref().is_some_and(|body| lalia_node::sync::app_reader::Body::read(body).is_none())) { return Err(Error::Invalid); } self.records.extend(",
      "unreadable target"),
-    ("reject-oversized", REDUCTION, "for op in changes {",
-     "for op in changes { if op.item.body.is_none() { return Err(Error::TooMuch); }",
+    ("reject-oversized", REDUCTION, "self.records\n            .extend(",
+     "if changes.iter().any(|op| op.item.body.is_none()) { return Err(Error::TooMuch); } self.records.extend(",
      "oversized target"),
-    ("many-leaves", DRAWING, "total + n > 256", "total + n > 264", "total"),
-    ("short-reply", DRAWING, "bytes.len() > 64 << 10", "bytes.len() >= 64 << 10", "edge.len() <= 65536"),
+    ("many-leaves", WIRE, "total + n > 256", "total + n > 264", "total"),
+    ("short-reply", WIRE, "bytes.len() > 64 << 10", "bytes.len() >= 64 << 10", "edge.len() <= 65536"),
     ("drop-kind", DRAWING, "insert(key, (role, kind, target))", "insert(key, (role, 0, target))", "shown.enabled, expected.enabled"),
     ("other-example", CONSENT, "copy.pin.as_slice() == example.as_ref()",
      "copy.pin[..31] == example.as_ref()[..31]", "unreviewed bytes"),
@@ -325,9 +326,9 @@ TRIAL = [
     ("missed-fault", POLICY, "self.report.failed += 1;", "", "p.report.failed"),
     ("skip-last-match", GUEST, "i32.lt_u", "i32.le_u", "text.contains"),
     ("prefix-only", GUEST, "(br $scan)", "(br $done)", "text.contains"),
-    ("skip-set", LIST, "(local.get $kind) (i32.const 2)", "(local.get $kind) (i32.const 9)",
+    ("skip-set", LIST, "(if (i32.eq (local.get $kind) (i32.const 2)", "(if (i32.eq (local.get $kind) (i32.const 9)",
      "shown(0xf5)"),
-    ("skip-remove", LIST, "(local.get $kind) (i32.const 3)", "(local.get $kind) (i32.const 9)",
+    ("skip-remove", LIST, "(if (i32.eq (local.get $kind) (i32.const 3)", "(if (i32.eq (local.get $kind) (i32.const 9)",
      "13, 3, 10, 0xf6"),
     ("read-oversize", PIPE, "!sizes.contains(&n)", "n < *sizes.start()", "length check"),
     ("accept-empty", PIPE, "!sizes.contains(&n)", "n > *sizes.end()", "length check"),
@@ -499,7 +500,7 @@ def consents():
             f'pub(super) const HEADER: &str = include_str!({header});'
             f'pub(super) const FRIENDS: &str = include_str!({guest});' + '}')
     src = ROOT / "backend/api/src/api"
-    drawing = {p: (src / p).read_text() for p in (DRAWING, REDUCTION, Path("extension_window.rs"))}
+    drawing = {p: (src / p).read_text() for p in (DRAWING, REDUCTION, WIRE, Path("extension_window.rs"))}
     controls = {
         CONSENT: ("control", body, files),
         # libtest matches substrings. Every fault also has a drawing:: module.
@@ -513,7 +514,7 @@ def trial():
     worker, = (row["executable"] for row in rows
                if row["target"]["name"] == "lalia-highlight-worker" and not row["profile"]["test"])
     sources = {POLICY: (ROOT / "backend/api/src/api" / POLICY).read_text()}
-    guest = {f: (HERE / f).read_text() for f in (GUEST, GUEST_TEST, LIST, Path("reducing-list.wat"))}
+    guest = {f: (HERE / f).read_text() for f in (GUEST, GUEST_TEST, LIST)}
     controls = {
         POLICY: ("control", "mod extension_points;", sources),
         GUEST: ("example", "mod tests { mod guest; }", guest),

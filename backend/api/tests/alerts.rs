@@ -1170,9 +1170,8 @@ mod trial {
             ..raise
         };
         let film = (raise, FRIENDS.as_bytes());
-        let quiet = FRIENDS.replace("(i32.const 3))", "(i32.const 1))");
+        let quiet = include_str!("../../../experiments/highlights/quiet.wat");
         let veto = (suppress, quiet.as_bytes());
-        let trap = FRIENDS.replace("(block $done", "unreachable (block $done");
         let start =
             |bindings: &[(highlight::Grant, &[u8])]| App::compare_highlights(id, &worker, bindings);
         assert!(start(&[film, (other, film.1)]).is_err());
@@ -1196,7 +1195,8 @@ mod trial {
             );
             assert_eq!(r.providers.iter().map(|p| p.highlighted).sum::<usize>(), 1);
         }
-        start(&[(suppress, trap.as_bytes()), film]).unwrap();
+        // The first provider returns a mark without permission to raise.
+        start(&[(suppress, film.1), film]).unwrap();
         for _ in 0..4 {
             w.post(w.mira, 0, ("film", false), Way::Plain);
         }
@@ -1549,9 +1549,9 @@ mod trial {
     fn suppression_is_advisory_and_needs_its_own_grant() {
         let mut w = World::new();
         w.look(0);
-        let guest = FRIENDS.replace("(i32.const 3))", "(i32.const 1))");
+        let guest = include_str!("../../../experiments/highlights/quiet.wat");
         for allow in [true, false] {
-            let id = begin(&w, &guest, true, allow);
+            let id = begin(&w, guest, true, allow);
             for _ in 0..4 {
                 w.post(w.mira, 0, ("@will test film", true), Way::Plain);
             }

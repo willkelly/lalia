@@ -284,7 +284,9 @@ impl History {
                 if app(screens).is_some() {
                     // A click on the same app changes nothing. If it is heard
                     // after the break, it starts the recording again.
-                    voice.heard_clicks(node).await;
+                    if let Some(heard) = voice.same_app.take() {
+                        worker::waits("the same app choice", heard).await.unwrap();
+                    }
                     voice.recorder = None;
                     voice.told(vec![Notice::ShareSoundFailed]);
                     voice::saw(seen, "recording broke");
@@ -342,6 +344,7 @@ impl History {
         share.chosen = true;
         let old = share.sound.map(|s| s.app);
         if old == app || before.is_none() {
+            voice.same_app = Some(node.voice().clicks_heard());
             return;
         }
         voice::saw(
@@ -633,24 +636,19 @@ fn a_click_on_the_same_app_starts_a_recording_only_after_a_break() {
             // Withhold the answer even if the driver already heard the click.
             h.act_voice(0, click, &mut seen).await;
             {
-                let view = &mut h.peers[0].voice.view;
-                let before = view.borrow().clone();
-                let (release, held) = tokio::sync::watch::channel(before.clone());
-                let mut real = std::mem::replace(view, held);
+                let voice = &mut h.peers[0].voice;
+                let view = voice.view.clone();
+                let (release, held) = tokio::sync::oneshot::channel();
+                let answer = voice.same_app.replace(held).expect("same app click");
                 let mut breaks = Box::pin(h.act_screen(0, Act::Breaks, &mut seen));
                 let mut cx = Context::from_waker(Waker::noop());
                 let waiting = breaks.as_mut().poll(&mut cx).is_pending();
                 assert!(waiting, "break passed the click");
                 assert!(word.has_changed().is_ok(), "recorder dropped before click");
-                let answer = real.wait_for(|v| v.volumes != before.volumes);
-                let heard = worker::waits("same app click", answer)
-                    .await
-                    .unwrap()
-                    .clone();
-                assert_eq!(shown(&heard), playing, "click before break");
-                release.send_replace(heard);
+                worker::waits("same app click", answer).await.unwrap();
+                assert_eq!(shown(&view.borrow()), playing, "click before break");
+                release.send(()).unwrap();
                 breaks.await;
-                h.peers[0].voice.view = real;
             }
 
             let failed = Some((1, Notice::ShareSoundFailed));

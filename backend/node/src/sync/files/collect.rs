@@ -5,6 +5,7 @@
 //! only after that.
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::io;
 
 use iroh_blobs::Hash;
 use iroh_blobs::store::{GcConfig, ProtectOutcome};
@@ -1006,17 +1007,18 @@ impl Files {
         let recent = self.recent(node).await?;
         let asked = node.input(move |s| Ok((recent.may_go(s)?, s.store.file_limit()?)));
         let (may_go, limit) = asked.await?;
-        if lacks <= may_go {
+        let why = if lacks <= may_go {
             locked(&self.view).collection.chosen = needed;
-            anyhow::bail!(
-                "Not enough room yet. Other files are given up for it. Choose it again in a minute."
-            );
-        }
-        let why = NoRoom {
-            missing: lacks - may_go,
-            no_limit: limit.is_none(),
+            "Not enough room yet. Other files are given up for it. Choose it again in a minute."
+                .to_owned()
+        } else {
+            NoRoom {
+                missing: lacks - may_go,
+                no_limit: limit.is_none(),
+            }
+            .words("add")
         };
-        anyhow::bail!(why.words("add"));
+        Err(io::Error::new(ErrorKind::StorageFull, why).into())
     }
 
     /// What is free on the disk. A system that does not say it lets the write

@@ -69,17 +69,6 @@ impl App {
 }
 
 impl App {
-    pub(super) fn saved_volume(&self, member: u8) -> Option<u8> {
-        use lalia_proto::ids::MemberId;
-        use rusqlite::OptionalExtension;
-
-        let sql = "SELECT v FROM meta WHERE k='voice_volumes'";
-        let row = self.store.query_row(sql, [], |r| r.get::<_, Vec<u8>>(0));
-        let bytes = row.optional().unwrap()?;
-        let volumes: BTreeMap<MemberId, u8> = minicbor::decode(&bytes).unwrap();
-        volumes.get(&seed_member(member)).copied()
-    }
-
     pub(super) fn page(&self, r: Room, feature: FeatureLabel) -> &WindowPage {
         &self.pages[&r].1[&feature]
     }

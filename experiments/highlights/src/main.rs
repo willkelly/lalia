@@ -12,8 +12,6 @@ use std::io::{self, Read, Write};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 
-wasmtime::component::bindgen!({ path: "highlight.wit" });
-wasmtime::component::bindgen!({ path: "drawing.wit" });
 wasmtime::component::bindgen!({ path: "reducing.wit" });
 
 fn fresh(engine: &Engine) -> wasmtime::Result<Store<StoreLimits>> {
@@ -31,43 +29,31 @@ fn fresh(engine: &Engine) -> wasmtime::Result<Store<StoreLimits>> {
     Ok(store)
 }
 
-enum Pane {
-    Drawing(DrawingPre<StoreLimits>),
-    Reducing(ReducingPre<StoreLimits>),
-}
-
-fn drawings(
+fn turns(
     engine: &Engine,
-    pre: Pane,
+    pre: ReducingPre<StoreLimits>,
     input: &mut impl Read,
     output: &mut impl Write,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let reducing = matches!(pre, Pane::Reducing(_));
-    output.write_all(if reducing { b"S" } else { b"D" })?;
+    output.write_all(b"S")?;
     output.flush()?;
     let mut size = [0; 4];
     while input.read(&mut size[..1])? != 0 {
         input.read_exact(&mut size[1..])?;
         let size = u32::from_le_bytes(size);
-        let flag = if reducing { size & pipe::REDUCING } else { 0 };
-        let bytes = pipe::frame(input, size ^ flag, 1..=pipe::REQUEST)?;
+        let bytes = pipe::frame(input, size & !pipe::REDUCING, 1..=pipe::REQUEST)?;
         let mut store = fresh(engine)?;
         // Wasmtime charges one unit per u8 before allocating the result.
         // Take the owned copy before the guest's post-return frees it.
         store.set_hostcall_fuel(pipe::REPLY);
-        let data = match &pre {
-            Pane::Drawing(p) => p.instantiate(&mut store)?.call_draw(&mut store, &bytes)?,
-            Pane::Reducing(p) => {
-                let guest = p.instantiate(&mut store)?;
-                if flag != 0 {
-                    guest.call_reduce(&mut store, &bytes)?
-                } else {
-                    guest.call_draw(&mut store, &bytes)?
-                }
-            }
+        let guest = pre.instantiate(&mut store)?;
+        let data = if size & pipe::REDUCING != 0 {
+            guest.call_reduce(&mut store, &bytes)?
+        } else {
+            guest.call_draw(&mut store, &bytes)?
         };
         if !(1..=pipe::REPLY).contains(&data.len()) {
-            return Err("bad drawing length".into());
+            return Err("bad reply length".into());
         }
         output.write_all(&u32::try_from(data.len())?.to_le_bytes())?;
         output.write_all(&data)?;
@@ -86,12 +72,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     output.flush()?;
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
-    let size = u32::from_le_bytes(size);
-    let mode = size & (pipe::DRAWING | pipe::REDUCING);
-    if mode == (pipe::DRAWING | pipe::REDUCING) {
-        return Err("bad mode".into());
-    }
-    let bytes = pipe::frame(&mut input, size ^ mode, 1..=pipe::COMPONENT)?;
+    let bytes = pipe::frame(&mut input, u32::from_le_bytes(size), 1..=pipe::COMPONENT)?;
     let mut config = Config::new();
     config
         .target("pulley64")?
@@ -107,43 +88,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Err("imports forbidden".into());
     }
     let linker = Linker::<StoreLimits>::new(&engine);
-    let pre = linker.instantiate_pre(&component)?;
-    if mode != 0 {
-        let pane = if mode == pipe::REDUCING {
-            Pane::Reducing(ReducingPre::new(pre)?)
-        } else {
-            Pane::Drawing(DrawingPre::new(pre)?)
-        };
-        return drawings(&engine, pane, &mut input, &mut output);
-    }
-    let pre = HighlightPre::new(pre)?;
-    output.write_all(b"R")?;
-    output.flush()?;
-    let mut tag = [0];
-    while input.read(&mut tag)? != 0 {
-        let [flags] = tag;
-        if flags > 3 {
-            return Err("bad flags".into());
-        }
-        let mut length = [0; 4];
-        input.read_exact(&mut length)?;
-        let bytes = pipe::frame(&mut input, u32::from_le_bytes(length), 0..=(256 << 10) - 5)?;
-        let text = String::from_utf8(bytes)?;
-        let mut store = fresh(&engine)?;
-        let answer = pre
-            .instantiate(&mut store)
-            .and_then(|guest| guest.call_filter(&mut store, &text, flags & 1 != 0, flags & 2 != 0));
-        let code = match answer {
-            Ok(Advice::Abstain) => 0,
-            Ok(Advice::Suppress) => 1,
-            Ok(Advice::Notify) => 2,
-            Ok(Advice::Highlight(Class::Friends)) => 3,
-            Err(_) => 255,
-        };
-        output.write_all(&[code])?;
-        output.flush()?;
-    }
-    Ok(())
+    let pre = ReducingPre::new(linker.instantiate_pre(&component)?)?;
+    turns(&engine, pre, &mut input, &mut output)
 }
 
 fn stop(code: i32) -> ! {

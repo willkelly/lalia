@@ -120,6 +120,20 @@ void main() {
 
     Future<void> choose(String label) => press(find.text(label));
     Future<void> review(String name) => press(card(name, 'Review extension'));
+    var previous = BigInt.zero;
+    Future<ExtensionDrawingDto> drawn() async {
+      await until(store, (_) {
+        final run = store.extensionRun;
+        return run?.phase != ExtensionPhaseDto.on_ ||
+            (run?.drawing?.revision ?? BigInt.zero) > previous;
+      });
+      final drawing = store.extensionRun!.drawing!;
+      expect(drawing.error, isNull);
+      previous = drawing.revision;
+      await tester.pumpAndSettle();
+      return drawing;
+    }
+
     final spare = File('$directory/spare');
     const read = 'Read messages shown to you in this channel';
     if (!list) {
@@ -139,7 +153,7 @@ void main() {
       expect(find.textContaining('Tester'), findsWidgets);
       await choose('Details');
       const digest =
-          'b0ab023375dc3491eec82aacf501bd06a0147761a6dd2fa08de93a79e6b3d9fa';
+          '34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa';
       expect(find.text(digest), findsOneWidget);
       await choose('Details');
       await choose('Install only');
@@ -301,8 +315,7 @@ void main() {
       await choose('Review removal');
       await choose('Remove');
 
-      // Mira sent the film post before going offline. Her Hello has
-      // no declaration. Ask at Start, and keep her name after consent.
+      // Mira's Hello cannot say whether she understands this format.
       await review('list');
       expect((page() as IncomingExtension).choices?.writes, isFalse);
       await choose('Read this extension’s records in this channel');
@@ -318,33 +331,33 @@ void main() {
       expect(store.extensionRun!.phase, ExtensionPhaseDto.on_);
       await tester.pumpAndSettle();
       await choose('Open beside chat');
-      await until(store, (_) => store.extensionRun?.drawing != null);
+      expect((await drawn()).rows.single.single.creates, isTrue);
+      final field = find.widgetWithText(TextField, 'Add item');
+      await tester.enterText(field, 'Tea');
       await tester.pumpAndSettle();
       expect(find.text('Start anyway'), findsNothing);
-      await choose('Start');
+      await press(byHint('Add item'));
       expect(
-        find.textContaining("Mira's Lalia is too old to show shared lists."),
+        find.textContaining(
+          "We don't know if Mira's Lalia can show these shared items.",
+        ),
         findsOneWidget,
       );
       await choose('Cancel');
       expect(find.text('Start anyway'), findsNothing);
-      expect(find.text('No list here yet'), findsOneWidget);
-      await choose('Start');
+      expect(tester.widget<TextField>(field).controller!.text, 'Tea');
+      expect(store.extensionRun!.drawing!.revision, previous);
+      await press(byHint('Add item'));
       await choose('Start anyway');
-      await until(
-        store,
-        (_) => store.extensionRun?.drawing?.list?.selected == true,
-      );
+      expect((await drawn()).rows.last.first.label, 'Tea');
+      expect(find.text('Mira can’t see this yet'), findsNothing);
+      await tester.enterText(field, 'Apples');
       await tester.pumpAndSettle();
-      expect(find.text('Mira can’t see this yet'), findsOneWidget);
-      await choose('New list');
-      await until(
-        store,
-        (_) => store.extensionRun?.drawing?.list?.choices.length == 1,
-      );
-      await tester.pumpAndSettle();
+      await press(byHint('Add item'));
       expect(find.text('Start anyway'), findsNothing);
-      expect(find.text('Mira can’t see this yet'), findsOneWidget);
+      expect((await drawn()).rows, hasLength(3));
+      expect(find.bySemanticsLabel('Apples'), findsOneWidget);
+      expect(find.text('Mira can’t see this yet'), findsNothing);
       await choose('Settings');
       await choose('Review removal');
       await choose('Remove');
@@ -385,23 +398,7 @@ void main() {
       await choose('Open beside chat');
       final key = store.extensionRun!.copy.pane!;
       expect(store.state.activeChat, key);
-      var previous = BigInt.zero;
-      Future<ExtensionDrawingDto> drawn() async {
-        await until(store, (_) {
-          final run = store.extensionRun;
-          return run?.phase != ExtensionPhaseDto.on_ ||
-              (run?.drawing?.revision ?? BigInt.zero) > previous;
-        });
-        final drawing = store.extensionRun!.drawing!;
-        expect(drawing.error, isNull);
-        previous = drawing.revision;
-        await tester.pumpAndSettle();
-        return drawing;
-      }
-
-      expect((await drawn()).rows, isEmpty);
-      await choose('Start');
-      expect((await drawn()).rows.length, 1);
+      expect((await drawn()).rows.single.single.label, 'Add item');
       final field = find.descendant(
         of: byId(ident('pane', key)),
         matching: find.byType(TextField),
@@ -418,14 +415,6 @@ void main() {
       await press(byHint('Add item'));
       expect((await drawn()).rows.last.first.label, 'Tea');
       await choose('Tea');
-      expect((await drawn()).rows.last.first.checked, isTrue);
-      await choose('New list');
-      expect((await drawn()).rows.length, 1);
-      expect(
-        find.textContaining('another list here, by Tester'),
-        findsOneWidget,
-      );
-      await choose('Open');
       expect((await drawn()).rows.last.first.checked, isTrue);
       await choose('Remove');
       expect((await drawn()).rows.length, 1);

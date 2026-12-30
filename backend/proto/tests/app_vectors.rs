@@ -7,7 +7,7 @@ use lalia_contract::{
     default_item_key,
 };
 use lalia_features::AppFeature;
-use lalia_features::app::{AppAction, AppCommand, AppRefuse, AppValue};
+use lalia_features::app::{AppAction, AppCommand, AppRefuse};
 use lalia_proto::app::{Body, Cause, Operation, Read, Root, read};
 use lalia_proto::chat::{AuthorId, Count};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, EventId, MemberId};
@@ -151,6 +151,15 @@ fn command(action: AppAction) -> AppCommand {
     }
 }
 
+fn original() -> AppCommand {
+    command(AppAction::Record {
+        root: None,
+        kind: 0,
+        data: vec![],
+        links: vec![],
+    })
+}
+
 #[test]
 fn links_are_inside_the_budget_and_never_replace_the_group() {
     let links: Vec<_> = (1..=8)
@@ -224,7 +233,8 @@ fn one_click_writes_one_quiet_item() {
         sent_ms: 900,
         count: None,
     };
-    let start = command(AppAction::Start);
+    let start = original();
+    assert!(start.action.starts());
     assert!(AppFeature::command_originals(&start).is_empty());
     assert_eq!(AppFeature::command_op(&start), "app");
     assert!(matches!(
@@ -238,6 +248,7 @@ fn one_click_writes_one_quiet_item() {
         data: vec![1],
         links: vec![root],
     });
+    assert!(linked.action.starts());
     let decide = |originals| {
         AppFeature::decide(
             None,
@@ -276,53 +287,66 @@ fn one_click_writes_one_quiet_item() {
         decoded: (),
     }))
     .unwrap();
-    let add = Root {
+    let link = Root {
         event: EventId::from_bytes([0x55; 16]),
         ..root
     };
-    let target = REFERENCE[2..].replace(&"33".repeat(16), &"55".repeat(16));
-    let line = bytes(&format!(
-        "a6{}4782446354656180{REFERENCE}",
+    let link_bytes = REFERENCE[2..].replace(&"33".repeat(16), &"55".repeat(16));
+    let change = bytes(&format!(
+        "a6{}468243ff008080{REFERENCE}",
         HEAD.replace("0402", "0401")
     ));
     assert_eq!(
-        decide(vec![line.clone()]),
+        decide(vec![change.clone()]),
         DecideResult::Refuse(AppRefuse::Unavailable),
         "a change cannot serve as a linked original"
     );
-    for (kind, value, body) in [
+    for (kind, encoded_kind, data, links, body) in [
         (
             1,
-            AppValue::Text("Tea".into()),
-            "4782446354656180".to_owned(),
+            "01",
+            vec![0xff, 0, 0x80],
+            vec![],
+            "468243ff008080".to_owned(),
         ),
         (
             2,
-            AppValue::Checked(false),
-            format!("587e82587a82{target}f480"),
+            "02",
+            vec![0],
+            vec![link],
+            format!("587c82410081{link_bytes}"),
         ),
         (
             2,
-            AppValue::Checked(true),
-            format!("587e82587a82{target}f580"),
+            "02",
+            vec![1],
+            vec![link],
+            format!("587c82410181{link_bytes}"),
         ),
-        (3, AppValue::None, format!("587e82587a82{target}f680")),
+        (
+            u32::MAX,
+            "1affffffff",
+            vec![],
+            vec![link],
+            format!("587b824081{link_bytes}"),
+        ),
     ] {
-        let cmd = command(AppAction::Apply {
-            root,
+        let cmd = command(AppAction::Record {
+            root: Some(root),
             kind,
-            target: (kind != 1).then(|| Box::new(add)),
-            value,
+            data,
+            links,
         });
-        let head = HEAD.replace("0402", &format!("04{kind:02x}"));
+        assert!(!cmd.action.starts());
+        let head = HEAD.replace("0402", &format!("04{encoded_kind}"));
         let raw = bytes(&format!("a7{head}{body}{REFERENCE}182000"));
         let mut context = context.clone();
         context.originals.push(start_bytes.clone());
         if kind == 1 {
             assert_eq!(AppFeature::command_originals(&cmd), vec![root]);
         } else {
-            assert_eq!(AppFeature::command_originals(&cmd), vec![root, add]);
-            context.originals.push(line.clone());
+            assert_eq!(AppFeature::command_originals(&cmd), vec![root, link]);
+            context.originals.push(start_bytes.clone());
         }
         assert_eq!(AppFeature::command_op(&cmd), "app");
         assert_eq!(
@@ -341,11 +365,12 @@ fn one_click_writes_one_quiet_item() {
             let original = hex::encode(&context.originals[index]);
             for bad in [
                 original.replacen("6c697374", "6d697374", 1),
-                original.replacen("0301", "0302", 1),
+                hex::encode(&change),
                 if index == 0 {
-                    hex::encode(&line)
+                    original.replacen("0301", "0302", 1)
                 } else {
-                    original.replace(&"44".repeat(32), &"99".repeat(32))
+                    // A known operation with a malformed link envelope.
+                    original.replacen("43824080", "43824081", 1)
                 },
             ] {
                 let mut changed = context.clone();
@@ -379,20 +404,24 @@ fn one_click_writes_one_quiet_item() {
 #[test]
 fn exact_references_and_cause_belong_to_the_fingerprint() {
     let first = reference();
-    let other = Root {
-        hash: EntryHash::from_bytes([0x99; 32]),
+    let link = Root {
+        event: EventId::from_bytes([0x55; 16]),
         ..first
     };
-    let set = |root, target, checked| {
-        command(AppAction::Apply {
-            root,
+    let replaced = |id: Root| Root {
+        hash: EntryHash::from_bytes([0x99; 32]),
+        ..id
+    };
+    let set = |root, link, value| {
+        command(AppAction::Record {
+            root: Some(root),
             kind: 2,
-            target: Some(Box::new(target)),
-            value: AppValue::Checked(checked),
+            data: vec![value],
+            links: vec![link],
         })
     };
     let fingerprint = |cmd: &AppCommand| AppFeature::command_fingerprint(cmd).unwrap();
-    for cmd in [command(AppAction::Start), set(first, other, true)] {
+    for cmd in [original(), set(first, link, 1)] {
         let original = fingerprint(&cmd);
         let mut changed = cmd.clone();
         changed.cause = Cause::Trigger;
@@ -404,28 +433,36 @@ fn exact_references_and_cause_belong_to_the_fingerprint() {
         changed.format += 1;
         assert_ne!(fingerprint(&changed), original, "format");
     }
-    let original = fingerprint(&set(first, other, true));
-    assert_ne!(fingerprint(&set(other, other, true)), original, "root hash");
-    assert_ne!(fingerprint(&set(first, first, true)), original, "Add hash");
-    assert_ne!(fingerprint(&set(first, other, false)), original, "value");
+    let original = fingerprint(&set(first, link, 1));
+    assert_ne!(
+        fingerprint(&set(replaced(first), link, 1)),
+        original,
+        "root hash"
+    );
+    assert_ne!(
+        fingerprint(&set(first, replaced(link), 1)),
+        original,
+        "link hash"
+    );
+    assert_ne!(fingerprint(&set(first, link, 0)), original, "data");
 }
 
 #[test]
-fn the_encoded_body_including_the_target_must_fit() {
-    let text = |target: Option<Root>, value| {
-        command(AppAction::Apply {
-            root: reference(),
+fn the_encoded_body_including_links_must_fit() {
+    let record = |links, size| {
+        command(AppAction::Record {
+            root: None,
             kind: 1,
-            target: target.map(Box::new),
-            value: AppValue::Text(value),
+            data: vec![0xff; size],
+            links,
         })
     };
-    let line = "é".repeat(508);
-    assert_eq!(text(None, line.clone()).body().unwrap().len(), 1024);
+    assert_eq!(record(vec![], 1019).body().unwrap().len(), 1024);
+    assert_eq!(record(vec![reference()], 899).body().unwrap().len(), 1024);
     for cmd in [
-        text(None, line.clone() + "b"),
-        text(Some(reference()), line),
-        text(None, "é".repeat(513)),
+        record(vec![], 1020),
+        record(vec![reference()], 900),
+        record(vec![reference(); 9], 0),
     ] {
         assert_eq!(cmd.body(), Err(AppRefuse::TooLarge));
         assert_eq!(
@@ -436,7 +473,7 @@ fn the_encoded_body_including_the_target_must_fit() {
 }
 
 #[test]
-fn cause_is_an_optional_unsigned_statement_even_on_start() {
+fn cause_is_an_optional_unsigned_statement_even_on_an_original() {
     let head = HEAD.replace("0402", "0400");
     for (value, cause) in [
         ("00", Some(Cause::Click)),

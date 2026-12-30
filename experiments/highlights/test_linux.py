@@ -249,12 +249,17 @@ class LinuxWorker(unittest.TestCase):
                 self.check_confined(child.pid, parent)
                 self.assertEqual(child.stdin.write(packet), len(packet))
                 self.assertTrue(select.select([child.stdout], [], [], 5)[0], "no handshake")
-                self.assertEqual(child.stdout.read(1), b"R")
+                self.assertEqual(child.stdout.read(1), b"S")
                 os.set_blocking(closed.fileno(), False)
                 self.assertEqual(closed.read(1), b"", "worker kept an inherited descriptor")
                 self.check_confined(child.pid, parent)
-                output, _ = child.communicate(b"\0\4\0\0\0film", timeout=5)
-                self.assertEqual(output, b"\3")
+                draw = bytes.fromhex("8b 60 00 00 00 f4 81 04 80 01 40 80 83 64") + b"film\xf4\xf4"
+                reduce = bytes.fromhex("82 01 81 84 01 41 f6 01 f4")
+                turns = (len(draw).to_bytes(4, "little") + draw
+                         + (0x40000000 | len(reduce)).to_bytes(4, "little") + reduce)
+                output, _ = child.communicate(turns, timeout=5)
+                self.assertEqual(output, bytes.fromhex(
+                    "08 00 00 00 83 81 81 81 81 04 40 f6 03 00 00 00 82 80 80"))
                 self.assertEqual(child.returncode, 0)
             finally:
                 if child.returncode is None:

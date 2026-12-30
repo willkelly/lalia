@@ -5,28 +5,11 @@ use lalia_node::{ChatStatus, WindowCursor, WindowPage, WindowRow};
 pub fn pages(
     bound: usize,
     limit: usize,
-    mut fetch: impl FnMut(Option<&WindowCursor>, usize) -> WindowPage,
+    fetch: impl FnMut(Option<&WindowCursor>, usize) -> WindowPage,
 ) -> WindowPage {
-    let (mut rows, mut places) = (Vec::new(), Vec::new());
-    let mut arrival = None;
-    let fetch = |before: Option<&WindowCursor>, limit| {
-        let page = fetch(before, limit);
-        assert_eq!(*arrival.get_or_insert(page.arrival), page.arrival);
-        places.extend(page.places.iter().rev().cloned());
-        page
-    };
-    let (status, older_cursor) = walk(bound, limit, fetch, |row| rows.push(row));
-    rows.reverse();
-    places.reverse();
-    WindowPage {
-        status,
-        arrival: arrival.unwrap(),
-        rows,
-        places,
-        has_more: older_cursor.is_some(),
-        older_cursor,
-        newer_cursor: None,
-    }
+    walk(bound, limit, fetch, |before, after| {
+        assert_eq!(before, after)
+    })
 }
 
 /// The page tells where its rows stand, in their order, each with the time and
@@ -43,15 +26,18 @@ fn check_places(page: &WindowPage) {
     assert!(told.eq(of_rows), "{page:?}");
 }
 
-// Visit newest first. Large histories have exactly the same pagination
-// checks as a screen, without retaining the rows after each page.
+/// A live reader must account for each advance before starting over.
+/// A settled reader expects a single arrival throughout.
 pub fn walk(
-    mut remaining: usize,
-    mut limit: usize,
+    bound: usize,
+    size: usize,
     mut fetch: impl FnMut(Option<&WindowCursor>, usize) -> WindowPage,
-    mut visit: impl FnMut(WindowRow),
-) -> (ChatStatus, Option<WindowCursor>) {
+    mut advanced: impl FnMut(i64, i64),
+) -> WindowPage {
+    let (mut remaining, mut limit) = (bound, size);
+    let (mut rows, mut places) = (Vec::new(), Vec::new());
     let mut page = fetch(None, limit);
+    let mut arrival = page.arrival;
     loop {
         assert!(page.rows.len() <= limit.min(50), "P4 window bound");
         check_places(&page);
@@ -68,12 +54,38 @@ pub fn walk(
             assert!(matches!(page.status, ChatStatus::Ready { .. }));
             assert_eq!(page.places.first(), Some(cursor));
         }
+        if page.arrival != arrival {
+            assert!(page.arrival > arrival, "window went backwards");
+            advanced(arrival, page.arrival);
+            rows.clear();
+            places.clear();
+            (remaining, limit) = (bound, size);
+            let newest = fetch(None, limit);
+            assert!(newest.arrival >= page.arrival, "restart went backwards");
+            if newest.arrival > page.arrival {
+                advanced(page.arrival, newest.arrival);
+            }
+            arrival = newest.arrival;
+            page = newest;
+            continue;
+        }
         remaining = remaining
             .checked_sub(page.rows.len())
             .expect("window exceeded row bound");
-        page.rows.into_iter().rev().for_each(&mut visit);
+        rows.extend(page.rows.into_iter().rev());
+        places.extend(page.places.into_iter().rev());
         if page.older_cursor.is_none() || remaining == 0 {
-            return (page.status, page.older_cursor);
+            rows.reverse();
+            places.reverse();
+            return WindowPage {
+                status: page.status,
+                arrival,
+                rows,
+                places,
+                has_more: page.older_cursor.is_some(),
+                older_cursor: page.older_cursor,
+                newer_cursor: None,
+            };
         }
         limit = limit.min(remaining);
         let cursor = page.older_cursor.unwrap();

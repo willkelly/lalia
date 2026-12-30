@@ -4,6 +4,10 @@
     "controls": [[3, "Add item", 1, null, null]]
   },
   {
+    "history": [[0, "Picnic"], [5, "Friday"]],
+    "controls": [[3, "New list", 0, null, null]]
+  },
+  {
     "history": [[1, "milk"]],
     "controls": [
       [3, "Add item", 1, null, null],

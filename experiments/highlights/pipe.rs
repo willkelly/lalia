@@ -2,7 +2,7 @@
 use std::io::{self, Read};
 use std::ops::RangeInclusive;
 
-pub const DRAWING: u32 = 1 << 31;
+/// Only request lengths carry a flag. Component and reply lengths are plain.
 pub const REDUCING: u32 = 1 << 30;
 pub const COMPONENT: usize = 1 << 20;
 pub const REQUEST: usize = 512 << 10;

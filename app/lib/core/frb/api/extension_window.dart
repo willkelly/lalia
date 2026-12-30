@@ -7,7 +7,7 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `decode`, `decode`, `decode`, `encode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `decode`, `decode`, `decode`, `encode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Keep the answer on the submitting call. Other windows observing the
 /// same grant receive its phase changes, never this window's private text.
@@ -258,10 +258,9 @@ class ExtensionActionDto {
   final BigInt exposure;
   final BigInt revision;
 
-  /// Open uses the zero-based index in choices. Other native buttons
-  /// use zero. Without a native action this is a guest control key.
+  /// Zero for host navigation. A confirmation names the exact guest key.
   final int control;
-  final ExtensionListActionDto? list;
+  final ExtensionRecordsActionDto? records;
   final String? text;
   final bool? checked;
 
@@ -270,7 +269,7 @@ class ExtensionActionDto {
     required this.exposure,
     required this.revision,
     required this.control,
-    this.list,
+    this.records,
     this.text,
     this.checked,
   });
@@ -281,7 +280,7 @@ class ExtensionActionDto {
       exposure.hashCode ^
       revision.hashCode ^
       control.hashCode ^
-      list.hashCode ^
+      records.hashCode ^
       text.hashCode ^
       checked.hashCode;
 
@@ -294,7 +293,7 @@ class ExtensionActionDto {
           exposure == other.exposure &&
           revision == other.revision &&
           control == other.control &&
-          list == other.list &&
+          records == other.records &&
           text == other.text &&
           checked == other.checked;
 }
@@ -681,7 +680,7 @@ class ExtensionDrawingDto {
   final BigInt revision;
   final List<List<ExtensionLeafDto>> rows;
   final ExtensionDrawingErrorDto? error;
-  final ExtensionListDto? list;
+  final ExtensionRecordsDto? records;
   final ExtensionDirectoryDto? directory;
   final ExtensionCalendarDto? calendar;
 
@@ -690,7 +689,7 @@ class ExtensionDrawingDto {
     required this.revision,
     required this.rows,
     this.error,
-    this.list,
+    this.records,
     this.directory,
     this.calendar,
   });
@@ -701,7 +700,7 @@ class ExtensionDrawingDto {
       revision.hashCode ^
       rows.hashCode ^
       error.hashCode ^
-      list.hashCode ^
+      records.hashCode ^
       directory.hashCode ^
       calendar.hashCode;
 
@@ -714,7 +713,7 @@ class ExtensionDrawingDto {
           revision == other.revision &&
           rows == other.rows &&
           error == other.error &&
-          list == other.list &&
+          records == other.records &&
           directory == other.directory &&
           calendar == other.calendar;
 }
@@ -864,6 +863,11 @@ class ExtensionLeafDto {
   final String label;
   final bool enabled;
   final bool checked;
+  final int? column;
+  final int? tone;
+  final String? spoken;
+  final PlatformInt64? stampMs;
+  final bool? creates;
 
   const ExtensionLeafDto({
     required this.role,
@@ -871,6 +875,11 @@ class ExtensionLeafDto {
     required this.label,
     required this.enabled,
     required this.checked,
+    this.column,
+    this.tone,
+    this.spoken,
+    this.stampMs,
+    this.creates,
   });
 
   @override
@@ -879,7 +888,12 @@ class ExtensionLeafDto {
       key.hashCode ^
       label.hashCode ^
       enabled.hashCode ^
-      checked.hashCode;
+      checked.hashCode ^
+      column.hashCode ^
+      tone.hashCode ^
+      spoken.hashCode ^
+      stampMs.hashCode ^
+      creates.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -890,66 +904,12 @@ class ExtensionLeafDto {
           key == other.key &&
           label == other.label &&
           enabled == other.enabled &&
-          checked == other.checked;
-}
-
-enum ExtensionListActionDto { start, open, more, first, startAnyway, rename }
-
-/// Native choices belong to the current drawing. The guest never supplies
-/// an author's name, an original reference or a button that starts a list.
-class ExtensionListDto {
-  final ReaderWarningDto? readers;
-  final bool named;
-  final ExtensionStartDto? opened;
-  final bool selected;
-  final bool waiting;
-  final int missing;
-  final List<ExtensionStartDto> choices;
-  final bool more;
-  final bool back;
-  final String? notice;
-
-  const ExtensionListDto({
-    this.readers,
-    required this.named,
-    this.opened,
-    required this.selected,
-    required this.waiting,
-    required this.missing,
-    required this.choices,
-    required this.more,
-    required this.back,
-    this.notice,
-  });
-
-  @override
-  int get hashCode =>
-      readers.hashCode ^
-      named.hashCode ^
-      opened.hashCode ^
-      selected.hashCode ^
-      waiting.hashCode ^
-      missing.hashCode ^
-      choices.hashCode ^
-      more.hashCode ^
-      back.hashCode ^
-      notice.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ExtensionListDto &&
-          runtimeType == other.runtimeType &&
-          readers == other.readers &&
-          named == other.named &&
-          opened == other.opened &&
-          selected == other.selected &&
-          waiting == other.waiting &&
-          missing == other.missing &&
-          choices == other.choices &&
-          more == other.more &&
-          back == other.back &&
-          notice == other.notice;
+          checked == other.checked &&
+          column == other.column &&
+          tone == other.tone &&
+          spoken == other.spoken &&
+          stampMs == other.stampMs &&
+          creates == other.creates;
 }
 
 /// Local diagnostics only. The step is a fixed operation name. Never
@@ -1011,6 +971,44 @@ class ExtensionRecordAccessDto {
           save == other.save;
 }
 
+enum ExtensionRecordsActionDto { more, first, createAnyway }
+
+/// Navigation and warnings belong to the host, even on an unavailable page.
+class ExtensionRecordsDto {
+  final ReaderWarningDto? readers;
+  final int missing;
+  final bool more;
+  final bool back;
+  final String? notice;
+
+  const ExtensionRecordsDto({
+    this.readers,
+    required this.missing,
+    required this.more,
+    required this.back,
+    this.notice,
+  });
+
+  @override
+  int get hashCode =>
+      readers.hashCode ^
+      missing.hashCode ^
+      more.hashCode ^
+      back.hashCode ^
+      notice.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionRecordsDto &&
+          runtimeType == other.runtimeType &&
+          readers == other.readers &&
+          missing == other.missing &&
+          more == other.more &&
+          back == other.back &&
+          notice == other.notice;
+}
+
 class ExtensionRemovalDto {
   final ExtensionCopyDto installed;
   final BigInt decision;
@@ -1070,7 +1068,7 @@ class ExtensionReviewDto {
           decision == other.decision;
 }
 
-enum ExtensionRoleDto { text, button, checkbox, field }
+enum ExtensionRoleDto { text, button, checkbox, field, cell, time, page }
 
 /// Item IDs refer only to that frame's ordinary
 /// Chat page, including rows omitted because the app already has them.
@@ -1228,30 +1226,6 @@ class ExtensionSourcesDto {
 }
 
 enum ExtensionSpaceDto { near, full }
-
-class ExtensionStartDto {
-  final String author;
-  final PlatformInt64 stampMs;
-  final String? title;
-
-  const ExtensionStartDto({
-    required this.author,
-    required this.stampMs,
-    this.title,
-  });
-
-  @override
-  int get hashCode => author.hashCode ^ stampMs.hashCode ^ title.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ExtensionStartDto &&
-          runtimeType == other.runtimeType &&
-          author == other.author &&
-          stampMs == other.stampMs &&
-          title == other.title;
-}
 
 enum ExtensionStopDto {
   cleanup,

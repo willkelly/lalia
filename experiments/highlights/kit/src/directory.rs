@@ -1,9 +1,8 @@
 //! Exercise only signed directory requests. Never open a network or a store.
 use super::*;
 use lalia_release::package::Rights;
-use minicbor::{Decoder, Encoder};
-use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
+use wire::DirectoryExtra as Extra;
 
 fn grants(request: Option<bool>) -> impl Iterator<Item = Option<bool>> {
     [None, Some(false), Some(true)]
@@ -14,65 +13,34 @@ fn grants(request: Option<bool>) -> impl Iterator<Item = Option<bool>> {
 // Names can collide. Only the opaque reference can identify a row. Change
 // all references at a restart and compare the selected positions in order.
 fn page(guest: &mut Running, grants: [Option<bool>; 2], count: u8, salt: u8) -> Result<Vec<usize>> {
-    let mut e = Encoder::new(Vec::new());
-    e.array(6)?
-        .str("home")?
-        .u32(320)?
-        .u32(240)?
-        .u32(1000)?
-        .bool(false)?
-        .array(count.into())?;
     let mut rows = Vec::new();
+    let mixed = grants.iter().all(Option::is_some);
     for i in 0..count {
         let channel = grants[0].is_none() || (grants[1].is_some() && i % 2 == 1);
-        let source = u8::from(channel);
-        let extra = grants[usize::from(source)].context("source not granted")?;
-        let reference = [i ^ salt; 16];
-        rows.push((source, reference));
-        e.array(3 + u64::from(channel) + u64::from(extra))?
-            .u8(source)?
-            .bytes(&reference)?;
-        e.str(["Zoë", "Jo", "Jo", "月"][usize::from(i % 4)])?;
-        if channel {
-            e.bool(i.is_multiple_of(5))?;
-        }
-        if extra {
-            if i.is_multiple_of(3) {
-                e.null()?;
-            } else if channel {
-                e.u32(if i % 3 == 1 { 0 } else { u32::MAX })?;
-            } else {
-                e.bool(i % 3 == 1)?;
-            }
-        }
+        let granted = grants[usize::from(channel)].context("source not granted")?;
+        // On a mixed page a person and a channel can have identical bytes.
+        let index = if mixed { i / 2 } else { i };
+        let name = ["Zoë", "Jo", "Jo", "月"][usize::from(i % 4)];
+        let archived = channel.then_some(i.is_multiple_of(5));
+        let known = !i.is_multiple_of(3);
+        let extra = if !granted {
+            Extra::Withheld
+        } else if channel {
+            Extra::Unread(known.then_some(if i % 3 == 1 { 0 } else { u32::MAX }))
+        } else {
+            Extra::Presence(known.then_some(i % 3 == 1))
+        };
+        rows.push(([index ^ salt; 16], name, archived, extra));
     }
-    let answer = guest.draw(e.into_writer(), Instant::now() + Duration::from_millis(50))?;
-    ensure!(answer.len() <= 65536, "reply too large");
-    let mut d = Decoder::new(&answer);
-    let n = d.array()?.context("expected definite array")?;
-    ensure!(n <= u64::from(count), "too many rows");
-    let mut order = Vec::new();
-    let mut seen = BTreeSet::new();
-    for _ in 0..n {
-        ensure!(d.array()? == Some(2), "expected source and reference");
-        let source = d.u8()?;
-        let reference = d.bytes()?;
-        let index = rows
-            .iter()
-            .position(|(s, r)| *s == source && r == reference)
-            .context("unknown reference or wrong source")?;
-        ensure!(seen.insert(index), "repeated reference");
-        order.push(index);
-    }
-    ensure!(d.position() == answer.len(), "trailing directory data");
-    Ok(order)
+    let (bytes, offered) = wire::directory(wire::CHECK_VIEW, rows.into_iter())?;
+    let answer = guest.draw(bytes, Instant::now() + Duration::from_millis(50))?;
+    wire::destinations(offered, &answer)
+        .context("expected one distinct offered destination per row")
 }
 
 fn exercise(bytes: &[u8], request: Option<Rights>, salt: u8) -> Result<Vec<Vec<usize>>> {
-    let image = Installed::prepare().map_err(|e| anyhow::anyhow!("{}", e.message()))?;
-    let mut guest = image.drawing(bytes).map_err(anyhow::Error::msg)?;
-    let result = (|| -> Result<_> {
-        let mut pages = vec![page(&mut guest, [None, None], 0, salt)?];
+    worker(bytes, |guest| {
+        let mut pages = vec![page(guest, [None, None], 0, salt)?];
         if let Some(sources) = request {
             for people in grants(sources.people.then_some(sources.presence)) {
                 for channels in grants(sources.channels.then_some(sources.unread)) {
@@ -80,23 +48,15 @@ fn exercise(bytes: &[u8], request: Option<Rights>, salt: u8) -> Result<Vec<Vec<u
                         continue;
                     }
                     for count in [1, 7, 64] {
-                        pages.push(
-                            page(&mut guest, [people, channels], count, salt).with_context(
-                                || {
-                                    format!(
-                                        "{count} rows, people {people:?}, channels {channels:?}"
-                                    )
-                                },
-                            )?,
-                        );
+                        pages.push(page(guest, [people, channels], count, salt).with_context(
+                            || format!("{count} rows, people {people:?}, channels {channels:?}"),
+                        )?);
                     }
                 }
             }
         }
         Ok(pages)
-    })();
-    guest.shutdown().context("stopping worker")?;
-    result
+    })
 }
 
 pub(super) fn check(bytes: &[u8], request: Option<Rights>) -> Result<()> {

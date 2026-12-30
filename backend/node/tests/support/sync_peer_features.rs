@@ -129,7 +129,7 @@ pub struct Held {
 }
 
 impl Held {
-    async fn pass(self, node: &Arc<Node>) {
+    pub(super) async fn pass(self, node: &Arc<Node>) {
         self.release.cancel();
         let Some((a, first)) = self.first else { return };
         let mut progress = Moves::new([node]);
@@ -3168,6 +3168,28 @@ impl Kit {
         assert!(wrong.is_empty(), "unread on device {}:{wrong}", p.seed);
     }
 
+    /// Records can pass the Link between pages. Each restart must spend at
+    /// least one real arrival in this store, including those of other chats.
+    pub(super) fn read_pages(
+        &self,
+        node: &Node,
+        start: u64,
+        fetch: impl FnMut(Option<&WindowCursor>, usize) -> WindowPage,
+    ) -> WindowPage {
+        let bound = self.facts.len().max(1);
+        let page = submit::window::walk(bound, 50, fetch, |before, after| {
+            assert!(u64::try_from(before).unwrap() >= start);
+            let mut saved = node.observe_snapshot().unwrap();
+            let latest = saved.next_summary_page(1).unwrap().unwrap().next_nr;
+            assert!(
+                after <= latest,
+                "window ahead of the store: {after} > {latest}"
+            );
+        });
+        assert!(!page.has_more, "window failed to terminate");
+        page
+    }
+
     /// The person looks at a chat from its first row down to one of its rows.
     /// Gives the marks that this is worth.
     pub fn look(
@@ -3201,7 +3223,7 @@ impl Kit {
         let marks = settings::effects(&device.tape, crate::Personal.a()).marks;
         let expected = personal::rise(&marks, a, items.iter().copied());
         // The row that the model means, where the window has it.
-        let page = submit::pages(self.facts.len().max(1), 50, |cursor, limit| {
+        let page = self.read_pages(&p.node, device.saved.nr, |cursor, limit| {
             p.node.window::<ChatFeature>(a, cursor, limit).unwrap()
         });
         let key = &rows[end].0.2;

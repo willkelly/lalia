@@ -15,8 +15,8 @@ use minicbor::{Decode, Encode, bytes::ByteVec};
 #[cfg(test)]
 mod tests;
 
-/// Until the common questions are available, one worker can serve one
-/// source. Do not silently omit a requested source or combine disclosures.
+/// Serve one source at a time. Do not silently omit a requested source
+/// or combine disclosures.
 pub(super) fn supported(request: &lalia_release::package::Request) -> bool {
     let r = request.rights;
     let directory = r.people || r.channels;
@@ -30,12 +30,6 @@ pub(super) fn supported(request: &lalia_release::package::Request) -> bool {
         && r.shown == r.mark
         && request.pane.as_deref() == (directory || r.read_own).then_some("home")
         && (!r.random || r.argument)
-        // Until reduce returns free positions, the disposable planner
-        // needs the complete set of kinds whose histories it interprets.
-        && (!request.cleanup
-            || request.formats.get(&1).is_some_and(|kinds| {
-                kinds.iter().copied().eq([0, 1, 2, 3, 4, u32::MAX])
-            }))
         && (!r.local_date
             || r.read_own
                 && !request.cleanup

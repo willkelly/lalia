@@ -1,42 +1,31 @@
-//! One projection follows the open pane. The guest can order the event
-//! handles it sees. Only the native editor can construct a signed change.
-use super::{Failure, Page, Phase, Question, Runner, State, dated, dates, editor, lists, runtime};
+//! Reduce a complete records view before selecting the local period.
+//! Only the native editor can construct a signed change.
+use super::{
+    Failure, Page, Preview, Question, Runner, State, dated, dates, editor, records, runtime,
+};
 use crate::api::extension_window::{
     ExtensionCalendarActionDto as Action, ExtensionCalendarDto, ExtensionCalendarPressDto as Press,
     ExtensionDrawingDto, ExtensionDrawingErrorDto as Error, ExtensionEventDto,
-    ExtensionEventValueDto, ExtensionFieldDto, ExtensionUnreadableEventDto, ExtensionViewDto,
+    ExtensionEventValueDto, ExtensionFieldDto, ExtensionUnreadableEventDto,
 };
 use lalia_node::CommandOutcome;
 use lalia_node::sync::Node;
 use lalia_node::sync::app_reader::Body;
-use lalia_node::sync::app_reader::dated::{Calendar, Change, Entry, Interval, Month, Page as Read};
+use lalia_node::sync::app_reader::dated::{Change, Entry, Interval, Month, Page as Read};
 use lalia_node::sync::readers::ReaderKind;
 use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Pane {
-    authors: crate::api::extensions::drawing::Authors,
     pub(super) rules: Vec<dated::Field>,
-    source: Option<Calendar>,
-    view: Option<ExtensionViewDto>,
-    exposure: u64,
-    revision: u64,
-    period: Option<dates::Period>,
-    at: Option<u64>,
-    read: Option<tokio::task::JoinHandle<()>>,
+    pub(super) period: Option<dates::Period>,
     loaded: Option<Month>,
     events: Vec<ExtensionEventDto>,
     unreadable: Vec<ExtensionUnreadableEventDto>,
     order: Option<Vec<usize>>,
-    error: Option<Error>,
+    pub(super) error: Option<Error>,
     notice: Option<String>,
-    pub(super) saving: bool,
-}
-
-impl Drop for Pane {
-    fn drop(&mut self) {
-        self.clear();
-    }
+    overflow: bool,
 }
 
 impl Pane {
@@ -48,31 +37,21 @@ impl Pane {
         }
     }
 
-    fn clear(&mut self) {
-        if let Some(task) = self.read.take() {
-            task.abort();
-        }
-        self.at = None;
+    pub(super) fn clear(&mut self) {
         self.loaded = None;
         self.events.clear();
         self.unreadable.clear();
         self.order = None;
         self.error = None;
-        self.revision += 1;
-    }
-
-    pub(super) fn recover(&mut self) {
-        if self.error == Some(Error::Invalid) {
-            self.clear();
-        }
+        self.overflow = false;
     }
 
     pub(super) fn drawn(&mut self, order: Vec<usize>) {
         self.order = Some(order);
     }
 
-    pub(super) fn status(&self) -> Option<ExtensionDrawingDto> {
-        self.view?;
+    pub(super) fn status(&self, preview: &Preview) -> Option<ExtensionDrawingDto> {
+        preview.view?;
         let period = self.period?;
         let (year, month) = period.month;
         let events = match &self.order {
@@ -90,11 +69,11 @@ impl Pane {
             })
             .collect();
         Some(ExtensionDrawingDto {
-            exposure: self.exposure,
-            revision: self.revision,
+            exposure: preview.exposure,
+            revision: preview.revision(),
             rows: Vec::new(),
             error: self.error,
-            list: None,
+            records: None,
             directory: None,
             calendar: Some(ExtensionCalendarDto {
                 year,
@@ -110,28 +89,32 @@ impl Pane {
                 budget: editor::budget(self.rules.len(), None)?,
                 readers: None,
                 notice: self.notice.clone().or_else(|| {
+                    if self.overflow {
+                        return Some(records::OVERFLOW.into());
+                    }
                     self.loaded
                         .as_ref()?
                         .events()
                         .iter()
                         .any(|e| e.links.contains(&None))
-                        .then(|| "Missing linked record".into())
+                        .then(|| records::MISSING_LINK.into())
                 }),
             }),
         })
     }
 
-    fn prepare(&mut self, node: &Node, month: Month) -> Option<dated::Request> {
-        let view = self.view?;
+    fn prepare(
+        &mut self,
+        node: &Node,
+        month: Month,
+        pane: &mut records::Pane,
+    ) -> Option<dated::Request> {
+        let view = pane.preview.view?;
         let directory = node.directory().ok()?;
-        self.authors.viewing(&directory);
+        self.overflow = pane.fold.as_ref()?.records.overflowed(None);
         let mut rows = Vec::new();
-        let entries = month
-            .events()
-            .iter()
-            .map(|event| Entry::read(&event.body, self.rules.len()))
-            .collect::<Option<Vec<_>>>()?;
-        for (event, entry) in month.events().iter().zip(&entries) {
+        for event in month.events() {
+            let entry = Entry::read(&event.body, self.rules.len())?;
             let charge = Body::data_limit(0) - Body::data_limit(event.links.len());
             let Interval {
                 all_day,
@@ -139,14 +122,24 @@ impl Pane {
                 end,
             } = entry.interval;
             rows.push(dated::Row {
-                author: self.authors.identify(event.revision_author).ok()?,
-                reference: lalia_node::os_bytes().ok()?,
-                all_day,
-                start,
-                end,
+                author: pane
+                    .fold
+                    .as_ref()?
+                    .authors
+                    .identify(event.revision_author)
+                    .ok()?,
+                id: pane.preview.number(event.revision.hash).ok()?,
+                data: &event.body,
+                links: event
+                    .links
+                    .iter()
+                    .map(|link| match link {
+                        Some(root) => pane.preview.number(root.hash).ok().map(Some),
+                        None => Some(None),
+                    })
+                    .collect::<Option<_>>()?,
                 local_start: dates::local(start, all_day)?,
                 local_end: dates::local(end, all_day)?,
-                fields: &entry.fields,
             });
             self.events.push(ExtensionEventDto {
                 target: hex::encode(event.create.hash.as_bytes()),
@@ -159,7 +152,7 @@ impl Pane {
                     end,
                     fields: entry.fields.iter().map(|s| (*s).to_owned()).collect(),
                 },
-                budget: editor::budget(self.rules.len(), Some(entry))?
+                budget: editor::budget(self.rules.len(), Some(&entry))?
                     .saturating_sub(charge.try_into().ok()?),
             });
         }
@@ -182,143 +175,58 @@ impl Pane {
     }
 }
 
-impl Runner {
-    pub(super) fn calendar_current(&self, page: &Page) -> bool {
-        page.phase == Phase::On
-            && !page.revoked
-            && self.current(page)
-            && page.calendar.view.is_some()
-            && page.calendar.at.is_some_and(|at| {
-                page.calendar
-                    .source
-                    .as_ref()
-                    .and_then(|c| c.revision().ok())
-                    == Some(at)
-            })
-    }
-
-    pub(super) fn expose_calendar(
-        self: &Arc<Self>,
-        instance: u64,
-        exposure: u64,
-        view: Option<ExtensionViewDto>,
-    ) -> Result<(), Failure> {
-        let mut page = self.page.lock().unwrap();
-        if page.instance != instance
-            || page.phase != Phase::On
-            || page.revoked
-            || !self.current(&page)
-            || exposure <= page.calendar.exposure
-            || view.is_some_and(|v| v.width == 0 || v.height == 0 || v.scale == 0)
-        {
-            return Err(Failure::Changed);
-        }
-        page.questions.clear();
-        let pane = &mut page.calendar;
-        if view.is_none() {
-            pane.source = None;
-        } else if pane.source.is_none() {
-            let node = self.calendar_node().ok_or(Failure::Changed)?;
-            pane.source = Some(
-                node.dated_entries(
-                    self.chat.ok_or(Failure::Changed)?,
-                    self.copy.package.clone(),
-                )
-                .in_lane(self.lane.clone()),
-            );
-        }
-        pane.clear();
-        pane.exposure = exposure;
-        pane.view = view;
-        if pane.period.is_none() {
-            pane.period = dates::Period::whole(dates::today());
-        }
-        self.refresh(&mut page);
-        (self.wake)();
-        Ok(())
-    }
-
-    fn calendar_node(&self) -> Option<Arc<Node>> {
-        self.calendar.as_ref()?.upgrade()
-    }
-
-    pub(super) fn refresh_calendar(self: &Arc<Self>, page: &mut Page) {
-        let pane = &mut page.calendar;
-        if page.phase != Phase::On || pane.view.is_none() || pane.saving || page.revoked {
-            return;
-        }
-        let Some(source) = &pane.source else { return };
-        let at = source.revision().ok();
-        if at == pane.at && (at.is_some() || pane.error.is_some()) {
-            return;
-        }
-        page.questions.clear();
-        pane.clear();
-        pane.at = at;
-        (self.wake)();
-        let (Some(at), Some(range)) = (at, pane.period.and_then(dates::range)) else {
-            pane.error = Some(Error::Invalid);
-            return;
+impl Page {
+    pub(super) fn show_month(&mut self, shared: &records::Shared, read: Result<Read, Error>) {
+        let pane = &mut self.calendar;
+        pane.error = match read {
+            Ok(Read::Ready(month)) => {
+                let Some(request) = shared
+                    .node
+                    .upgrade()
+                    .and_then(|node| pane.prepare(&node, month, &mut self.pane))
+                else {
+                    pane.clear();
+                    pane.error = Some(Error::Invalid);
+                    return;
+                };
+                self.questions.push((
+                    Question::Calendar(request, pane.rules.clone()),
+                    State::Waiting,
+                ));
+                None
+            }
+            Ok(Read::Preparing) => None,
+            Ok(Read::TooMuch) => Some(Error::TooMuch),
+            Err(error) => Some(error),
         };
-        let Some(source) = &pane.source else { return };
-        let answer = source.month(at, range);
-        let weak = Arc::downgrade(self);
-        let instance = page.instance;
-        let revision = pane.revision;
-        pane.read = Some(runtime().spawn(async move {
-            let result = answer.await;
-            let Some(run) = weak.upgrade() else { return };
-            let mut page = run.page.lock().unwrap();
-            if page.instance != instance || page.calendar.revision != revision {
-                return;
-            }
-            page.calendar.read = None;
-            if !run.calendar_current(&page) {
-                run.refresh(&mut page);
-                return;
-            }
-            let pane = &mut page.calendar;
-            match result {
-                Ok(Ok(Read::Ready(month))) => {
-                    let request = run
-                        .calendar_node()
-                        .and_then(|node| pane.prepare(&node, month));
-                    if let Some(request) = request {
-                        let question = Question::Calendar(request, pane.rules.clone());
-                        page.questions.push((question, State::Waiting));
-                        run.next.notify_one();
-                    } else {
-                        pane.error = Some(Error::Invalid);
-                    }
-                }
-                // A transition to Ready publishes a new history token.
-                // The watch refreshes this pane at the new revision.
-                Ok(Ok(Read::Preparing)) => {}
-                Ok(Ok(Read::TooMuch)) => pane.error = Some(Error::TooMuch),
-                Ok(Ok(Read::Incomplete)) | Ok(Err(_)) | Err(_) => pane.error = Some(Error::Invalid),
-            }
-            (run.wake)();
-        }));
     }
+}
 
+impl Runner {
     pub(crate) fn calendar_press(
         self: &Arc<Self>,
         instance: u64,
         press: Press,
     ) -> Result<(), Failure> {
         let mut page = self.page.lock().unwrap();
-        if instance != page.instance || !self.calendar_current(&page) {
-            return Err(Failure::Changed);
-        }
-        let reading = page.reading;
-        let pane = &mut page.calendar;
-        if press.exposure != pane.exposure
-            || press.revision != pane.revision
-            || !pane.view.is_some_and(|v| v.focused)
-            || pane.saving
+        let shared = self.check_pane(&page, instance)?;
+        let preview = &page.pane.preview;
+        if !self.saved.choices.rights.local_date
+            || !self.records_current(&page)
+            || press.exposure != preview.exposure
+            || press.revision != preview.revision()
+            || !preview.view.is_some_and(|v| v.focused)
+            || page.pane.saving
         {
             return Err(Failure::Changed);
         }
+        let Page {
+            calendar: pane,
+            pane: records,
+            reading,
+            ..
+        } = &mut *page;
+        let reading = *reading;
         if matches!(
             press.action,
             Action::Previous | Action::Next | Action::Today | Action::Narrow | Action::WholeMonth
@@ -336,7 +244,7 @@ impl Runner {
                 .ok_or(Failure::Changed)?
                 .navigate(press.action, dates::today)
                 .ok_or(Failure::Changed)?;
-            pane.clear();
+            records.cancel();
             pane.period = Some(period);
             pane.notice = None;
             self.refresh(&mut page);
@@ -390,16 +298,24 @@ impl Runner {
             }
             _ => return Err(Failure::Changed),
         };
+        let cache = records.fold.as_ref().ok_or(Failure::Changed)?;
+        if target.is_some_and(|root| cache.records.full(root)) {
+            pane.notice = Some("This event is full.".into());
+            records.cancel();
+            self.refresh(&mut page);
+            return Err(Failure::Changed);
+        }
         let month = pane.loaded.take().ok_or(Failure::Changed)?;
+        records.cancel();
         pane.clear();
-        pane.saving = true;
+        records.saving = true;
         pane.notice = None;
-        page.pane.full = false;
+        records.full = false;
         drop(page);
         (self.wake)();
         let answer = runtime().block_on(async {
             if press.action == Action::CreateAnyway {
-                let node = self.calendar_node().ok_or(Failure::Changed)?;
+                let node = shared.node.upgrade().ok_or(Failure::Changed)?;
                 node.acknowledge_readers(chat, ReaderKind::Dated)
                     .await
                     .map_err(|_| Failure::Changed)?;
@@ -411,20 +327,14 @@ impl Runner {
                 .map_err(|_| Failure::Uncertain)
         });
         let mut page = self.page.lock().unwrap();
-        if instance != page.instance
-            || page.phase != Phase::On
-            || page.revoked
-            || !self.current(&page)
-        {
-            return Err(Failure::Changed);
-        }
-        page.calendar.saving = false;
+        self.check_pane(&page, instance)?;
+        page.pane.saving = false;
         super::schedule::wake();
         (self.wake)();
         let result = match answer {
             Ok(CommandOutcome::Done { .. }) => Ok(()),
             Ok(CommandOutcome::Refused(reason)) => {
-                let (full, notice) = lists::refusal(reason);
+                let (full, notice) = records::refusal(reason);
                 page.pane.full = full;
                 page.calendar.notice = notice;
                 Err(Failure::Changed)

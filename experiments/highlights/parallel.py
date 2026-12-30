@@ -22,31 +22,32 @@ def replace(source, old, new):
 
 def siblings(folder, commands=False):
     header = (passive.ROOT / "backend/release/vectors/list.txt").read_bytes().splitlines()
-    plain = (installation.HERE / "reducing-list.wat").read_bytes()
-    # The check and ordinary draws succeed. A width of 333 traps inside
-    # the signed guest, without any way to alter the sealed worker.
-    trap = replace(plain, b"(call $skip (i32.const 6))", b"""
-      (call $skip (i32.const 1))
-      (if (i32.eq (call $head) (i32.const 333)) (then unreachable))
-      (call $skip (i32.const 4))""")
     with tempfile.TemporaryDirectory(dir=folder) as tmp:
         def keygen(*args):
             subprocess.run(["ssh-keygen", "-q", *args], cwd=tmp, check=True,
                            env={"PATH": os.environ["PATH"], "HOME": tmp},
                            stdin=subprocess.DEVNULL)
 
-        guests = [("notes", trap), ("tasks", plain), ("errands", plain)]
         if commands:
             header[2:4] = [b"answer command:units", b"argument post"]
             echo = (installation.HERE / "echo.wat").read_bytes()
-            # Trap only on an explicit "!" in this disposable test package.
+            # At offset 13, CBOR text "!" is 0x61 0x21.
             echo = replace(echo, b"(memory.copy", b"""
-              (if (i32.eq (i32.load8_u offset=2 (local.get $p)) (i32.const 33))
+              (if (i32.eq (i32.load16_u offset=13 (local.get $p)) (i32.const 0x2161))
                 (then unreachable))
               (memory.copy""")
             guests = [("units", (installation.HERE / "units.wat").read_bytes()),
                       ("mirror", echo),
                       ("dice", (installation.HERE / "dice.wat").read_bytes())]
+        else:
+            plain = (installation.HERE / "reducing-list.wat").read_bytes()
+            # The check and ordinary draws succeed. A width of 333 traps inside
+            # the signed guest, without any way to alter the sealed worker.
+            trap = replace(plain, b"(call $skip (i32.const 6))", b"""
+              (call $skip (i32.const 1))
+              (if (i32.eq (call $head) (i32.const 333)) (then unreachable))
+              (call $skip (i32.const 4))""")
+            guests = [("notes", trap), ("errands", plain), ("tasks", plain)]
         for name, body in guests:
             if name == "mirror":
                 header[3] = b"argument"
@@ -67,6 +68,33 @@ def siblings(folder, commands=False):
             yield digest(path)
 
 
+def trace_install(source):
+    # Only the disposable harness sees these diagnostics. The launcher
+    # returns fixed reasons. Never print I/O error text or guest bytes.
+    source = replace(source, "lalia_highlight_desktop::cleanup()", """
+        lalia_highlight_desktop::cleanup().inspect_err(|e|
+            eprintln!("Install cleanup: {:?}", e.kind()))""")
+    source = replace(source, "let image = Installed::prepare()", """
+        let began = Instant::now();
+        let image = Installed::prepare().inspect_err(|cause|
+            eprintln!("Install preparation (5 s startup) after {:?}: {cause:?}", began.elapsed()))""")
+    source = replace(source, "launch(image, &package)", """
+        launch(image, &package).inspect_err(|cause| {
+            let elapsed = began.elapsed();
+            let late = elapsed >= Duration::from_secs(5);
+            eprintln!("Install launch after {elapsed:?} (5 s startup expired: {late}): {cause}");
+        })""")
+    source = replace(source, "let result = match &package.request", """
+        let asked = Instant::now();
+        let result = match &package.request""")
+    return replace(source, "worker.shutdown().map_err(ChangeError::Check)?;", """
+        if let Err(e) = &result {
+            eprintln!("Install question (50 ms) after {:?}: {:?}", asked.elapsed(), e.kind());
+        }
+        worker.shutdown().inspect_err(|e| eprintln!("Install shutdown: {:?}", e.kind()))
+            .map_err(ChangeError::Check)?;""")
+
+
 def test_api(folder, messages, pins, commands):
     # Neither the additional pins nor the synchronization points
     # exist in any Cargo build. Use the installed build's exact externs.
@@ -75,7 +103,7 @@ def test_api(folder, messages, pins, commands):
     dialog = src / "api/packages/dialog"
     path = dialog / "installation.rs"
     test = "pub(crate) fn pinned(&self) -> bool {"
-    path.write_text(replace(path.read_text(), test,
+    path.write_text(replace(trace_install(path.read_text()), test,
                             test + f"\nif matches!(hex::encode(self.pin).as_str(), {pins}) {{ return true; }}"))
     with (src / "lib.rs").open("a") as lib:
         lib.write("""
@@ -91,15 +119,16 @@ pub static TURNS: std::sync::OnceLock<std::sync::mpsc::Sender<(
 pub static READING: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 pub static ENDED: std::sync::OnceLock<std::sync::mpsc::Sender<()>> = std::sync::OnceLock::new();
 """)
-    path = dialog / "runner/lists.rs"
-    path.write_text(replace(path.read_text(), "let start = command.starts();", """
+    path = dialog / "runner/records.rs"
+    # Block only after the scheduler can see the save and take the page lock.
+    saving = "pane.saving = true;\n        drop(page);\n        (self.wake)();"
+    path.write_text(replace(path.read_text(), saving, saving + """
         if let Some((submitted, held)) = crate::SUBMISSION.take() {
             submitted.send(()).unwrap();
             held.recv().unwrap();
-        }
-        let start = command.starts();"""))
+        }"""))
     path = dialog / "runner.rs"
-    call = "let reply = question.ask(&mut worker, deadline);"
+    call = "let reply = question.ask(&mut worker, deadline, self);"
     path.write_text(replace(path.read_text(), call, """
             let deadline = if matches!(self.copy.name.as_str(), "notes" | "mirror") && crate::EXPIRED.fetch_update(
                 Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
@@ -190,7 +219,20 @@ def exercise(worker, pin, commands=False):
             saved = folder / "prepared"
             shutil.copytree(profile, saved)
             cpu = str(min(os.sched_getaffinity(0)))
-            subprocess.run(["taskset", "-c", cpu, app, mode, "reading"], cwd=folder, check=True)
+            reading = ["taskset", "-c", cpu, app, mode, "reading"]
+            # A substituted image must fail before a question, and the
+            # failure must identify the stage even though the UI says Unavailable.
+            image = folder / worker.name
+            original = image.rename(folder / "original")
+            image.write_bytes(b"wrong worker")
+            image.chmod(0o700)
+            refused = subprocess.run(reading, cwd=folder, capture_output=True)
+            assert (refused.returncode == 101 and b"Install preparation" in refused.stderr
+                    and b"does not match this build" in refused.stderr), refused
+            original.replace(image)
+            profile.rename(folder / "refused")
+            shutil.copytree(saved, profile)
+            subprocess.run(reading, cwd=folder, check=True)
             profile.rename(folder / "reading")
             saved.rename(profile)
             subprocess.run([app, mode], cwd=folder, check=True)
@@ -277,8 +319,12 @@ fn draw(id: &str, block: &mut [u8]) -> std::io::Result<()> {
     path.write_text(source)
     path = dialog / "runner/command.rs"
     path.write_text(replace(path.read_text(), "let raw = draw(self.bytes)?;", """
+        // The private event follows the fixed twelve-byte draw prefix.
+        let (_, block): (&str, Option<ByteVec>) = minicbor::decode(&self.bytes[12..]).unwrap();
         if self.allow_random { println!("sizing"); }
-        if !self.allow_random && self.bytes.len() > 1024 {
+        if let Some(block) = block {
+            assert!(!self.allow_random);
+            assert_eq!(block.len(), 1024);
             println!("rolling");
             if std::env::args().nth(2).as_deref() == Some("retry") {
                 static OLD: std::sync::Mutex<Option<Vec<u8>>> = std::sync::Mutex::new(None);
@@ -293,10 +339,14 @@ fn draw(id: &str, block: &mut [u8]) -> std::io::Result<()> {
         }
         let mut raw = draw(self.bytes)?;
         if self.allow_random {
-            match std::env::args().nth(2).as_deref() {
-                Some("oversize") => raw = minicbor::to_vec((1, 1024, 1032)).unwrap(),
-                Some("overrun") => raw = minicbor::to_vec((1, 1024, 2)).unwrap(),
-                _ => (),
+            let maximum = match std::env::args().nth(2).as_deref() {
+                Some("oversize") => Some(1032),
+                Some("overrun") => Some(2),
+                _ => None,
+            };
+            if let Some(maximum) = maximum {
+                raw = minicbor::to_vec((Vec::<()>::new(), ByteVec::from(vec![]),
+                                        (1, 1024, maximum))).unwrap();
             }
         }"""))
 

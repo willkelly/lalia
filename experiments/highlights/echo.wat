@@ -1,16 +1,27 @@
-;; A second command. Copy the definite CBOR text, without the array or null.
+;; A second command. Copy the definite CBOR text from the private event.
 (component
   (core module $echo
     (memory (export "memory") 1)
     (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const 2048)
-    (data (i32.const 16) "\83\00\64Echo\81")
+    (data (i32.const 8) "\82\80\80")
+    (func (export "reduce") (param i32 i32) (result i32)
+      (i32.store (i32.const 0) (i32.const 8))
+      (i32.store (i32.const 4) (i32.const 3))
+      (i32.const 0))
+    (data (i32.const 16) "\83\81\82\81\82\00\64Echo\81\82\00")
     (func (export "draw") (param $p i32) (param $length i32) (result i32)
-      (memory.copy (i32.const 24) (i32.add (local.get $p) (i32.const 1))
-        (i32.sub (local.get $length) (i32.const 2)))
+      (local $text i32)
+      ;; Skip 12 fixed bytes, the event pair header and the final null.
+      (local.set $text (i32.sub (local.get $length) (i32.const 14)))
+      (memory.copy (i32.const 30) (i32.add (local.get $p) (i32.const 13)) (local.get $text))
+      (i32.store16 (i32.add (i32.const 30) (local.get $text)) (i32.const 0xf640))
       (i32.store (i32.const 0) (i32.const 16))
-      (i32.store (i32.const 4) (i32.add (local.get $length) (i32.const 6)))
+      (i32.store (i32.const 4) (i32.add (local.get $text) (i32.const 16)))
       (i32.const 0)))
   (core instance $i (instantiate $echo))
+  (func (export "reduce") (param "request" (list u8)) (result (list u8))
+    (canon lift (core func $i "reduce")
+      (memory (core memory $i "memory")) (realloc (core func $i "realloc"))))
   (func (export "draw") (param "request" (list u8)) (result (list u8))
     (canon lift (core func $i "draw")
       (memory (core memory $i "memory")) (realloc (core func $i "realloc")))))

@@ -1,12 +1,35 @@
 //! Test the signed component, never a native build of the author's code.
 use super::*;
-use minicbor::{Decoder, Encoder};
+use crate::wire::{Leaf, Reduction, Selection};
+use minicbor::Encoder;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 pub(super) mod peers;
 
 const SEED: u32 = 173;
+const CHANGES: usize = 8;
+
+struct Guest<'a> {
+    running: &'a mut Running,
+    request: &'a Request,
+    format: u32,
+    initial: Selection,
+}
+
+impl<'a> Guest<'a> {
+    fn new(running: &'a mut Running, request: &'a Request) -> Result<Self> {
+        ensure!(request.formats.len() == 1, "expected one record format");
+        let (&format, kinds) = request.formats.first_key_value().unwrap();
+        let initial = wire::initial(kinds, |bytes| running.draw(bytes, deadline()))?;
+        Ok(Self {
+            running,
+            request,
+            format,
+            initial,
+        })
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
 #[serde(untagged)]
@@ -17,14 +40,31 @@ enum Input {
 }
 
 type Change = (u32, Input);
-type Kept = Vec<(usize, bool)>;
 // Role, accessible label, operation kind, target index, checked state.
 type Control = (u32, String, u32, Option<usize>, Option<bool>);
 
+#[derive(PartialEq, Eq)]
+struct Action {
+    key: u32,
+    control: Control,
+    data: Vec<u8>,
+    links: Vec<usize>,
+}
+
+#[derive(PartialEq, Eq)]
 struct Drawing {
     bytes: Vec<u8>,
-    controls: Vec<Control>,
-    keys: Vec<u32>,
+    actions: Vec<Action>,
+    pages: Vec<Selection>,
+}
+
+struct Record {
+    id: u32,
+    kind: u32,
+    target: u32,
+    data: Vec<u8>,
+    author: (u32, bool),
+    links: Vec<Option<u32>>,
 }
 
 #[derive(Deserialize)]
@@ -38,23 +78,21 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_millis(50)
 }
 
-fn value(e: &mut Encoder<Vec<u8>>, input: &Input) {
+fn data(input: &Input) -> Result<Vec<u8>> {
+    let mut e = Encoder::new(Vec::new());
     match input {
         Input::Text(text) => e.str(text),
         Input::Check(checked) => e.bool(*checked),
         Input::Empty => e.null(),
-    }
-    .unwrap();
+    }?;
+    let bytes = e.into_writer();
+    ensure!(
+        bytes.len() <= lalia_node::sync::app_reader::Body::data_limit(0),
+        "example data exceeds the record budget"
+    );
+    Ok(bytes)
 }
 
-fn len(d: &mut Decoder<'_>, max: usize) -> Result<usize> {
-    let n = usize::try_from(d.array()?.context("indefinite reply")?)?;
-    ensure!(n <= max, "array of {n} exceeds limit {max}");
-    Ok(n)
-}
-
-// Work in original signed positions throughout. Only this call sees
-// indices local to one reduction. Index 0 is always the original.
 fn model_author(i: usize) -> (u32, bool) {
     if i.is_multiple_of(2) {
         (7, true)
@@ -63,161 +101,261 @@ fn model_author(i: usize) -> (u32, bool) {
     }
 }
 
-fn reduce(guest: &mut Running, history: &[Change], batch: Vec<usize>) -> Result<Kept> {
+fn reduce(guest: &mut Guest<'_>, history: &[Change], batch: Vec<usize>) -> Result<Reduction> {
     reduce_as(guest, history, batch, model_author)
 }
 
+// Work in original signed positions throughout. Only this call sees
+// indices local to one reduction. Index 0 is always the original.
 fn reduce_as(
-    guest: &mut Running,
+    guest: &mut Guest<'_>,
     history: &[Change],
     mut batch: Vec<usize>,
     author: impl Fn(usize) -> (u32, bool),
-) -> Result<Kept> {
+) -> Result<Reduction> {
     batch.sort_unstable();
     batch.dedup();
     ensure!(
         batch.first() == Some(&0) && batch.len() <= 255,
         "invalid group"
     );
-    let mut e = Encoder::new(Vec::new());
-    e.array(2)?.str("home")?.array(batch.len().try_into()?)?;
+    let mut e = wire::group(guest.format, batch.len());
     for &i in &batch {
-        e.array(4)?.u32(history[i].0)?;
-        value(&mut e, &history[i].1);
-        let (number, mine) = author(i);
-        e.u32(number)?.bool(mine)?;
-    }
-    let bytes = guest.reduce(e.into_writer(), deadline())?;
-    ensure!(bytes.len() <= 64 << 10, "oversized reduction");
-    let mut d = Decoder::new(&bytes);
-    let mut kept = Kept::new();
-    for _ in 0..len(&mut d, batch.len())? {
-        ensure!(len(&mut d, 2)? == 2, "expected [index, draw]");
-        let i = usize::from(d.u8()?);
-        let draw = d.bool()?;
-        let position = *batch.get(i).context("index outside reduction")?;
+        let (kind, input) = &history[i];
         ensure!(
-            kept.last().map_or(i == 0, |&(last, _)| last < position),
-            "missing original or out of order"
+            guest.request.formats[&guest.format].contains(kind),
+            "undeclared example kind {kind}"
         );
-        ensure!(
-            i == 0 || !draw || kept[0].1,
-            "change drawn without its original"
-        );
-        kept.push((position, draw));
+        wire::change(&mut e, *kind, &data(input)?, author(i));
     }
-    ensure!(d.position() == bytes.len(), "trailing reduction bytes");
-    Ok(kept)
+    let bytes = guest.running.reduce(wire::finish(e)?, deadline())?;
+    let mut reply = wire::reduction(&bytes, batch.len())?;
+    ensure!(
+        guest.request.cleanup || reply.free.is_empty(),
+        "free requires a signed cleanup declaration"
+    );
+    for (i, _, _) in &mut reply.keep {
+        *i = batch[*i];
+    }
+    for i in &mut reply.free {
+        *i = batch[*i];
+    }
+    Ok(reply)
 }
 
 fn draw(
-    guest: &mut Running,
+    guest: &mut Guest<'_>,
     pane: &Pane,
     history: &[Change],
-    kept: &[(usize, bool)],
+    reduction: &Reduction,
 ) -> Result<Drawing> {
-    let visible = kept
+    let visible = reduction
+        .keep
         .iter()
-        .filter_map(|&(i, show)| show.then_some((i, 0)))
+        .filter_map(|&(i, show, _)| show.then_some((i, 0)))
         .collect::<Vec<_>>();
-    paint(guest, pane, history, &visible, model_author)
+    model(guest, pane, history, &visible)
 }
 
-// Both positions refer to the full log. Hidden entries leave holes.
-fn paint(
-    guest: &mut Running,
+// Give the list example's item histories an existing list without moving
+// any model positions. Hidden entries leave holes in the handle space.
+const PIN: u32 = 65535;
+
+fn model(
+    guest: &mut Guest<'_>,
     pane: &Pane,
     history: &[Change],
     visible: &[(usize, usize)],
-    author: impl Fn(usize) -> (u32, bool),
 ) -> Result<Drawing> {
-    let mut e = Encoder::new(Vec::new());
-    e.array(7)?
-        .str("home")?
-        .u32(320)?
-        .u32(600)?
-        .u32(1000)?
-        .bool(false)?
-        .encode([0_u8, 1, 2, 3])?;
-    e.array(visible.len().try_into()?)?;
+    let mut records = Vec::new();
+    let selection = if list_example(guest.format, pane) && history.first().is_none_or(|c| c.0 == 1)
+    {
+        records.push(Record {
+            id: PIN,
+            kind: 0,
+            target: 0,
+            data: data(&Input::Text("Picnic".into()))?,
+            author: model_author(0),
+            links: vec![],
+        });
+        Selection::Linked(PIN)
+    } else {
+        guest.initial
+    };
     for &(i, original) in visible {
+        if matches!(selection, Selection::Kind(k) if history[original].0 != k) {
+            continue;
+        }
         let (kind, input) = &history[i];
-        let target = if i == original { 0 } else { original + 1 };
-        e.array(7)?
-            .u32((i + 1).try_into()?)?
-            .u32(*kind)?
-            .u32(target.try_into()?)?;
-        value(&mut e, input);
-        let (number, mine) = author(i);
-        e.u32(number)?.bool(mine)?.array(0)?;
+        let mut links = Vec::new();
+        if i == original && selection == Selection::Linked(PIN) {
+            links.push(Some(PIN));
+        }
+        records.push(Record {
+            id: (i + 1).try_into()?,
+            kind: *kind,
+            target: if i == original {
+                0
+            } else {
+                (original + 1).try_into()?
+            },
+            data: data(input)?,
+            author: model_author(i),
+            links,
+        });
     }
-    let bytes = guest.draw(e.into_writer(), deadline())?;
-    ensure!(bytes.len() <= 64 << 10, "oversized drawing");
-    let mut d = Decoder::new(&bytes);
-    let mut keys = BTreeSet::new();
-    let mut enabled_keys = Vec::new();
-    let mut controls = Vec::new();
-    let mut total = 0;
-    for _ in 0..len(&mut d, 64)? {
-        let n = len(&mut d, 8)?;
-        total += n;
-        ensure!(n > 0 && total <= 256, "invalid row or too many leaves");
-        for _ in 0..n {
-            let arity = len(&mut d, 7)?;
-            let role = d.u32()?;
-            let value = match (role, arity) {
-                (0, 2) => {
-                    ensure!(d.str()?.len() <= 1024, "text too long");
-                    continue;
-                }
-                (1, 6) => Value::Empty,
-                (2, 7) => Value::Check,
-                (3, 6) => Value::Text,
-                _ => bail!("unknown control {role} or wrong arity {arity}"),
-            };
-            let key = d.u32()?;
-            ensure!(key != 0 && keys.insert(key), "zero or repeated key {key}");
-            let label = d.str()?;
-            ensure!(
-                (1..=1024).contains(&label.len()),
-                "empty or long control label"
-            );
-            let enabled = d.bool()?;
-            let kind = d.u32()?;
-            let target = d.u32()?.checked_sub(1).map(usize::try_from).transpose()?;
-            let checked = (role == 2).then(|| d.bool()).transpose()?;
-            if let Some(i) = target {
-                ensure!(visible.contains(&(i, i)), "target is not a drawn original");
+    paint(guest, pane, selection, &records)
+}
+
+fn paint(
+    guest: &mut Guest<'_>,
+    pane: &Pane,
+    selection: Selection,
+    records: &[Record],
+) -> Result<Drawing> {
+    let mut e = wire::begin("home", (320, 600, 1000, false), wire::PANE);
+    e.array(records.len().try_into()?)?;
+    for record in records {
+        ensure!(
+            record.data.len() <= lalia_node::sync::app_reader::Body::data_limit(record.links.len()),
+            "record exceeds the budget with its links"
+        );
+        wire::record(
+            &mut e,
+            guest.format,
+            record.id,
+            (record.kind, record.target),
+            &record.data,
+            record.author,
+            &record.links,
+        );
+    }
+    wire::pane_end(&mut e, &[], selection);
+    let bytes = guest.running.draw(wire::finish(e)?, deadline())?;
+    let tree = wire::tree(&bytes, wire::PANE)?;
+    ensure!(tree.effect.is_none(), "unexpected effect on paint");
+    let mut actions = Vec::new();
+    let mut pages = Vec::new();
+    let mut text = Vec::new();
+    let original = |id: u32| {
+        records
+            .iter()
+            .find(|r| r.id == id && r.target == 0)
+            .with_context(|| format!("not a drawn original: {id}"))
+    };
+    for leaf in tree.columns.into_iter().flatten().flatten() {
+        let (role, key, label, enabled, kind, target, checked, data, links) = match leaf {
+            Leaf::Text(value) => {
+                text.push(value);
+                continue;
             }
-            if enabled {
-                let to = target.map(|i| history[i].0);
+            Leaf::Cell(..) => continue,
+            Leaf::Page(_, _, enabled, _, page) => {
                 ensure!(
-                    pane.operations
-                        .iter()
-                        .any(|op| (op.kind, op.value, op.target) == (kind, value, to)),
-                    "undeclared action for {label:?}: {kind} {value:?} on {to:?}"
+                    page.allowed(
+                        |kind| guest.request.formats[&guest.format].contains(&kind),
+                        |id| original(id).is_ok()
+                    ),
+                    "page outside the offered selection: {page:?}"
                 );
-                controls.push((role, label.to_owned(), kind, target, checked));
-                enabled_keys.push(key);
+                if enabled {
+                    pages.push(page);
+                }
+                continue;
+            }
+            Leaf::Author(id) | Leaf::Time(id) => {
+                ensure!(
+                    records.iter().any(|r| r.id == id),
+                    "reference to undrawn record {id}"
+                );
+                continue;
+            }
+            Leaf::Control {
+                role,
+                key,
+                label,
+                enabled,
+                kind,
+                target,
+                checked,
+                data,
+                links,
+            } => (
+                role, key, label, enabled, kind, target, checked, data, links,
+            ),
+            _ => bail!("unexpected pane leaf"),
+        };
+        let target = (target != 0).then(|| original(target)).transpose()?;
+        let to = target.map(|r| r.kind);
+        let target = target.map(|r| usize::try_from(r.id - 1)).transpose()?;
+        let links = links
+            .into_iter()
+            .map(|id| Ok(usize::try_from(original(id)?.id - 1)?))
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            guest.request.formats[&guest.format].contains(&kind),
+            "control for undeclared kind {kind}"
+        );
+        if !enabled {
+            continue;
+        }
+        let value = match role {
+            1 => (data == [0xf6]).then_some(Value::Empty),
+            2 => Some(Value::Check),
+            3 => Some(Value::Text),
+            _ => bail!("unknown control {role}"),
+        };
+        ensure!(
+            guest.request.rights.save
+                && pane.operations.iter().any(|op| {
+                    op.kind == kind && op.target == to && value.is_none_or(|v| v == op.value)
+                }),
+            "undeclared action for {label:?}: {kind} {value:?} on {to:?}"
+        );
+        actions.push(Action {
+            key,
+            control: (
+                u32::from(role),
+                label.to_owned(),
+                kind,
+                target,
+                (role == 2).then_some(checked),
+            ),
+            data: data.to_vec(),
+            links,
+        });
+    }
+    let list = list_example(guest.format, pane);
+    if list {
+        for group in records.chunk_by(|_, next| next.target != 0) {
+            if group[0].kind == 0 {
+                let title: &str = minicbor::decode(&group.last().unwrap().data)?;
+                let title = if title.trim().is_empty() {
+                    "Untitled list"
+                } else {
+                    title
+                };
+                ensure!(text.contains(&title), "missing winning title {title:?}");
             }
         }
     }
-    ensure!(d.position() == bytes.len(), "trailing drawing bytes");
-    Ok(Drawing {
+    let drawing = Drawing {
         bytes,
-        controls,
-        keys: enabled_keys,
-    })
+        actions,
+        pages,
+    };
+    if list {
+        drawing.check_list(selection, records)?;
+    }
+    Ok(drawing)
 }
 
 impl Drawing {
-    fn action(&self, kind: u32, target: Option<usize>) -> Result<(u32, &Control)> {
+    fn action(&self, kind: u32, target: Option<usize>) -> Result<&Action> {
         let mut actions = self
-            .keys
+            .actions
             .iter()
-            .copied()
-            .zip(&self.controls)
-            .filter(|(_, c)| (c.2, c.3) == (kind, target));
+            .filter(|a| (a.control.2, a.control.3) == (kind, target));
         let action = actions
             .next()
             .with_context(|| format!("missing kind {kind} on {target:?}"))?;
@@ -227,23 +365,79 @@ impl Drawing {
         );
         Ok(action)
     }
+
+    fn check_list(&self, selection: Selection, records: &[Record]) -> Result<()> {
+        match selection {
+            Selection::Kind(0) => {
+                let create = self.action(0, None)?;
+                ensure!(
+                    create.control.0 == 3 && create.links.is_empty(),
+                    "expected a New list field"
+                );
+                let mut lists = records.iter().filter(|r| r.target == 0);
+                ensure!(
+                    self.pages.len() == lists.clone().count()
+                        && lists.all(|r| self.pages.contains(&Selection::Linked(r.id))),
+                    "expected an Open page for each list"
+                );
+            }
+            Selection::Linked(id) => {
+                let pin = usize::try_from(id - 1)?;
+                let rename = self.action(5, Some(pin))?;
+                let add = self.action(1, None)?;
+                ensure!(
+                    records
+                        .first()
+                        .is_some_and(|r| r.id == id && r.kind == 0 && r.target == 0)
+                        && rename.control.0 == 3
+                        && rename.links.is_empty()
+                        && add.control.0 == 3
+                        && add.links == [pin]
+                        && self.pages.contains(&Selection::Kind(0)),
+                    "expected the list first, Rename, a linked Add item field and a page back"
+                );
+            }
+            _ => bail!("expected the list index or an open list"),
+        }
+        Ok(())
+    }
 }
 
-fn list_controls(guest: &mut Running, pane: &Pane) -> Result<()> {
+// Cleanup is a general opt-in. Only exercise the example's actions when
+// the author actually described them in the model.
+fn list_example(format: u32, pane: &Pane) -> bool {
+    format == 3
+        && [
+            (0, Value::Text, None),
+            (5, Value::Text, Some(0)),
+            (1, Value::Text, None),
+            (2, Value::Check, Some(1)),
+            (3, Value::Empty, Some(1)),
+            (4, Value::Text, Some(1)),
+        ]
+        .iter()
+        .all(|&action| {
+            pane.operations
+                .iter()
+                .any(|op| (op.kind, op.value, op.target) == action)
+        })
+}
+
+fn list_controls(guest: &mut Guest<'_>, pane: &Pane) -> Result<()> {
+    let lists = [
+        (0, Input::Text(" ".into())),
+        (0, Input::Text("Dinner".into())),
+        (5, Input::Text("Lunch".into())),
+    ];
+    model(guest, pane, &lists, &[(0, 0), (1, 1), (2, 1)])?;
     let history = [
         (1, Input::Text("milk".into())),
         (1, Input::Text("bread".into())),
         (4, Input::Text("rye".into())),
     ];
-    let alone = paint(guest, pane, &history, &[(1, 1)], model_author)?;
-    let together = paint(guest, pane, &history, &[(0, 0), (1, 1)], model_author)?;
-    let renamed = paint(
-        guest,
-        pane,
-        &history,
-        &[(0, 0), (1, 1), (2, 1)],
-        model_author,
-    )?;
+    let alone = model(guest, pane, &history, &[(1, 1)])?;
+    let together = model(guest, pane, &history, &[(0, 0), (1, 1)])?;
+    let renamed = model(guest, pane, &history, &[(0, 0), (1, 1), (2, 1)])?;
     for kind in [2, 3, 4] {
         ensure!(
             alone.action(kind, Some(1))? == together.action(kind, Some(1))?,
@@ -254,27 +448,123 @@ fn list_controls(guest: &mut Running, pane: &Pane) -> Result<()> {
             "editing bread changed milk control {kind}"
         );
     }
-    let (key, before) = together.action(3, Some(1))?;
-    let (next, after) = renamed.action(3, Some(1))?;
+    let before = together.action(3, Some(1))?;
+    let after = renamed.action(3, Some(1))?;
     ensure!(
-        key == next && before.1.contains("bread") && after.1.contains("rye") && before.1 != after.1,
+        before.key == after.key
+            && before.control.1.contains("bread")
+            && after.control.1.contains("rye")
+            && before.control.1 != after.control.1,
         "the Remove button must keep its key and name the current item"
     );
     Ok(())
 }
 
-pub(super) fn empty(guest: &mut Running, pane: &Pane) -> Result<()> {
-    draw(guest, pane, &[], &[])?;
+// A fold can forget a loser that an explicit erase makes relevant again.
+// Return the histories for the split, replay and restart checks too.
+fn list_cleanup(guest: &mut Guest<'_>, pane: &Pane) -> Result<[Vec<Change>; 2]> {
+    let titles = vec![
+        (0, Input::Text("Picnic".into())),
+        (5, Input::Text("Friday".into())),
+        (5, Input::Text("Saturday".into())),
+        (5, Input::Text("Sunday".into())),
+    ];
+    let before = reduce(guest, &titles, vec![0, 2, 3])?;
+    let after = reduce(guest, &titles, vec![0, 1, 2, 3])?;
+    ensure!(
+        matches!(before.keep.as_slice(), [(0, true, _), (3, true, _)])
+            && before.free == [2]
+            && after.keep == before.keep
+            && after.free == [1, 2],
+        "a backdated Rename must leave the winning title and offer only losing renames"
+    );
+    let history = vec![
+        (1, Input::Text("milk".into())),
+        (2, Input::Check(true)),
+        (2, Input::Check(false)),
+        (3, Input::Empty),
+        (3, Input::Empty),
+        (4, Input::Text("oat milk".into())),
+    ];
+    let both = reduce(guest, &history, vec![0, 1, 2])?;
+    ensure!(
+        matches!(both.keep.as_slice(), [(0, true, _), (2, true, _)])
+            && both.free.is_empty()
+            && draw(guest, pane, &history, &both)?
+                .action(2, Some(0))?
+                .control
+                .4
+                == Some(false),
+        "the earlier Set must be dropped from memory but never offered while the item lives"
+    );
+    let earlier = reduce(guest, &history, vec![0, 1])?;
+    ensure!(
+        earlier.free.is_empty()
+            && draw(guest, pane, &history, &earlier)?
+                .action(2, Some(0))?
+                .control
+                .4
+                == Some(true),
+        "erasing the winning Set must reveal the earlier Set"
+    );
+
+    let removed = reduce(guest, &history, vec![0, 3, 4])?;
+    ensure!(
+        matches!(removed.keep.as_slice(), [(0, false, _), (4, false, _)]) && removed.free == [0],
+        "offer the Add and neither competing Remove"
+    );
+    let earlier = reduce(guest, &history, vec![0, 3])?;
+    ensure!(
+        matches!(earlier.keep.as_slice(), [(0, false, _), (3, false, _)]) && earlier.free == [0],
+        "erasing the winning Remove must leave the item hidden"
+    );
+    let all = reduce(guest, &history, (0..history.len()).collect())?;
+    ensure!(
+        all.keep == removed.keep && all.free == [0, 1, 2, 5],
+        "offer the removed Add, Sets and Edit, preserving both Removes"
+    );
+    Ok([titles, history])
+}
+
+pub(super) fn empty(running: &mut Running, pane: &Pane) -> Result<()> {
+    let request = pane.request()?;
+    let mut guest = Guest::new(running, &request)?;
+    let selection = guest.initial;
+    paint(&mut guest, pane, selection, &[])?;
     Ok(())
 }
 
 // The two writers share the original. Bit i assigns change i to the
 // first writer. Each receives the other's full history, including repeats.
-fn reunion(guest: &mut Running, history: &[Change], mask: u32) -> Result<Kept> {
-    let (a, b): (Vec<_>, Vec<_>) = (1..history.len()).partition(|&i| mask & (1 << i) != 0);
-    let first = reduce(guest, history, std::iter::once(0).chain(a).collect())?;
-    let retained = first.into_iter().map(|(i, _)| i);
-    reduce(
+fn reunion(
+    guest: &mut Guest<'_>,
+    history: &[Change],
+    mask: u32,
+    cold: &Reduction,
+) -> Result<Option<String>> {
+    let (a, b): (Vec<_>, Vec<_>) =
+        (0..history.len()).partition(|&i| i == 0 || mask & (1 << i) != 0);
+    let first = reduce(guest, history, a.clone())?;
+    // Change the numbers and the viewer independently. The all-ones split
+    // also checks the complete history.
+    for renumber in [true, false] {
+        let other = reduce_as(guest, history, a.clone(), |i| {
+            let (number, mine) = model_author(i);
+            if renumber {
+                (20 - number, mine)
+            } else {
+                (number, !mine)
+            }
+        })?;
+        if first != other {
+            return Ok(Some(format!(
+                "changing {} changed the reduction: {first:?} vs {other:?}",
+                if renumber { "author numbers" } else { "viewer" }
+            )));
+        }
+    }
+    let retained = first.keep.iter().map(|&(i, _, _)| i);
+    let merged = reduce(
         guest,
         history,
         retained
@@ -282,17 +572,58 @@ fn reunion(guest: &mut Running, history: &[Change], mask: u32) -> Result<Kept> {
             .chain(b.iter().copied().rev())
             .chain(b.iter().copied())
             .collect(),
-    )
+    )?;
+    if cold.keep != merged.keep {
+        return Ok(Some(format!(
+            "cold {:?}, merged {:?}",
+            cold.keep, merged.keep
+        )));
+    }
+
+    // Erasing the original rules out the entire group, including late
+    // arrivals. With the original present, start from disk, where even
+    // dropped changes survive unless they were actually erased.
+    if first.free.contains(&0) && cold.keep.first().is_none_or(|item| item.1) {
+        return Ok(Some("late arrival revived a group offered as over".into()));
+    }
+    let offered = first.free.iter().fold(0_u32, |bits, &i| bits | (1 << i)) & !1;
+    // A hand-edited replay may have more changes than the generator.
+    ensure!(
+        usize::try_from(offered.count_ones())? <= CHANGES,
+        "too many offers for exhaustive replay"
+    );
+    let mut erased = offered;
+    while erased != 0 {
+        if !b.is_empty() {
+            let on_disk = a.iter().copied().filter(|&i| erased & (1 << i) == 0);
+            if reduce(guest, history, on_disk.collect())?.keep != first.keep {
+                return Ok(Some(format!(
+                    "erasing subset {erased:#b} of {:?} changed the first writer's result",
+                    first.free
+                )));
+            }
+        }
+        let remaining = (0..history.len()).filter(|&i| erased & (1 << i) == 0);
+        let after = reduce(guest, history, remaining.collect())?;
+        if cold.keep != after.keep {
+            return Ok(Some(format!(
+                "erasing subset {erased:#b} of {:?} before reunion changed {:?} to {:?}",
+                first.free, cold.keep, after.keep
+            )));
+        }
+        // Visit every nonempty subset, bounded by the generated group size.
+        erased = (erased - 1) & offered;
+    }
+    Ok(None)
 }
 
-fn difference(guest: &mut Running, history: &[Change], mask: u32) -> Result<Option<String>> {
+fn difference(guest: &mut Guest<'_>, history: &[Change], mask: u32) -> Result<Option<String>> {
     let cold = reduce(guest, history, (0..history.len()).collect())?;
-    let merged = reunion(guest, history, mask)?;
-    Ok((cold != merged).then(|| format!("cold {cold:?}, merged {merged:?}")))
+    reunion(guest, history, mask, &cold)
 }
 
-// The reduction request contains the instance and the group, independent
-// of screen size. Indices in the split refer to the minimized signed order.
+// The signed file supplies the format and cleanup policy. Indices in the
+// split refer to the minimized signed order.
 #[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Replay {
@@ -321,8 +652,9 @@ pub(super) fn replay(package: &package::Package<'_>, path: &Path) -> Result<()> 
         "seed {}, split {}, history {:?}",
         case.seed, case.split, case.history
     );
-    worker(package.component, |guest| {
-        if let Some(why) = difference(guest, &case.history, case.split)? {
+    worker(package.component, |running| {
+        let mut guest = Guest::new(running, &package.request)?;
+        if let Some(why) = difference(&mut guest, &case.history, case.split)? {
             bail!("reduction law failed: {why}");
         }
         Ok(())
@@ -330,7 +662,7 @@ pub(super) fn replay(package: &package::Package<'_>, path: &Path) -> Result<()> 
 }
 
 fn failure(
-    guest: &mut Running,
+    guest: &mut Guest<'_>,
     package: &package::Package<'_>,
     file: &Path,
     history: &[Change],
@@ -392,7 +724,7 @@ fn generated(pane: &Pane) -> Vec<Vec<Change>> {
             let mut history = vec![change(original, 0)];
             histories.push(history.clone());
             if !changes.is_empty() {
-                for n in 0..8 {
+                for n in 0..CHANGES {
                     history.push(change(changes[(offset + n) % changes.len()], n + 1));
                     histories.push(history.clone());
                 }
@@ -411,58 +743,70 @@ pub(super) fn test(package: package::Package<'_>, pane: &Pane, file: &Path) -> R
             .any(|e| !e.history.is_empty() && !e.controls.is_empty()),
         "include a nonempty drawing in the model"
     );
-    let histories = generated(pane);
+    let mut histories = generated(pane);
     let mut seed = SEED;
-    println!("seed {SEED}, {} generated histories", histories.len());
     let mut kinds = BTreeSet::new();
-    let expected = worker(bytes, |guest| {
-        if pane.request()?.cleanup {
+    let (expected, initial, list) = worker(bytes, |running| {
+        let guest = &mut Guest::new(running, &package.request)?;
+        let list = list_example(guest.format, pane);
+        if list {
+            ensure!(
+                guest.initial == Selection::Kind(0),
+                "expected the list index"
+            );
+            paint(guest, pane, Selection::Kind(0), &[])?;
             list_controls(guest, pane)?;
+            if package.request.cleanup {
+                histories.extend(list_cleanup(guest, pane)?);
+            }
         }
         for case in &examples {
             let all = &case.history;
             let kept = if all.is_empty() {
-                vec![]
+                Reduction::default()
             } else {
                 reduce(guest, all, (0..all.len()).collect())?
             };
-            let controls = draw(guest, pane, all, &kept)?.controls;
+            let item = list && all.first().is_none_or(|c| c.0 == 1);
+            let controls: Vec<_> = draw(guest, pane, all, &kept)?
+                .actions
+                .into_iter()
+                .map(|a| a.control)
+                .filter(|c| !item || c.2 != 5)
+                .collect();
             ensure!(
                 controls == case.controls,
                 "model mismatch for {all:?}: expected {:?}, got {controls:?}",
                 case.controls
             );
         }
+        println!("seed {SEED}, {} generated histories", histories.len());
         let mut expected = Vec::new();
         for history in &histories {
             kinds.extend(history.iter().map(|(kind, _)| *kind));
             let cold = reduce(guest, history, (0..history.len()).collect())?;
-            let other = reduce_as(guest, history, (0..history.len()).collect(), |i| {
-                let (number, mine) = model_author(i);
-                (20 - number, !mine)
-            })?;
-            ensure!(
-                cold == other,
-                "changing viewer changed the reduction: {history:?}"
-            );
             let drawing = draw(guest, pane, history, &cold)?.bytes;
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
             for mask in [seed, !seed, 0, u32::MAX] {
-                let merged = reunion(guest, history, mask)?;
-                if merged != cold {
-                    eprintln!("first difference: {history:?} split {mask}: {cold:?} vs {merged:?}");
+                if let Some(why) = reunion(guest, history, mask, &cold)? {
+                    eprintln!("first difference: {history:?} split {mask}: {why}");
                     failure(guest, &package, file, history, mask)?;
                 }
                 ensure!(
-                    draw(guest, pane, history, &merged)?.bytes == drawing,
+                    draw(guest, pane, history, &cold)?.bytes == drawing,
                     "drawing changed on reunion: {history:?}"
                 );
             }
             expected.push((cold, drawing));
         }
-        Ok(expected)
+        Ok((expected, guest.initial, list))
     })?;
-    worker(bytes, |guest| {
+    worker(bytes, |running| {
+        let guest = &mut Guest::new(running, &package.request)?;
+        ensure!(
+            guest.initial == initial,
+            "restart changed the initial selection"
+        );
         for (history, (kept, drawing)) in histories.iter().zip(expected) {
             let fresh = reduce(guest, history, (0..history.len()).collect())?;
             ensure!(
@@ -473,10 +817,10 @@ pub(super) fn test(package: package::Package<'_>, pane: &Pane, file: &Path) -> R
         Ok(())
     })?;
     ensure!(
-        kinds.len() == pane.operations.len(),
+        pane.operations.iter().all(|op| kinds.contains(&op.kind)),
         "missing operation coverage"
     );
-    if package.request.rights.save {
+    if package.request.rights.save && list {
         peers::test(&package, pane)?;
     }
     println!(

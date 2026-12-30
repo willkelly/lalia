@@ -1,8 +1,7 @@
 //! Only a checked, still-current saved attachment can reach publication.
 use super::super::recovery::{DamagedRemoval, Slot};
 use super::{Details, Dialog, Pending, Proposal, Review};
-use crate::api::extension_window::ExtensionViewDto;
-use crate::api::extensions::drawing::{Preview, Tree};
+use crate::api::extensions::drawing::{dated, wire};
 use lalia_highlight_desktop::{Installed, Preparation};
 use lalia_release::package::Package;
 use std::io;
@@ -15,26 +14,18 @@ impl Details {
         // Disposable desktop fixtures only. No production publisher is trusted.
         matches!(
             hex::encode(self.pin).as_str(),
-            "b0ab023375dc3491eec82aacf501bd06a0147761a6dd2fa08de93a79e6b3d9fa"
-                | "c1e5c0a81edf9fe4f9e8faf625ef03a92d2c030c9f669c7b0a12241686936edc"
-                | "6a000fcc17005a55521e58a3d6f97bd9c3022c6636b5dbea40d89da43c04d718"
+            "34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa"
+                | "5793cdf1e9ac657d69a45ddf3d41dfab2329e790fa379a835fb713b79a2c7675"
+                | "8f846ade45f6514267f8bbcde387165d9b2e9bd4061a10716328feee4a31c98b"
         )
     }
 }
 
-// The confined worker's question codecs are replaced separately in A2.
 pub(super) fn launch(
     image: Installed,
     package: &Package<'_>,
 ) -> Result<lalia_highlight_desktop::Running, &'static str> {
-    let r = package.request.rights;
-    if package.request.beside {
-        image.start(package.component)
-    } else if r.read_own && !r.local_date {
-        image.reducing(package.component)
-    } else {
-        image.drawing(package.component)
-    }
+    image.start(package.component)
 }
 
 impl Proposal {
@@ -317,7 +308,7 @@ impl Check {
                 .current()
                 .and_then(|()| super::runner::directory::check_empty(&mut worker)),
             r if r.rights.local_date => self.current().and_then(|()| {
-                super::runner::dated::Request::empty()?
+                dated::Request::empty()?
                     .ask(
                         |bytes| worker.draw(bytes, Instant::now() + Duration::from_millis(50)),
                         None,
@@ -325,20 +316,14 @@ impl Check {
                     .map(|_| ())
             }),
             _ => self.current().and_then(|()| {
-                let mut preview = Preview::default();
-                preview.expose(
-                    1,
-                    Some(ExtensionViewDto {
-                        width: 320,
-                        height: 240,
-                        scale: 1000,
-                        dark: false,
-                        focused: false,
-                    }),
-                );
                 let deadline = Instant::now() + Duration::from_millis(50);
-                let bytes = worker.draw(preview.request().unwrap().bytes, deadline)?;
-                Tree::read(&bytes, &[]).map(|_| ()).map_err(|_| expired())
+                let kinds = package
+                    .request
+                    .formats
+                    .values()
+                    .next()
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                wire::initial(kinds, |bytes| worker.draw(bytes, deadline)).map(|_| ())
             }),
         };
         worker.shutdown().map_err(ChangeError::Check)?;

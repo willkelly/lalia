@@ -10,8 +10,8 @@ use notify::{ErrorKind, Event, EventKind, RecursiveMode, Watcher};
 
 use super::*;
 
-/// From a notice to the look, and between two questions to a file.
-const MINUTE_MS: u64 = 60_000;
+/// From a notice to the look, between checks of a file, or to retry a full disk.
+pub(super) const MINUTE_MS: u64 = 60_000;
 
 /// The size of a file, and when it was changed.
 pub(super) type Mark = (u64, i64);

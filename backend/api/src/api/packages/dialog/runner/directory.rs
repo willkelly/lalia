@@ -8,10 +8,10 @@ use crate::api::extension_window::{
     ExtensionDrawingErrorDto as Error, ExtensionFailureDto as Failure, ExtensionSourcesDto,
     ExtensionViewDto,
 };
+use crate::api::extensions::drawing::wire::{self, DirectoryExtra as Extra};
 use lalia_node::sync::AccessWatch;
 use lalia_node::sync::app::{Channels, Directory};
 use lalia_node::{AudienceId, ChatStatus, MemberId, UnreadCount};
-use minicbor::{Decoder, Encoder};
 use std::collections::BTreeMap;
 use tokio::sync::oneshot;
 
@@ -24,37 +24,21 @@ enum Target {
 }
 
 impl Target {
-    fn source(self) -> u8 {
-        match self {
-            Self::Person(_) => 0,
-            Self::Channel(_) => 1,
-        }
-    }
-
     fn destination(self) -> Destination {
-        let id = match self {
-            Self::Person(m) => hex::encode(m.as_bytes()),
-            Self::Channel(a) => hex::encode(a.as_bytes()),
+        let (person, id) = match self {
+            Self::Person(m) => (true, hex::encode(m.as_bytes())),
+            Self::Channel(a) => (false, hex::encode(a.as_bytes())),
         };
-        Destination {
-            person: matches!(self, Self::Person(_)),
-            id,
-        }
+        Destination { person, id }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Extra {
-    Withheld,
-    Presence(Option<bool>),
-    Unread(Option<u32>),
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Row {
+struct Entry {
     target: Target,
+    reference: [u8; 16],
     name: String,
-    archived: bool,
+    archived: Option<bool>,
     extra: Extra,
 }
 
@@ -109,55 +93,18 @@ fn targets(frame: &Channels, rights: ExtensionSourcesDto) -> BTreeMap<Target, Ex
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Entry {
-    row: Row,
-    reference: [u8; 16],
-}
-
-#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Request {
     bytes: Vec<u8>,
-    references: Vec<(u8, [u8; 16])>,
+    references: wire::Destinations,
 }
 
 impl Request {
-    fn new(view: ExtensionViewDto, entries: &[Entry]) -> Self {
-        // Even 64 maximum-length channel names fit in 32 KiB.
-        let mut e = Encoder::new(Vec::new());
-        e.array(6).unwrap();
-        e.str("home").unwrap();
-        e.u32(view.width).unwrap();
-        e.u32(view.height).unwrap();
-        e.u32(view.scale).unwrap();
-        e.bool(view.dark).unwrap();
-        e.array(u64::try_from(entries.len()).unwrap()).unwrap();
-        let mut references = Vec::new();
-        for Entry { row, reference } in entries {
-            let source = row.target.source();
-            references.push((source, *reference));
-            let channel = matches!(row.target, Target::Channel(_));
-            e.array(3 + u64::from(channel) + u64::from(row.extra != Extra::Withheld))
-                .unwrap();
-            e.u8(source).unwrap();
-            e.bytes(reference).unwrap();
-            e.str(&row.name).unwrap();
-            if channel {
-                e.bool(row.archived).unwrap();
-            }
-            match row.extra {
-                Extra::Withheld => {}
-                Extra::Presence(online) => {
-                    e.encode(online).unwrap();
-                }
-                Extra::Unread(count) => {
-                    e.encode(count).unwrap();
-                }
-            }
-        }
-        Self {
-            bytes: e.into_writer(),
-            references,
-        }
+    fn new(view: (u32, u32, u32, bool), entries: &[Entry]) -> Result<Self, Error> {
+        let rows = entries
+            .iter()
+            .map(|e| (e.reference, e.name.as_str(), e.archived, e.extra));
+        let (bytes, references) = wire::directory(view, rows)?;
+        Ok(Self { bytes, references })
     }
 
     #[cfg(feature = "installed-extensions")]
@@ -167,54 +114,17 @@ impl Request {
         deadline: Instant,
     ) -> io::Result<Result<Vec<usize>, Error>> {
         let bytes = worker.draw(self.bytes, deadline)?;
-        Ok(order(&self.references, &bytes))
+        Ok(wire::destinations(self.references, &bytes).map_err(Into::into))
     }
-}
-
-fn order(references: &[(u8, [u8; 16])], bytes: &[u8]) -> Result<Vec<usize>, Error> {
-    if bytes.len() > 64 << 10 {
-        return Err(Error::TooMuch);
-    }
-    let mut d = Decoder::new(bytes);
-    let n = d.array()?.ok_or(Error::Invalid)?;
-    if n > u64::try_from(references.len()).unwrap() {
-        return Err(Error::Invalid);
-    }
-    let mut selected = Vec::new();
-    for _ in 0..n {
-        if d.array()? != Some(2) {
-            return Err(Error::Invalid);
-        }
-        let source = d.u8()?;
-        let reference = d.bytes()?;
-        let index = references
-            .iter()
-            .position(|(s, r)| *s == source && r == reference)
-            .ok_or(Error::Invalid)?;
-        if selected.contains(&index) {
-            return Err(Error::Invalid);
-        }
-        selected.push(index);
-    }
-    if d.position() != bytes.len() {
-        return Err(Error::Invalid);
-    }
-    Ok(selected)
 }
 
 /// Verify the interface before installation without giving the pending
 /// worker even a single name from this network.
 #[cfg(feature = "installed-extensions")]
 pub(in crate::api::packages::dialog) fn check_empty(worker: &mut Running) -> io::Result<()> {
-    let view = ExtensionViewDto {
-        width: 320,
-        height: 240,
-        scale: 1000,
-        dark: false,
-        focused: false,
-    };
     let deadline = Instant::now() + Duration::from_millis(50);
-    Request::new(view, &[])
+    Request::new(wire::CHECK_VIEW, &[])
+        .map_err(|_| io::ErrorKind::InvalidInput)?
         .ask(worker, deadline)?
         .map(|_| ())
         .map_err(|_| io::ErrorKind::InvalidData.into())
@@ -276,7 +186,7 @@ impl Pane {
         if !first && entries == self.entries && old_paging == (self.offset, self.more()) {
             return Ok(None);
         }
-        let request = Request::new(view, &entries);
+        let request = Request::new((view.width, view.height, view.scale, view.dark), &entries)?;
         self.replace(entries);
         Ok(Some(request))
     }
@@ -296,29 +206,26 @@ impl Pane {
         for (target, extra) in rows.into_iter().skip(self.offset).take(PAGE) {
             // Never use chat_name/device_name: both fall back to ID prefixes.
             let (name, archived) = match target {
-                Target::Person(m) => (directory.member_name(m).unwrap_or("Unnamed member"), false),
+                Target::Person(m) => (directory.member_name(m).unwrap_or("Unnamed member"), None),
                 Target::Channel(a) => (
                     directory
                         .roster()
                         .audience_initial_name(a)
                         .unwrap_or("Unnamed channel"),
-                    directory.roster().audience_archived(a),
+                    Some(directory.roster().audience_archived(a)),
                 ),
             };
-            let reference = match self.entries.iter().find(|entry| entry.row.target == target) {
+            let reference = match self.entries.iter().find(|entry| entry.target == target) {
                 Some(entry) => entry.reference,
                 None => lalia_node::os_bytes().map_err(|_| Error::Invalid)?,
             };
-            if entries.iter().any(|e: &Entry| e.reference == reference) {
-                return Err(Error::Invalid);
-            }
-            let row = Row {
+            entries.push(Entry {
                 target,
+                reference,
                 name: name.to_owned(),
                 archived,
                 extra,
-            };
-            entries.push(Entry { row, reference });
+            });
         }
         Ok(entries)
     }
@@ -352,14 +259,14 @@ impl Pane {
         Some(ExtensionDrawingDto {
             exposure: self.exposure,
             revision: self.revision,
-            list: None,
+            records: None,
             calendar: None,
             rows: vec![],
             error: answer.as_ref().err().copied(),
             directory: answer.as_ref().ok().map(|order| ExtensionDirectoryDto {
                 entries: order
                     .iter()
-                    .map(|&i| self.entries[i].row.target.destination())
+                    .map(|&i| self.entries[i].target.destination())
                     .collect(),
                 more: self.more(),
                 back: self.offset != 0,
@@ -386,7 +293,7 @@ impl Pane {
                 }
                 old
             };
-            Some(entry.row.target.destination())
+            Some(entry.target.destination())
         } else {
             if press.index != 0 || press.revision != self.revision {
                 return Err(Failure::Changed);
@@ -515,6 +422,8 @@ impl Runner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use minicbor::bytes::{ByteArray, ByteVec};
+    use minicbor::{Decoder, to_vec};
 
     fn view() -> ExtensionViewDto {
         ExtensionViewDto {
@@ -528,59 +437,80 @@ mod tests {
 
     fn person(n: u8) -> Entry {
         Entry {
-            row: Row {
-                target: Target::Person(MemberId::from_bytes([n; 32])),
-                name: "Mira".into(),
-                archived: false,
-                extra: Extra::Withheld,
-            },
+            target: Target::Person(MemberId::from_bytes([n; 32])),
+            name: "Mira".into(),
+            archived: None,
+            extra: Extra::Withheld,
             reference: [n + 100; 16],
         }
     }
 
-    fn answer(rows: &[(u8, u8)]) -> Vec<u8> {
-        let mut e = Encoder::new(Vec::new());
-        e.array(u64::try_from(rows.len()).unwrap()).unwrap();
-        for &(source, n) in rows {
-            e.array(2)
-                .unwrap()
-                .u8(source)
-                .unwrap()
-                .bytes(&[n; 16])
-                .unwrap();
-        }
-        e.into_writer()
+    fn answer(rows: &[(u8, [u8; 16])]) -> Vec<u8> {
+        let column: Vec<_> = rows
+            .iter()
+            .map(|&(source, id)| [(5, source, ByteArray::from(id))])
+            .collect();
+        let columns = if column.is_empty() {
+            vec![]
+        } else {
+            vec![column]
+        };
+        to_vec((columns, ByteVec::from(vec![]), None::<()>)).unwrap()
     }
 
     #[test]
     fn only_distinct_references_from_this_source_and_page_can_be_drawn() {
-        let request = Request::new(view(), &[person(1), person(2)]);
-        let read = |b: &[u8]| order(&request.references, b);
-        assert_eq!(read(&answer(&[(0, 102), (0, 101)])), Ok(vec![1, 0]));
-        assert_eq!(read(&answer(&[(0, 102)])), Ok(vec![1]));
+        let request = Request::new(wire::CHECK_VIEW, &[person(1), person(2)]).unwrap();
+        let read =
+            |b: &[u8]| wire::destinations(request.references.clone(), b).map_err(Error::from);
+        let a = (0, [101; 16]);
+        let b = (0, [102; 16]);
+        assert_eq!(read(&answer(&[b, a])), Ok(vec![1, 0]));
+        assert_eq!(read(&answer(&[b])), Ok(vec![1]));
         assert_eq!(read(&answer(&[])), Ok(vec![]));
-        for rows in [vec![(0, 101), (0, 101)], vec![(1, 101)], vec![(0, 103)]] {
+        for rows in [vec![a, a], vec![(1, a.1)], vec![(0, [103; 16])]] {
             assert_eq!(read(&answer(&rows)), Err(Error::Invalid));
         }
-        let mut caption = answer(&[(0, 101)]);
+        let mut caption = answer(&[a]);
         caption.extend_from_slice(b"\x63Leo");
         assert_eq!(read(&caption), Err(Error::Invalid));
-        caption[1] = 0x83;
+        let mut caption = answer(&[a]);
+        caption[4] = 0x84; // [5, source, reference, caption]
+        caption.splice(caption.len() - 2..caption.len() - 2, *b"\x63Leo");
         assert_eq!(read(&caption), Err(Error::Invalid));
         assert_eq!(read(&[0x9f, 0xff]), Err(Error::Invalid));
         assert_eq!(read(&[0; 65537]), Err(Error::TooMuch));
     }
 
     #[test]
+    fn destinations_are_scoped_by_source_and_each_needs_its_own_row() {
+        let id = [7; 16];
+        let person = (id, "Jo", None, Extra::Withheld);
+        let channel = (id, "Jo", Some(false), Extra::Withheld);
+        assert!(wire::directory(wire::CHECK_VIEW, [person, person].into_iter()).is_err());
+        let (_, offered) =
+            wire::directory(wire::CHECK_VIEW, [person, channel].into_iter()).unwrap();
+        let reply = answer(&[(0, id), (1, id)]);
+        assert_eq!(wire::destinations(offered.clone(), &reply), Ok(vec![0, 1]));
+        let row = [0, 1].map(|source| (5, source, ByteArray::from(id)));
+        let bad = to_vec(([[row]], ByteVec::from(vec![]), None::<()>)).unwrap();
+        assert_eq!(wire::destinations(offered, &bad), Err(wire::Error::Invalid));
+    }
+
+    #[test]
     fn directory_omits_withheld_values_and_native_ids() {
         let mut people = [person(1), person(2)];
-        people[1].row.extra = Extra::Presence(None);
-        let request = Request::new(view(), &people);
+        people[1].extra = Extra::Presence(None);
+        let request = Request::new(wire::CHECK_VIEW, &people).unwrap();
         let mut d = Decoder::new(&request.bytes);
-        assert_eq!(d.array().unwrap(), Some(6));
+        assert_eq!(d.array().unwrap(), Some(11));
         for _ in 0..5 {
             d.skip().unwrap();
         }
+        assert_eq!(d.decode::<Vec<u8>>().unwrap(), [5]);
+        assert_eq!(d.array().unwrap(), Some(0));
+        assert_eq!(d.u8().unwrap(), 0);
+        assert!(d.bytes().unwrap().is_empty());
         assert_eq!(d.array().unwrap(), Some(2));
         for (i, length) in [(0, 3), (1, 4)] {
             assert_eq!(d.array().unwrap(), Some(length));
@@ -588,6 +518,7 @@ mod tests {
             assert_eq!(d.bytes().unwrap(), &people[i].reference);
             assert_eq!(d.str().unwrap(), "Mira");
         }
+        d.null().unwrap();
         d.null().unwrap();
         assert_eq!(d.position(), request.bytes.len());
     }
@@ -609,8 +540,8 @@ mod tests {
         };
         let mut pane = Pane::default();
         pane.entries = pane.capture(&frame, rights).unwrap();
-        let baseline = Request::new(view(), &pane.entries);
-        assert!(pane.entries.iter().any(|e| e.row.name == "Mira"));
+        let baseline = Request::new(wire::CHECK_VIEW, &pane.entries).unwrap();
+        assert!(pane.entries.iter().any(|e| e.name == "Mira"));
         let channel = frame
             .list
             .channels
@@ -621,11 +552,14 @@ mod tests {
         assert!(
             pane.entries
                 .iter()
-                .any(|e| e.row.target == Target::Channel(chat))
+                .any(|e| e.target == Target::Channel(chat))
         );
         channel.summary.unread = UnreadCount::Known(73);
         channel.name = "unsuitable ID fallback".into();
-        assert!(Request::new(view(), &pane.capture(&frame, rights).unwrap()) == baseline);
+        assert!(
+            Request::new(wire::CHECK_VIEW, &pane.capture(&frame, rights).unwrap()).unwrap()
+                == baseline
+        );
         let counts = ExtensionSourcesDto {
             unread: true,
             ..rights
@@ -754,19 +688,10 @@ mod tests {
         let row = pane
             .entries
             .iter()
-            .position(|e| e.row.target == Target::Channel(chat))
+            .position(|e| e.target == Target::Channel(chat))
             .unwrap();
-        let mut reply = Encoder::new(Vec::new());
-        reply
-            .array(1)
-            .unwrap()
-            .array(2)
-            .unwrap()
-            .u8(1)
-            .unwrap()
-            .bytes(&pane.entries[row].reference)
-            .unwrap();
-        pane.drawn(order(&request.references, &reply.into_writer()));
+        let reply = answer(&[(1, pane.entries[row].reference)]);
+        pane.drawn(wire::destinations(request.references, &reply).map_err(Into::into));
         let drawing = pane.status(&access).unwrap();
         let destination = Target::Channel(chat).destination();
         for i in 0..50 {
@@ -834,7 +759,7 @@ mod tests {
         let mut pane = Pane {
             view: Some(view()),
             exposure: 7,
-            membership: (0..65).map(|n| person(n).row.target).collect(),
+            membership: (0..65).map(|n| person(n).target).collect(),
             ..Default::default()
         };
         pane.replace((0..64).map(person).collect());
@@ -862,7 +787,7 @@ mod tests {
         pane.drawn(Ok(vec![0]));
         let last = pane.display().unwrap();
         let shown = last.directory.unwrap();
-        assert_eq!(shown.entries, [person(64).row.target.destination()]);
+        assert_eq!(shown.entries, [person(64).target.destination()]);
         assert!(shown.back && !shown.more);
         assert_eq!(
             pane.select(press(first.revision, Action::Open)),
@@ -883,7 +808,7 @@ mod tests {
         let back = pane.display().unwrap();
         assert_eq!(
             pane.select(press(back.revision, Action::Open)),
-            Ok(Some(person(0).row.target.destination()))
+            Ok(Some(person(0).target.destination()))
         );
     }
 
@@ -908,11 +833,11 @@ mod tests {
             pane
         };
         let mut renamed = person(1);
-        renamed.row.name = "Leo".into();
+        renamed.name = "Leo".into();
         let mut pane = redraw(vec![person(1), person(2)]);
         assert_eq!(
             pane.select(press()),
-            Ok(Some(person(1).row.target.destination()))
+            Ok(Some(person(1).target.destination()))
         );
         assert_eq!(pane.select(press()), Err(Failure::Changed));
         let mut changed = redraw(vec![renamed, person(2)]);

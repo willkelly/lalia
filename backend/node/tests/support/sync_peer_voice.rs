@@ -6,13 +6,14 @@ use super::voice_recorder::Recorder;
 use super::voice_screen::{Desktop, Open};
 use super::voice_worker::{self, Heard, Played, Worker};
 use super::*;
+use lalia_core::window::VoiceChoices;
 use lalia_node::voice::{
     Command, FilmId, Hold, Mic, Notice, Press, Sign, Sound, Source, Unheard, View, Way,
 };
 use lalia_proto::ids::BlobHash;
 use lalia_voice::wire::{Microphone, Route};
 use std::task::Poll;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 /// The voice of a chat, or the room of one of its films.
 pub(super) type Spot = (Room, Option<u32>);
@@ -308,54 +309,60 @@ impl Contact {
     }
 }
 
-/// This member does not exist. A click on their volume shows that every
-/// click before it was heard, also one that changed nothing.
-const NOBODY: u8 = 250;
-
-impl Peer {
-    /// A last click as the node closes. An earlier click, even one already
-    /// heard, can still be waiting for the disk or have been refused.
-    pub(super) async fn shutdown_with_click(&mut self) {
-        let before = self.voice.volumes.clone();
-        // Keep the writer still while reading its counter and the saved fence.
-        let (commits, failures, saved) = self.node.inspect_sync(|_, _, _, _| {
-            let saved = self.app.saved_volume(NOBODY);
-            (self.commits(), self.failures(), saved)
-        });
-        self.voice.hears_clicks(&self.node);
-        self.node.shutdown().await.unwrap();
-        let refused = self.failures() - failures;
-        if refused == 0 {
-            return;
-        }
-        if self.commits() - commits == refused {
-            // Nothing was saved. Only the fence can differ from the choices
-            // we expect for real members.
-            self.voice.volumes.remove(&NOBODY);
-            if let Some(volume) = saved {
-                assert!(before.contains_key(&NOBODY) && matches!(volume, 1 | 2));
-                self.voice.volumes.insert(NOBODY, volume);
-            }
-        } else {
-            // A commit before the refusal could have saved the earlier click.
-            self.voice.unsaved = Some(before);
-        }
-    }
-}
-
-/// The click after a lost Link and the one at shutdown both fail
-/// (HEGEL_SEED=682398836752, LALIA_BATCH=3).
+/// Even at shutdown the last click is heard. Only a saved choice comes
+/// back (HEGEL_SEED=682398836752, LALIA_BATCH=3).
 #[test]
 fn heard_clicks_on_a_broken_disk() {
     evidence::fixed(|| {
         let dir = tempfile::tempdir().unwrap();
         worker::run(async {
             let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
-            let p = &mut h.peers[0];
-            p.fail(0, disk::BROKEN);
-            p.voice.heard_clicks(&p.node).await;
+            let saved = BTreeMap::from([(2, 60)]);
+            h.act_voice(0, Act::Volume(2, 60), &mut Seen::default())
+                .await;
             h.restart(0, &mut Trace::default()).await;
-            assert!(h.peers[0].voice.volumes.is_empty());
+            let p = &h.peers[0];
+            assert_eq!(p.voice.volumes, saved);
+            h.files_rest_at(&[p]).await;
+            let view = p.voice.view.clone();
+            let voice = p.node.voice();
+            p.fail(0, disk::BROKEN);
+            let failures = p.failures();
+            // Neither a receipt nor a stale click may use up a refusal.
+            let before = view.borrow().volumes.clone();
+            voice.send(Command::Sign(0, None));
+            worker::waits("a stale click", voice.clicks_heard())
+                .await
+                .unwrap();
+            assert_eq!(view.borrow().volumes, before);
+            assert_eq!(p.failures(), failures);
+            h.act_voice(0, Act::Volume(2, 160), &mut Seen::default())
+                .await;
+            h.restart(0, &mut Trace::default()).await;
+            assert_eq!(view.borrow().volumes[&seed_member(2)], 160);
+            assert!(h.retired.last().unwrap().disk.failures() > failures);
+            assert_eq!(h.peers[0].voice.volumes, saved);
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
+#[test]
+fn a_stale_click_still_notices_sleep() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut seen = Seen::default();
+            for act in [Act::Join((Channel, None)), Act::Mute(true)] {
+                h.act_voice(0, act, &mut seen).await;
+                h.voices(&mut seen, true).await;
+            }
+            assert!(h.peers[0].voice.view.borrow().mine.is_some());
+            h.sleep_on(0, [Click::StopWatching; 3], true, false, &mut seen)
+                .await;
             for p in &h.peers {
                 live::close(p).await;
             }
@@ -388,8 +395,12 @@ pub(super) struct App {
     /// The end of a watch came just before the end of voice, or with it.
     one_more: bool,
     pub(super) volumes: BTreeMap<u8, u8>,
-    /// Before a last click that the disk may have refused.
-    pub(super) unsaved: Option<BTreeMap<u8, u8>>,
+    /// One answer covers all earlier clicks in the same queue.
+    pending: Option<oneshot::Receiver<()>>,
+    /// A repeated app choice can overlap everything up to a break.
+    pub(super) same_app: Option<oneshot::Receiver<()>>,
+    /// Model choices, indexed by the view that first showed them.
+    choices: BTreeMap<u64, VoiceChoices>,
     pub(super) places: BTreeMap<u8, i8>,
     pub(super) way: Way,
     /// How the next join starts.
@@ -401,18 +412,13 @@ pub(super) struct App {
 impl App {
     pub(super) fn new(node: &Node, desktop: Arc<Desktop>) -> Self {
         let view = node.voice().view();
-        let member = |m| {
-            (1..=3)
-                .chain([NOBODY])
-                .find(|&p| seed_member(p) == m)
-                .unwrap()
-        };
+        let member = |m| (1..=3).find(|&p| seed_member(p) == m).unwrap();
         let volumes = view.borrow().volumes.clone();
         let volumes = volumes.into_iter().map(|(m, v)| (member(m), v)).collect();
         let places = view.borrow().own_places.clone();
         let places = places.into_iter().map(|(m, p)| (member(m), p)).collect();
         let (way, muted) = (view.borrow().way, view.borrow().muted);
-        Self {
+        let mut app = Self {
             way,
             muted,
             view,
@@ -431,10 +437,50 @@ impl App {
             reason: None,
             one_more: false,
             volumes,
-            unsaved: None,
+            pending: None,
+            same_app: None,
+            choices: BTreeMap::new(),
             places,
             freed: BTreeSet::new(),
+        };
+        app.choices.insert(0, app.chosen());
+        app
+    }
+
+    fn chosen(&self) -> VoiceChoices {
+        VoiceChoices {
+            volumes: self
+                .volumes
+                .iter()
+                .map(|(&m, &v)| (seed_member(m), v))
+                .collect(),
+            places: self
+                .places
+                .iter()
+                .map(|(&m, &p)| (seed_member(m), p))
+                .collect(),
+            way: self.way,
+            muted: self.muted,
         }
+    }
+
+    pub(super) fn check_restart(&self, before: &Peer) {
+        let (changed, refused) = before.node.voice().choice_views();
+        let app = &before.voice;
+        let last = app.chosen();
+        let view = app.view.borrow();
+        assert_eq!(view.volumes, last.volumes, "shutdown dropped a click");
+        assert_eq!(view.own_places, last.places);
+        assert_eq!((view.way, view.muted), (last.way, last.muted));
+        let expected = if let Some(saved) = refused {
+            assert!(saved < changed && before.failures() > 0);
+            let prior = app.choices.range(..=saved).next_back().unwrap().1;
+            eprintln!("peer-voice: refused {changed} {last:?}; kept {saved} {prior:?}");
+            prior.clone()
+        } else {
+            last
+        };
+        assert_eq!(self.chosen(), expected);
     }
 
     /// The number of a join is the time, or one more than the last one. A
@@ -464,21 +510,15 @@ impl App {
 
     /// What comes next is compared only once every click so far was heard.
     fn hears_clicks(&mut self, node: &Node) {
-        let other = 1 + self.volumes.get(&NOBODY).copied().unwrap_or(0) % 2;
-        node.voice()
-            .send(Command::Volume(seed_member(NOBODY), other));
-        self.volumes.insert(NOBODY, other);
+        self.pending = Some(node.voice().clicks_heard());
     }
 
-    pub(super) async fn heard_clicks(&mut self, node: &Node) -> Arc<View> {
-        self.hears_clicks(node);
-        let fence = (seed_member(NOBODY), self.volumes[&NOBODY]);
-        let heard = |v: &Arc<View>| v.volumes.get(&fence.0) == Some(&fence.1);
-        let view = self.view.wait_for(heard);
-        worker::waits("every click to be heard", view)
-            .await
-            .unwrap()
-            .clone()
+    async fn heard_clicks(&mut self) {
+        if let Some(answer) = self.pending.take() {
+            worker::waits("every click to be heard", answer)
+                .await
+                .unwrap();
+        }
     }
 }
 
@@ -1094,7 +1134,8 @@ impl History {
             });
         }
         if before {
-            voice.heard_clicks(node).await;
+            voice.hears_clicks(node);
+            voice.heard_clicks().await;
         }
         route.sleep(told);
         if clicks.iter().any(|c| matches!(c, Click::Join(_))) {
@@ -1117,7 +1158,15 @@ impl History {
                 .await
                 .unwrap();
         }
-        let view = voice.heard_clicks(node).await;
+        // A sleep the system did not announce needs a real stimulus.
+        // Join numbers start at one. The driver checks for sleep even
+        // before discarding a click for an old join.
+        if !told {
+            node.voice().send(Command::Sign(0, None));
+        }
+        voice.hears_clicks(node);
+        voice.heard_clicks().await;
+        let view = voice.view.borrow();
         assert!(view.mine.is_none(), "{clicks:?} counted after a sleep");
         // One that came before the sleep counts.
         let unmuted = |c: &Click| matches!(c, Click::Unmute);
@@ -1362,7 +1411,11 @@ impl History {
             };
             let what = format!("peer {peer} to let go of a lost Link");
             worker::waits(&what, over.cancelled()).await;
-            voice.heard_clicks(node).await;
+            // Dropping the socket ends the sender. Its last note can still
+            // be in the Link queue, independently of any clicks.
+            worker::waits("the last note", node.voice().notes_heard())
+                .await
+                .unwrap();
         }
         for i in 0..self.peers.len() {
             self.look_at_step(i);
@@ -1461,6 +1514,9 @@ impl History {
 
     /// Wait until every app shows and plays what follows from the clicks.
     pub(super) async fn voices(&mut self, seen: &mut Seen, clicks: bool) {
+        for p in &mut self.peers {
+            p.voice.heard_clicks().await;
+        }
         self.end_broken().await;
         (0..std::mem::take(&mut self.moved)).for_each(|_| saw(seen, "moved"));
         for i in 0..self.peers.len() {
@@ -1560,9 +1616,13 @@ impl History {
                 saw(seen, "sign seen");
             }
         }
-        for Peer { voice, .. } in &mut self.peers {
+        for Peer { voice, node, .. } in &mut self.peers {
             if voice.mine.is_none() {
                 voice.worker = None;
+            }
+            let (changed, _) = node.voice().choice_views();
+            if voice.choices.last_key_value().unwrap().0 < &changed {
+                voice.choices.insert(changed, voice.chosen());
             }
             voice.notices = voice.view.borrow().notice.map_or(0, |(n, _)| n);
             voice.one_more = false;
@@ -1628,10 +1688,7 @@ impl History {
                 .collect::<Vec<_>>()
         });
         let there: BTreeSet<_> = there.collect();
-        let volumes = voice.volumes.iter().map(|(&m, &v)| (seed_member(m), v));
-        let volumes: BTreeMap<_, _> = volumes.collect();
-        let places = voice.places.iter().map(|(&m, &p)| (seed_member(m), p));
-        let places: BTreeMap<_, _> = places.collect();
+        let choices = voice.chosen();
         let notice = match view.notice {
             None => voice.notices == 0,
             Some((n, what)) => {
@@ -1658,14 +1715,14 @@ impl History {
         };
         let right = shown == clicked && people == there;
         let right = right && (view.way, view.muted) == (voice.way, voice.muted);
-        let right = right && view.volumes == volumes && view.own_places == places;
+        let right = right && view.volumes == choices.volumes && view.own_places == choices.places;
         let screens = self.screens_wrong(i, &view);
         (!(right && notice && sound && screens.is_none())).then(|| {
             format!(
-                "{screens:?}\npeer {i} shows {view:?}\nclicked {clicked:?} {:?} {}\n\
-                 there {there:?}\nvolumes {volumes:?} places {places:?} notice {} {:?}\n\
+                "{screens:?}\npeer {i} shows {view:?}\nclicked {clicked:?} {choices:?}\n\
+                 there {there:?}\nnotice {} {:?}\n\
                  mic {mic:?} ended {ended} played {played:?}\nshould have {:?}",
-                voice.way, voice.muted, voice.notices, voice.notice, voice.played
+                voice.notices, voice.notice, voice.played
             )
         })
     }

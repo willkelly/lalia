@@ -11,6 +11,7 @@ use n0_future::StreamExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::observe::Input;
 use super::screen::{self, Opening};
 use crate::link_io::{Route, Socket};
 use crate::tasks;
@@ -47,7 +48,7 @@ pub(super) struct Line {
 
 #[derive(Clone)]
 pub(crate) struct Lines {
-    events: mpsc::UnboundedSender<FromLink>,
+    pub(super) events: mpsc::UnboundedSender<Input<FromLink>>,
     packets: mpsc::Sender<Packet>,
 }
 
@@ -55,7 +56,7 @@ struct Down<'a>(&'a Lines, Handle);
 
 impl Drop for Down<'_> {
     fn drop(&mut self) {
-        self.0.events.send(FromLink::Down(self.1)).ok();
+        self.0.send(FromLink::Down(self.1));
     }
 }
 
@@ -72,7 +73,7 @@ fn path(route: Route) -> Path {
 impl Lines {
     pub(super) fn new() -> (
         Self,
-        mpsc::UnboundedReceiver<FromLink>,
+        mpsc::UnboundedReceiver<Input<FromLink>>,
         mpsc::Receiver<Packet>,
     ) {
         let (events, links) = mpsc::unbounded_channel();
@@ -80,8 +81,12 @@ impl Lines {
         (Self { events, packets }, links, voices)
     }
 
+    fn send(&self, event: FromLink) {
+        self.events.send(Input::Event(event)).ok();
+    }
+
     pub(crate) fn offline(&self) {
-        self.events.send(FromLink::Offline).ok();
+        self.send(FromLink::Offline);
     }
 
     /// Runs once the peer has opened its stream of live notes, `recv` from
@@ -103,13 +108,13 @@ impl Lines {
             asks,
             pictures,
         };
-        self.events.send(FromLink::Up(link, run, line)).ok();
+        self.send(FromLink::Up(link, run, line));
         let _down = Down(self, link);
         let paths = async {
             let mut routes = socket.routes();
             let mut route = Some(socket.route());
             while let Some(now) = route {
-                self.events.send(FromLink::Path(link, path(now))).ok();
+                self.send(FromLink::Path(link, path(now)));
                 route = routes.next().await;
             }
         };
@@ -140,9 +145,7 @@ impl Lines {
     /// them can be under way, and the driver drops what nobody watches.
     pub(crate) async fn pictures(&self, link: Handle, mut recv: Reader) {
         if let Ok(header) = Header::read(&mut recv).await {
-            self.events
-                .send(FromLink::Pictures(link, header, recv))
-                .ok();
+            self.send(FromLink::Pictures(link, header, recv));
         }
     }
 
@@ -163,7 +166,7 @@ impl Lines {
                 return Failure::Protocol;
             };
             let (seen, wait) = oneshot::channel();
-            self.events.send(FromLink::Note(link, message, seen)).ok();
+            self.send(FromLink::Note(link, message, seen));
             // The Link may outlive the driver.
             tasks::answer(wait, self.events.closed()).await;
         }
@@ -206,7 +209,7 @@ mod tests {
         pub(crate) fn sharing() -> (Self, impl Future<Output = ()>) {
             let (lines, mut links, voices) = Self::new();
             let share = async move {
-                let Some(FromLink::Up(_, _, line)) = links.recv().await else {
+                let Some(Input::Event(FromLink::Up(_, _, line))) = links.recv().await else {
                     panic!("a Link comes up first");
                 };
                 let opened = screen::Path(line.pictures.clone()).open().await;

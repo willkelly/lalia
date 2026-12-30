@@ -89,6 +89,7 @@ ALLOWED_TEST_HOOK_PATHS: Tuple[str, ...] = (
     "backend/node/src/fault.rs",
     "backend/node/src/sync/files/observe.rs",
     "backend/node/src/sync/folders/observe.rs",
+    "backend/node/src/voice/observe.rs",
 )
 
 # Limit conditional compilation in the rebuild path to work and WAL observations,

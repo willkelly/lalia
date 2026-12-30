@@ -51,12 +51,25 @@ and test the same signed file again. A control describes its role, label,
 operation, target position and checked state. A missing target is `null`;
 position zero names the first entry in that history.
 
+Each creation starts its own group. The example starts with a selection
+of list titles. **Open** selects a title and the items linked to it.
+Each **Add item** field supplies one link, leaving 896 UTF-8 bytes for
+the item. **Edit** targets that item directly and allows 1,016 bytes.
+A button supplies its own bytes and links. Omit the initial selection
+effect for a pane that starts with all groups. The kit checks the handles
+and compares drawings across splits and restart.
+Pages include at most 48 groups beside the pin and 255 visible records
+in total. The 16 KiB data budget includes the pin; the first unpinned
+group can exceed this byte budget.
+
 * `draw` receives the visible entries and returns rows of controls. Derive
   each control key from the item's ID so a row can move. Name the item on
   its own Remove button so an edit also invalidates a press on the old name.
 * `reduce` sees one original followed by changes in signed order. Return
-  the positions to keep and whether to draw each. A removed item keeps
-  both the original and its removal hidden. A late edit cannot revive it.
+  the positions to keep, whether to draw each and any sort keys or intervals.
+  A removed item keeps both the original and its removal hidden. A late
+  edit cannot revive it. Only offer positions in `free` that are safe
+  to erase permanently, even if another device erases a newer change.
 * `pane.json` uses the same two signed lines for every project. List the
   places, formats with their kinds, commands and optional `cleanup` in
   `declarations`, and the requested access in `rights`. Separate words
@@ -76,8 +89,8 @@ lalia-kit build --key ../publisher
 lalia-kit test neighbours.lalia
 ```
 
-`arrange` in `src/lib.rs` returns the indices to show, once each, in
-display order. Use positions within this page only. Two people can have
+`draw` in `src/lib.rs` returns the destinations to show, once each, in
+display order. Use references from this page only. Two people can have
 the same name. Lalia supplies their visible labels and handles navigation.
 The component gets no messages or private chats and cannot save changes.
 
@@ -107,7 +120,8 @@ editor can then preserve newer fields. Remove `save-on-press` from
 `pane.json` for a read-only calendar. The signed file requests access;
 each person decides whether to grant it for a particular channel.
 
-`arrange` orders the month by local date, with all-day events first.
+`reduce` chooses the winning edit before the host checks overlap.
+`draw` orders the month by local date, with all-day events first.
 Timed entries use Unix milliseconds, so a repeated hour can contain
 two different instants. All-day entries use days since 1 January 1970.
 Both kinds include the start and exclude the end. For example, an all-day

@@ -1,6 +1,6 @@
 //! Common checks for the native editor and its display budget.
-use super::dated::Field;
 use crate::api::extension_window::ExtensionEventValueDto as Value;
+use crate::api::extensions::drawing::wire::Field;
 use lalia_node::sync::app_reader::dated::{BODY_LIMIT, Entry, Interval, draft};
 
 /// Measure a reference encoding with one byte per editable value. Only

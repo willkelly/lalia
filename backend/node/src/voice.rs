@@ -34,6 +34,7 @@ mod hold;
 mod hold_tests;
 mod line;
 mod near;
+mod observe;
 #[cfg(test)]
 mod picked_tests;
 mod places;
@@ -44,6 +45,7 @@ mod worker;
 
 pub use hold::{Hold, Source};
 pub use near::Near;
+use observe::{Input, Probe};
 pub use progress::Outgoing;
 pub use screen::Stream;
 use screen::{FromScreen, Screens, Watched};
@@ -245,7 +247,7 @@ impl Command {
 }
 
 /// With how long the computer had slept when it was clicked.
-type Click = (Duration, Command);
+type Click = Input<(Duration, Command)>;
 
 /// What waits until the app takes it, and the number that it is for.
 type Offer<S> = Arc<Mutex<Option<(u64, S)>>>;
@@ -269,6 +271,7 @@ fn only_the_matching_offer_transfers_the_line_and_only_once() {
 }
 
 pub struct Voice {
+    probe: Probe,
     view: watch::Receiver<Arc<View>>,
     commands: Mutex<Option<mpsc::UnboundedSender<Click>>>,
     offer: Offer<[End; 2]>,
@@ -312,13 +315,19 @@ pub(crate) fn keep_choices(
     async move {
         let _kept = kept;
         while view.changed().await.is_ok() {
-            let now = choices(&view.borrow_and_update());
+            let (number, now) = {
+                let current = view.borrow_and_update();
+                (current.number, choices(&current))
+            };
             if now == saved {
                 continue;
             }
             let Some(node) = node.upgrade() else { return };
             match node.save_voice_choices(now.clone()).await {
-                Ok(()) => saved = now,
+                Ok(()) => {
+                    node.voice().probe.saved(number);
+                    saved = now;
+                }
                 // `Node::stop` saves the last ones.
                 Err(_) if node.voice().closed() => {}
                 Err(error) => tracing::warn!(%error, "a choice for voice was not saved"),
@@ -346,7 +355,9 @@ impl Voice {
         let (screens, pictures) = Screens::new(setup.screen, watched.clone());
         let mut trust = setup.trust;
         let deadlines = setup.deadlines.clone();
+        let probe = Probe::default();
         let driver = Driver {
+            probe: probe.clone(),
             live: Live::new(
                 setup.local,
                 Relayed::Never,
@@ -382,6 +393,7 @@ impl Voice {
             job.await.ok();
         });
         Self {
+            probe,
             view,
             commands: Mutex::new(Some(commands)),
             offer,
@@ -445,7 +457,8 @@ impl Voice {
             if let Some(key) = command.stops_sound() {
                 self.recordings.stop(key);
             }
-            return commands.send((self.deadlines.slept(), command)).is_ok();
+            let click = Click::Event((self.deadlines.slept(), command));
+            return commands.send(click).is_ok();
         }
         false
     }
@@ -505,6 +518,7 @@ fn accepts_choice(picker: Option<&PickedSound>, app: Option<&App>, key: Option<&
 }
 
 struct Driver {
+    probe: Probe,
     live: Live,
     clock: Arc<dyn Clock>,
     deadlines: Arc<dyn LinkClock>,
@@ -536,7 +550,7 @@ impl Driver {
         mut self,
         deadlines: Arc<dyn LinkClock>,
         mut clicks: mpsc::UnboundedReceiver<Click>,
-        mut links: mpsc::UnboundedReceiver<FromLink>,
+        mut links: mpsc::UnboundedReceiver<Input<FromLink>>,
         mut packets: mpsc::Receiver<Packet>,
         mut pictures: mpsc::UnboundedReceiver<FromScreen>,
         mut trust: watch::Receiver<Arc<Trust>>,
@@ -560,7 +574,8 @@ impl Driver {
             tokio::select! {
                 () = expiry => {}
                 click = clicks.recv() => match click {
-                    Some((slept, command)) => {
+                    Some(click) => {
+                        let Some((slept, command)) = click.take() else { continue };
                         // A click right after a new roster counts on it.
                         if trust.has_changed().unwrap_or(false) {
                             self.learn(&mut trust);
@@ -572,7 +587,10 @@ impl Driver {
                         return self.settle();
                     }
                 },
-                Some(input) = links.recv() => self.link(input),
+                Some(input) = links.recv() => match input.take() {
+                    Some(event) => self.link(event),
+                    None => continue,
+                },
                 Some((link, raw)) = packets.recv() => changed = self.hear(link, &raw),
                 Some(said) = pictures.recv() => self.screen(said),
                 () = self.screens.changed() => {
@@ -1157,6 +1175,7 @@ impl Driver {
         };
         if **self.view.borrow() != next {
             next.number += 1;
+            self.probe.publishing(&self.view, &next);
             self.view.send_replace(Arc::new(next));
         }
     }

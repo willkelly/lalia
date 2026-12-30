@@ -227,12 +227,9 @@ fn on_poll(wrong: bool) -> &'static [u8] {
 // before their targets or after another version has displaced them.
 #[derive(Clone, Copy)]
 pub enum AppBody {
+    Record(u32),
     Link(lalia_proto::app::Root),
     OtherFormat,
-    Title(&'static str),
-    Add,
-    Set(lalia_proto::app::Root),
-    Remove(lalia_proto::app::Root),
     Dated(u32, &'static [u8]),
 }
 
@@ -248,47 +245,28 @@ pub struct AppWrite {
 impl AppWrite {
     pub(crate) fn payload(self) -> Payload {
         if let Some(operation) = self.body {
-            let click = Some(lalia_proto::app::Cause::Click);
-            let mut links = Vec::new();
-            let mut format = 1;
-            let (kind, body, cause) = match operation {
-                AppBody::OtherFormat => {
-                    format = 7;
-                    (0, Vec::new(), click)
-                }
-                AppBody::Link(link) => {
-                    links.push(link);
-                    (1, encode(&"paid").unwrap(), click)
-                }
-                AppBody::Dated(kind, body) => {
-                    return encode(&lalia_proto::app::Operation {
-                        stamp_ms: self.stamp,
-                        package: &[[8; 32].as_slice(), b"dates"].concat(),
-                        format: lalia_proto::app::dated::FORMAT,
-                        kind,
-                        body: &lalia_proto::app::Body::encode(body, &[]).unwrap(),
-                        root: self.root,
-                        cause: click,
-                    })
-                    .unwrap();
-                }
-                AppBody::Title(name) => {
-                    let kind = if self.root.is_some() { u32::MAX } else { 0 };
-                    (kind, encode(&name).unwrap(), None)
-                }
-                AppBody::Add => (1, encode(&"milk").unwrap(), click),
-                AppBody::Set(add) => (2, encode(&(add, true)).unwrap(), click),
-                AppBody::Remove(add) => (3, encode(&(add, None::<bool>)).unwrap(), click),
+            use lalia_proto::app::{Body, Cause, Operation, dated};
+            let package = [[7; 32].as_slice(), b"a-1"].concat();
+            let (package, format, kind, data, link) = match operation {
+                AppBody::Record(kind) => (package, 1, kind, &[][..], None),
+                AppBody::Link(link) => (package, 1, 1, &[][..], Some(link)),
+                AppBody::OtherFormat => (package, 7, 0, &[][..], None),
+                AppBody::Dated(kind, data) => (
+                    [[8; 32].as_slice(), b"dates"].concat(),
+                    dated::FORMAT,
+                    kind,
+                    data,
+                    None,
+                ),
             };
-            assert!(kind == 0 || self.root.is_some());
-            return encode(&lalia_proto::app::Operation {
+            return encode(&Operation {
                 stamp_ms: self.stamp,
-                package: &[[7; 32].as_slice(), b"a-1"].concat(),
+                package: &package,
                 format,
                 kind,
-                body: &lalia_proto::app::Body::encode(&body, &links).unwrap(),
+                body: &Body::encode(data, link.as_slice()).unwrap(),
                 root: self.root,
-                cause,
+                cause: Some(Cause::Click),
             })
             .unwrap();
         }
@@ -307,6 +285,142 @@ impl AppWrite {
             .unwrap()
             .shown(fixture_author(device))
     }
+}
+
+#[test]
+fn records_stream_all_groups_and_resolve_only_exact_originals() {
+    use crate::{Channel, History, evidence, worker};
+    use lalia_node::sync::app_reader::{Operation, Selection, Update};
+    use lalia_proto::app::Root;
+
+    let run = async {
+        let dir = tempfile::tempdir().unwrap();
+        let start = AppWrite {
+            stamp: 3_600_000,
+            root: None,
+            body: Some(AppBody::Record(70)),
+            size: 0,
+            shape: Shape::Plain,
+        };
+        let mut h = History::new(dir.path(), [start.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let first = h.send_app(0, Channel, start, totals).await;
+        let second = AppWrite {
+            stamp: start.stamp + 1,
+            body: Some(AppBody::Record(71)),
+            ..start
+        };
+        let other = h.send_app(0, Channel, second, totals).await;
+        let change = |root, offset: i64| AppWrite {
+            root: Some(root),
+            body: Some(AppBody::Record(72)),
+            stamp: start.stamp - offset,
+            ..start
+        };
+        let early = h.send_app(0, Channel, change(first, 3), totals).await;
+        let nested = h.send_app(0, Channel, change(early, 2), totals).await;
+        let wrong = Root {
+            hash: first.hash,
+            ..other
+        };
+        let missing = h.send_app(0, Channel, change(wrong, 1), totals).await;
+        let mut unrelated = vec![];
+        for shape in [Shape::OtherPublisher, Shape::OtherFormat] {
+            let op = AppWrite {
+                shape,
+                body: None,
+                ..start
+            };
+            unrelated.push(h.send_app(0, Channel, op, totals).await);
+        }
+
+        let view = h.peers[0].node.app_chunks(Channel.a());
+        let ask = |selection, previous| {
+            view.records(
+                view.revision().unwrap(),
+                [[7; 32].as_slice(), b"a-1"].concat(),
+                1,
+                selection,
+                previous,
+            )
+        };
+        let cursor = |result| {
+            let Ok(Update::Ready(applied)) = result else {
+                panic!("expected a complete records page");
+            };
+            Some(applied)
+        };
+        let ids = |ops: &[Operation]| ops.iter().map(|op| op.id).collect::<Vec<_>>();
+        let one = ask(Selection::Kind(70), None).await.unwrap().unwrap();
+        assert_eq!(ids(&one.changes), [early, first]);
+        assert_eq!(ids(&one.targets), [first]);
+        let all = ask(Selection::All, cursor(one.result))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(all.reset);
+        assert_eq!(ids(&all.changes), [early, nested, missing, first, other]);
+        assert_eq!(ids(&all.targets), [first]);
+        assert_eq!(all.targets[0].item, start.shown(first.device));
+
+        // A wrong-chat reference to the same event must not consume
+        // the one exact lookup for the two subsequent local references.
+        let elsewhere = Root {
+            audience: crate::Bridged.a(),
+            ..first
+        };
+        let mut sent = vec![];
+        for (offset, root) in [unrelated[0], unrelated[1], elsewhere, first, first]
+            .into_iter()
+            .enumerate()
+        {
+            let op = change(root, 4 + i64::try_from(offset).unwrap());
+            sent.push(h.send_app(0, Channel, op, totals).await);
+        }
+        let references = ask(Selection::All, cursor(all.result))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!references.reset);
+        assert_eq!(ids(&references.changes), sent);
+        assert_eq!(references.targets, all.targets);
+
+        let link = AppWrite {
+            body: Some(AppBody::Link(first)),
+            ..change(other, 9)
+        };
+        let late = h.send_app(0, Channel, link, totals).await;
+        let delta = ask(Selection::All, cursor(references.result))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!delta.reset);
+        assert_eq!(ids(&delta.changes), [late]);
+        assert_eq!(delta.changes[0].links, [Some(first)]);
+        assert_eq!(ids(&delta.targets), [other]);
+        // Reading at the same revision reuses the fold.
+        // Even an unrelated arrival can change a link, so the next
+        // revision must replay the entire history.
+        let same = ask(Selection::All, cursor(delta.result))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!same.reset && same.changes.is_empty() && same.targets.is_empty());
+        h.send_app(0, Channel, change(other, 10), totals).await;
+        let replay = ask(Selection::All, cursor(same.result))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(replay.reset);
+        assert_eq!(replay.changes.len(), 7 + sent.len());
+        assert_eq!(replay.changes[1].id, late);
+        assert_eq!(replay.changes[1].links, [Some(first)]);
+        assert!(matches!(replay.result, Ok(Update::Ready(_))));
+        for peer in h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    };
+    evidence::fixed(|| worker::run(run));
 }
 
 impl Kit {

@@ -7,17 +7,21 @@ const MONTH: i64 = 30 * 86_400_000;
 
 #[derive(Clone, Copy)]
 pub enum ReaderKind {
-    Lists,
     Groups,
     Dated,
+    Records,
 }
 
 impl ReaderKind {
     fn id(self) -> u64 {
         match self {
-            Self::Lists => Capabilities::LISTS,
+            // Old list acknowledgements used Capabilities::LISTS (1).
+            // Leave that key reserved, including after a downgrade.
             Self::Groups => Capabilities::GROUPS,
             Self::Dated => Capabilities::DATED,
+            // Local acknowledgement only. No Hello capability promises
+            // that another device has a reader for an arbitrary format.
+            Self::Records => 0,
         }
     }
 }
@@ -81,6 +85,11 @@ impl State {
                 continue;
             };
             match self.meetings.0.get(&device) {
+                Some((at, _)) if matches!(kind, ReaderKind::Records) => {
+                    if ask && now.saturating_sub(*at) <= MONTH {
+                        result.unknown.insert(member);
+                    }
+                }
                 Some((at, Some(list))) if list.supports(kind.id(), 1) => {
                     if now.saturating_sub(*at) <= MONTH {
                         supported.insert(member);

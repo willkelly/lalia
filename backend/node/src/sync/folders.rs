@@ -8,6 +8,7 @@
 //!
 //! What a look finds new or different is read once. From then on it is given
 //! from where it lies, by the same code as a sent file (`files/in_place.rs`).
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -202,7 +203,7 @@ struct Own {
     names: bool,
     /// The last look that has ended, by its `nr`.
     looked: u64,
-    /// A list waits until the last one is old enough.
+    /// A list waits for the last one to be old enough, or for room on disk.
     list_at: Option<u64>,
     /// When the reading for a click, or for the start of Lalia, began.
     began: Option<u64>,
@@ -374,6 +375,14 @@ struct Away(String);
 #[derive(Debug, thiserror::Error)]
 #[error("sending the list")]
 struct SendingList;
+
+fn storage_full(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause
+            .downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::StorageFull)
+    })
+}
 
 fn folder_name(root: &Path) -> String {
     let name = root.file_name().unwrap_or(root.as_os_str());
@@ -744,7 +753,8 @@ impl Node {
                 own.runs = false;
                 if look == Look::Away {
                     own.away(problem.unwrap_or_else(|| AWAY.into()));
-                } else {
+                } else if own.look != Look::Away {
+                    // A read can find the disk gone while the names go out.
                     own.look = look;
                     own.look_problem = problem;
                 }
@@ -1352,10 +1362,17 @@ impl Node {
             && own.looks == looks
             && !own.is_old
             && (sent.is_err() || (complete && own.may_tell() && own.list_at.is_none()))
-            && own.work_problem != problem
         {
-            own.work_problem = problem;
-            changed = true;
+            // After the last read there may be no file left to ask again.
+            // Even the same shortage needs another turn of the timer.
+            if sent.as_ref().is_err_and(storage_full) {
+                own.list_at = Some(self.driver.clock.now() + notice::MINUTE_MS);
+                self.folders.wake.notify_one();
+            }
+            if own.work_problem != problem {
+                own.work_problem = problem;
+                changed = true;
+            }
         }
         self.set_unsent(key, false);
         if changed {

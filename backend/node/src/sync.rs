@@ -505,6 +505,7 @@ impl Node {
             store.save_voice_choices(&last)
         });
         if let Err(error) = saved {
+            self.voice.last_save_failed();
             tracing::warn!(%error, "the last choices for voice were not saved");
         }
         Ok(())

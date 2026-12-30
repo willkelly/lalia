@@ -106,7 +106,7 @@ def lifetime(root, binary, component):
                         child.stdin.write(len(component).to_bytes(4, "little") + component)
                         child.stdin.flush()
                         assert select.select([child.stdout], [], [], 5)[0], "missing ready"
-                        assert child.stdout.read(1) == b"R", "extra writer did not keep worker alive"
+                        assert child.stdout.read(1) == b"S", "extra writer did not keep worker alive"
                 else:
                     owner.close()
                 assert child.wait(timeout=5) == 71, "lifetime EOF did not stop the worker"

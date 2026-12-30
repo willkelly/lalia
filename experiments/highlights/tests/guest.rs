@@ -6,26 +6,34 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const FRIENDS: &str = include_str!("../friends.wat");
-const LIST: &[u8] = include_bytes!("../list.wat");
-const REDUCING: &[u8] = include_bytes!("../reducing-list.wat");
-const PANE: &[u8] = b"\x87\x64home\x14\x0c\x19\x03\xe8\xf4\x84\x00\x01\x02\x03";
+const LIST: &[u8] = include_bytes!("../reducing-list.wat");
+const PANE: &[u8] =
+    b"\x8b\x64home\x19\x01\x40\x18\xf0\x19\x03\xe8\xf4\x88\x00\x01\x02\x03\x08\x09\x0a\x0b";
+const TAIL: &[u8] = b"\x00\x40\x81\x82\x04\xf6\xf6"; // All records.
+const AUTHOR_AND_FORMAT: &[u8] = b"\x01\xf5\x80\x03";
+const TEA: &[u8] = b"\x82\x03\x81\x84\x01\x44\x63Tea\x01\xf5";
+const EMPTY: &[u8] = b"\x83\x81\x98\x01\x81\x87\x03\x01\x68Add item\xf5\x01\x00\x80\x40\xf6";
 
-// A drawing guest that returns the text in the first operation. The
-// fixture puts the single-character text at 23 in either request.
+// Return the single-character text inside the first record's data bytes.
 const DRAW: &str = r#"(component
   (core module $guest
     (memory (export "memory") 10)
-    (data (i32.const 8) "\81\81\82\00\61?")
+    (data (i32.const 8) "\83\81\81\81\82\00\61?\40\f6")
     (func (export "release") (param i32)
-      (i32.store8 (i32.const 13) (i32.const 0)))
+      (i32.store8 (i32.const 15) (i32.const 0)))
     (func (export "realloc") (param i32 i32 i32 i32) (result i32) i32.const 32)
+    (data (i32.const 20) "\1c\00\00\00\03\00\00\00\82\80\80")
+    (func (export "reduce") (param i32 i32) (result i32) i32.const 20)
     (func (export "draw") (param $p i32) (param $n i32) (result i32)
-      (if (i32.eqz (i32.load8_u (i32.const 13))) (then unreachable))
-      (i32.store8 (i32.const 13) (i32.load8_u offset=23 (local.get $p)))
+      (if (i32.eqz (i32.load8_u (i32.const 15))) (then unreachable))
+      (i32.store8 (i32.const 15) (i32.load8_u offset=31 (local.get $p)))
       (i32.store (i32.const 0) (i32.const 8))
-      (i32.store (i32.const 4) (i32.const 6))
+      (i32.store (i32.const 4) (i32.const 10))
       (i32.const 0)))
   (core instance $i (instantiate $guest))
+  (func (export "reduce") (param "request" (list u8)) (result (list u8))
+    (canon lift (core func $i "reduce")
+      (memory (core memory $i "memory")) (realloc (core func $i "realloc"))))
   (func (export "draw") (param "request" (list u8)) (result (list u8))
     (canon lift (core func $i "draw")
       (memory (core memory $i "memory")) (realloc (core func $i "realloc"))
@@ -35,90 +43,92 @@ fn executable() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_lalia-highlight-worker"))
 }
 
+fn until() -> Instant {
+    Instant::now() + Duration::from_secs(5)
+}
+
 fn filter(w: &mut Worker, text: &str, flags: u8) -> u8 {
-    // Give fuel exhaustion time to return an explicit fault here. The
-    // application separately imposes its much shorter sample deadline.
-    w.filter(
-        text.to_owned(),
-        flags & 1 != 0,
-        flags & 2 != 0,
-        Instant::now() + Duration::from_secs(5),
-    )
-    .unwrap()
+    w.filter(text.to_owned(), flags & 1 != 0, flags & 2 != 0, until())
+        .unwrap()
 }
 
 #[test]
 fn fresh_instance_per_call() {
     let mut w = Worker::start(executable(), FRIENDS.as_bytes()).unwrap();
     assert_eq!(filter(&mut w, "🎦 film", 0), 3);
+    assert_eq!(w.reduce(TEA.to_vec(), until()).unwrap(), [0x82, 0x80, 0x80]);
     assert_eq!(filter(&mut w, "", 3), 0);
+    for n in [23, 24, 255, 256, 65535, 65536] {
+        assert_eq!(filter(&mut w, &("x".repeat(n - 4) + "film"), 1), 3);
+    }
     assert_eq!(filter(&mut w, &"x".repeat((256 << 10) - 5), 1), 0);
+    let too_long = "x".repeat((256 << 10) - 4);
+    assert!(w.filter(too_long, false, false, until()).is_err());
 }
 
 #[test]
-fn drawing_guests_ignore_later_fields_and_never_receive_highlights() {
-    assert!(Worker::start(executable(), DRAW.as_bytes()).is_err());
-    assert!(Worker::drawing(executable(), FRIENDS.as_bytes()).is_err());
-    let mut w = Worker::drawing(executable(), DRAW.as_bytes()).unwrap();
-    let until = || Instant::now() + Duration::from_secs(5);
-    assert!(
-        w.filter(String::from("private"), false, false, until())
-            .is_err()
-    );
+fn both_questions_are_required_and_guests_ignore_later_fields() {
+    for name in ["draw", "reduce"] {
+        let missing = DRAW.replace(
+            &format!("(export \"{name}\") (param \"request\""),
+            "(export \"other\") (param \"request\"",
+        );
+        assert!(Worker::start(executable(), missing.as_bytes()).is_err());
+    }
+    let mut w = Worker::start(executable(), DRAW.as_bytes()).unwrap();
     for extra in [false, true] {
-        // ["home", 20, 12, 1000, false, [0,1,2,3], [[1,7,0,"A"]]]
-        let mut request =
-            b"\x87\x64home\x14\x0c\x19\x03\xe8\xf4\x84\x00\x01\x02\x03\x81\x84\x01\x07\x00\x61A"
-                .to_vec();
+        let mut request = [PANE, b"\x81\x88\x01\x07\x00\x42\x61A", AUTHOR_AND_FORMAT].concat();
         if extra {
             request[0] += 1;
-            request[18] += 1;
-            request[23] = b'B';
-            request.extend([0x82, 1, 2, 0xf6]);
+            request[PANE.len() + 1] += 1;
+            request[PANE.len() + 7] = b'B';
+            request.extend([0x82, 1, 2]);
+        }
+        request.extend(TAIL);
+        if extra {
+            request.push(0xf6);
         }
         let expected = if extra { b'B' } else { b'A' };
         assert_eq!(
             w.draw(request, until()).unwrap(),
-            [0x81, 0x81, 0x82, 0, 0x61, expected]
+            [0x83, 0x81, 0x81, 0x81, 0x82, 0, 0x61, expected, 0x40, 0xf6]
         );
     }
-    let mut filter = Worker::start(executable(), FRIENDS.as_bytes()).unwrap();
-    assert!(filter.draw(vec![0x80], until()).is_err());
-    assert!(filter.reduce(vec![0x80], until()).is_err());
-    assert!(w.reduce(vec![0x80], until()).is_err());
-    assert!(Worker::reducing(executable(), LIST).is_err());
-    let mut w = Worker::reducing(executable(), REDUCING).unwrap();
-    assert!(w.filter("private".into(), false, false, until()).is_err());
+    // An ordinary text drawing is invalid beside a message.
+    let bad = w.filter("private".into(), false, false, until());
+    assert_eq!(bad.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    let mut w = Worker::start(executable(), LIST).unwrap();
     assert!(w.reduce(vec![], until()).is_err());
     assert!(w.reduce(vec![0; 524_289], until()).is_err());
     assert_eq!(
-        w.reduce(b"\x82\x64home\x81\x82\x02\xf6".to_vec(), until())
+        w.reduce(b"\x82\x03\x81\x84\x02\x41\xf6\x01\xf4".to_vec(), until())
             .unwrap(),
-        [0x80]
+        [0x82, 0x80, 0x80]
     );
-    let empty = [PANE, &[0x80]].concat();
-    let mut old = Worker::drawing(executable(), LIST).unwrap();
-    assert_eq!(
-        w.draw(empty.clone(), until()).unwrap(),
-        old.draw(empty, until()).unwrap()
-    );
+    // No sources on the probe. Its null effect selects All.
+    let probe = [PANE, b"\x80\x00\x40\x80\xf6"].concat();
+    assert_eq!(w.draw(probe, until()).unwrap(), EMPTY);
+    let empty = [PANE, &[0x80], TAIL].concat();
+    assert_eq!(w.draw(empty, until()).unwrap(), EMPTY);
 }
 
 #[test]
 fn reduce_every_arrival_order_and_batch_boundary() {
-    let mut worker = Worker::reducing(executable(), REDUCING).unwrap();
+    let mut worker = Worker::start(executable(), LIST).unwrap();
     let mut reduce = |ops: &[(usize, [u8; 2])]| {
-        let mut request = b"\x83\x64home\x98".to_vec();
+        // Also exercise future fields on both the request and each input.
+        let mut request = b"\x83\x03\x98".to_vec();
         request.push(u8::try_from(ops.len() + 1).unwrap());
-        request.extend(b"\x83\x01\x63Tea\x80");
+        request.extend(b"\x85\x01\x44\x63Tea\x01\xf5\x80");
         for (_, [kind, value]) in ops {
-            request.extend([0x83, *kind, *value, 0xf6]);
+            request.extend([0x85, *kind, 0x41, *value, 2, 0xf4, 0xf6]);
         }
         request.push(0xf4);
-        let reply = worker
-            .reduce(request, Instant::now() + Duration::from_secs(5))
-            .unwrap();
-        match reply.as_slice() {
+        let reply = worker.reduce(request, until()).unwrap();
+        let [0x82, keep @ .., 0x80] = reply.as_slice() else {
+            panic!("expected [keep, []], got {reply:?}");
+        };
+        match keep {
             [0x81, 0x82, 0, 0xf5] => None,
             [0x82, 0x82, 0, show, 0x82, 0x1a, 0, 0, 0, i, child] => {
                 assert_eq!(show, child);
@@ -172,10 +182,9 @@ fn reduce_every_arrival_order_and_batch_boundary() {
 
 #[test]
 fn drawing_turns_have_separate_bounds_in_each_direction() {
-    let until = || Instant::now() + Duration::from_secs(5);
     let guest = |len: &str| {
-        let source = DRAW.replace("(i32.const 6)", len);
-        Worker::drawing(executable(), source.as_bytes()).unwrap()
+        let source = DRAW.replace("(i32.const 10)", len);
+        Worker::start(executable(), source.as_bytes()).unwrap()
     };
     let mut w = guest("(i32.const 65536)");
     assert!(w.draw(vec![], until()).is_err());
@@ -190,71 +199,87 @@ fn drawing_turns_have_separate_bounds_in_each_direction() {
 
 #[test]
 fn list_folds_by_target_across_future_fields() {
-    let mut w = Worker::drawing(executable(), LIST).unwrap();
+    let mut w = Worker::start(executable(), LIST).unwrap();
     let mut request = PANE.to_vec();
     request[0] += 1;
     request.push(0x80);
     let mut turn = |ops: &[u8]| {
-        request[17] += 1;
+        request[PANE.len()] += 1;
         request.extend(ops);
-        let mut data = request.clone();
-        data.push(0xf6);
-        w.draw(data, Instant::now() + Duration::from_secs(5))
-            .unwrap()
+        let data = [request.as_slice(), TAIL, &[0xf6]].concat();
+        w.draw(data, until()).unwrap()
     };
-    let mut expected = b"\x98\x02\x81\x86\x03\x01\x68Add item\xf5\x01\x00".to_vec();
+    let mut expected = EMPTY[..EMPTY.len() - 2].to_vec();
+    expected[3] = 2;
     let item = b"\x82\x87\x02\x1a\0\0\0\x14\x63Tea\xf5\x02\x1a\0\0\0\x0a";
-    let button = b"\x86\x01\x1a\0\0\0\x15\x66Remove\xf5\x03\x1a\0\0\0\x0a";
-    let shown = |checked| [expected.as_slice(), item, &[checked], button].concat();
-    let add = b"\x85\x0a\x01\x00\x63Tea\x82\x01\x02";
-    assert_eq!(turn(add), shown(0xf4));
-    assert_eq!(turn(&[0x84, 11, 2, 10, 0xf5]), shown(0xf5));
+    let button = b"\x88\x01\x1a\0\0\0\x15\x66Remove\xf5\x03\x1a\0\0\0\x0a\x41\xf6\x80";
+    let shown = |checked| [expected.as_slice(), item, &[checked], button, b"\x40\xf6"].concat();
+    let add = |id| {
+        let mut record = vec![0x89, id, 1, 0, 0x44];
+        record.extend(b"\x63Tea");
+        record.extend(AUTHOR_AND_FORMAT);
+        record.extend([0x82, 1, 2]);
+        record
+    };
+    let change = |id, kind, target, value| {
+        let mut record = vec![0x88, id, kind, target, 0x41, value];
+        record.extend(AUTHOR_AND_FORMAT);
+        record
+    };
+    assert_eq!(turn(&add(10)), shown(0xf4));
+    assert_eq!(turn(&change(11, 2, 10, 0xf5)), shown(0xf5));
     // A Set on a Set and values of the wrong type have no effect.
-    assert_eq!(turn(&[0x84, 15, 2, 11, 0xf4]), shown(0xf5));
-    assert_eq!(turn(&[0x84, 16, 2, 10, 0xf6]), shown(0xf5));
-    assert_eq!(turn(&[0x84, 17, 3, 10, 0xf5]), shown(0xf5));
-    assert_eq!(turn(&[0x84, 12, 2, 10, 0xf4]), shown(0xf4));
+    assert_eq!(turn(&change(15, 2, 11, 0xf4)), shown(0xf5));
+    assert_eq!(turn(&change(16, 2, 10, 0xf6)), shown(0xf5));
+    assert_eq!(turn(&change(17, 3, 10, 0xf5)), shown(0xf5));
+    assert_eq!(turn(&change(12, 2, 10, 0xf4)), shown(0xf4));
     let tea = shown(0xf4);
-    expected[1] = 1;
-    assert_eq!(turn(&[0x84, 13, 3, 10, 0xf6]), expected);
-    assert_eq!(turn(&[0x84, 14, 2, 10, 0xf5]), expected);
+    assert_eq!(turn(&change(13, 3, 10, 0xf6)), EMPTY);
+    assert_eq!(turn(&change(14, 2, 10, 0xf5)), EMPTY);
     // A late earlier Add shifts Tea to a new storage position. Neither
     // key nor target may change, even when the text is identical.
-    let moved = [PANE, b"\x82\x84\x13\x01\x00\x63Tea", add].concat();
-    let after = w
-        .draw(moved, Instant::now() + Duration::from_secs(5))
-        .unwrap();
-    assert_eq!(after[1], 3);
+    let moved = [PANE, &[0x82], &add(19), &add(10), TAIL].concat();
+    let after = w.draw(moved, until()).unwrap();
+    assert_eq!(after[3], 3);
     assert!(after.ends_with(&tea[expected.len()..]), "Tea moved");
 }
 
 #[test]
 fn full_list_turn() {
-    let mut w = Worker::drawing(executable(), LIST).unwrap();
-    // 62 Adds then 194 Sets on the last item. Each operation includes
-    // 1024 text bytes, using trailing fields for the balance. A future
-    // request field fills the remaining space up to the pipe limit.
+    let mut w = Worker::start(executable(), LIST).unwrap();
+    // 63 Adds then 193 Sets on the last item. The reply includes 23
+    // fixed bytes and 43 per item besides the text. Pad the request
+    // with future fields up to the pipe limit.
     let mut request = PANE.to_vec();
     request[0] += 1;
     request.extend([0x99, 1, 0]);
     for id in 1..=256_u16 {
-        request.extend([if id < 62 { 0x84 } else { 0x85 }, 0x19]);
-        request.extend(id.to_be_bytes());
-        if id <= 62 {
-            request.extend([1, 0]);
-        } else {
-            request.extend([2, 0x18, 62, 0xf5]);
+        if id == 63 {
+            // Even with one spare row, a full-size Add would not fit.
+            let mut partial = [request.as_slice(), TAIL, &[0xf6]].concat();
+            partial[PANE.len() + 1..PANE.len() + 3].copy_from_slice(&62_u16.to_be_bytes());
+            let reply = w.draw(partial, until()).unwrap();
+            assert_eq!(reply[3], 63);
+            assert_eq!(reply[17], 0xf4);
         }
-        for n in if id == 62 {
-            &[574_u16, 450][..]
-        } else {
-            &[1024][..]
-        } {
+        request.extend([if id <= 63 { 0x88 } else { 0x89 }, 0x19]);
+        request.extend(id.to_be_bytes());
+        if id <= 63 {
+            let n: u16 = if id == 63 { 308 } else { 1008 };
+            request.extend([1, 0, 0x59]);
+            request.extend((n + 3).to_be_bytes());
             request.push(0x79);
             request.extend(n.to_be_bytes());
-            request.resize(request.len() + usize::from(*n), b'x');
+            request.resize(request.len() + usize::from(n), b'x');
+            request.extend(AUTHOR_AND_FORMAT);
+        } else {
+            request.extend([2, 0x18, 63, 0x41, 0xf5]);
+            request.extend(AUTHOR_AND_FORMAT);
+            request.extend([0x79, 4, 0]);
+            request.resize(request.len() + 1024, b'x');
         }
     }
+    request.extend(TAIL);
     request.push(0x5a);
     let extra = 524_288 - request.len() - 4;
     request.extend(u32::try_from(extra).unwrap().to_be_bytes());
@@ -263,20 +288,26 @@ fn full_list_turn() {
     let reply = w.draw(request, start + Duration::from_secs(5)).unwrap();
     eprintln!("512 KiB in, 64 KiB out: {:?}", start.elapsed());
     assert_eq!(reply.len(), 65_536);
-    assert_eq!(reply[1], 63);
-    assert_eq!(reply[15], 0xf4);
-    assert_eq!(reply[reply.len() - 22], 0xf5);
+    assert_eq!(&reply[..4], &[0x83, 0x81, 0x98, 64]);
+    assert_eq!(reply[17], 0xf4);
+    assert_eq!(reply[reply.len() - 27], 0xf5);
+    assert!(reply.ends_with(&[0x40, 0xf6]));
     // One field and 64 independent Adds exceed the row limit.
     let mut many = [PANE, &[0x98, 64]].concat();
     for id in 1..=64 {
-        many.extend([0x84, 0x18, id, 1, 0, 0x61, b'x']);
+        many.extend([0x88, 0x18, id, 1, 0, 0x42, 0x61, b'x']);
+        many.extend(AUTHOR_AND_FORMAT);
     }
-    let full = w
-        .draw(many, Instant::now() + Duration::from_secs(5))
-        .unwrap();
+    many.extend(TAIL);
+    let full = w.draw(many, until()).unwrap();
     assert_eq!(
         full,
-        [vec![0x98, 65], [0x81, 0x82, 0, 0x60].repeat(65)].concat()
+        [
+            vec![0x83, 0x81, 0x98, 65],
+            [0x81, 0x82, 0, 0x60].repeat(65),
+            vec![0x40, 0xf6]
+        ]
+        .concat()
     );
 }
 
@@ -287,38 +318,26 @@ fn expired_call_cannot_return_advice() {
         .filter("film".into(), false, false, Instant::now())
         .unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    let next = w
-        .filter(
-            String::new(),
-            false,
-            false,
-            Instant::now() + Duration::from_secs(5),
-        )
-        .unwrap_err();
+    let next = w.filter(String::new(), false, false, until()).unwrap_err();
     assert_eq!(next.kind(), std::io::ErrorKind::BrokenPipe);
-    let mut pane = Worker::reducing(executable(), REDUCING).unwrap();
-    let question = b"\x82\x64home\x81\x82\x01\x63Tea".to_vec();
-    let until = || Instant::now() + Duration::from_secs(5);
-    let late = pane.reduce(question.clone(), Instant::now()).unwrap_err();
+    let mut pane = Worker::start(executable(), LIST).unwrap();
+    let late = pane.reduce(TEA.to_vec(), Instant::now()).unwrap_err();
     assert_eq!(late.kind(), std::io::ErrorKind::TimedOut);
     assert_eq!(
-        pane.reduce(question.clone(), until()).unwrap_err().kind(),
+        pane.reduce(TEA.to_vec(), until()).unwrap_err().kind(),
         std::io::ErrorKind::BrokenPipe
     );
-    let mut fresh = Worker::reducing(executable(), REDUCING).unwrap();
+    let mut fresh = Worker::start(executable(), LIST).unwrap();
     assert_eq!(
-        fresh.reduce(question.clone(), until()).unwrap(),
-        [0x81, 0x82, 0, 0xf5]
+        fresh.reduce(TEA.to_vec(), until()).unwrap(),
+        [0x82, 0x81, 0x82, 0, 0xf5, 0x80]
     );
-    let trap = std::str::from_utf8(REDUCING).unwrap().replace(
-        "(local.set $extra (i32.sub (call $head) (i32.const 2)))",
-        "unreachable",
-    );
-    let mut faulty = Worker::reducing(executable(), trap.as_bytes()).unwrap();
-    assert!(faulty.reduce(question, until()).is_err());
+    let trap = DRAW.replace("(result i32) i32.const 20)", "(result i32) unreachable)");
+    let mut faulty = Worker::start(executable(), trap.as_bytes()).unwrap();
+    assert!(faulty.reduce(TEA.to_vec(), until()).is_err());
     assert_eq!(
         faulty
-            .draw([PANE, &[0x80]].concat(), until())
+            .draw([PANE, &[0x80], TAIL].concat(), until())
             .unwrap_err()
             .kind(),
         std::io::ErrorKind::BrokenPipe
@@ -351,6 +370,10 @@ fn windows_worker_refuses_a_normal_process_token() {
 
 #[test]
 fn maximum_component_compiles_and_answers() {
+    assert_eq!(
+        Worker::start(executable(), &[]).err().unwrap().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
     let mut bytes = FRIENDS.as_bytes().to_vec();
     bytes.resize(1 << 20, b' ');
     let mut worker = Worker::start(executable(), &bytes).unwrap();
@@ -364,49 +387,55 @@ fn maximum_component_compiles_and_answers() {
 
 #[test]
 fn mention_and_reply_are_separate_facts() {
-    let guest = FRIENDS.replace(
-        "(block $done",
-        "(i32.store8 (i32.const 0) (i32.add (local.get 2) (i32.mul (local.get 3) (i32.const 2)))) (block $done",
-    );
-    let mut w = Worker::start(executable(), guest.as_bytes()).unwrap();
-    for flags in 0..=3 {
-        assert_eq!(filter(&mut w, "", flags), flags);
+    // Check the complete request, including place, supported leaves, empty
+    // state and sources. The guest marks only the specified event.
+    for expected in 0..=3 {
+        let prefix = u64::from_le_bytes([0x8b, 0x60, 0, 0, 0, 0xf4, 0x81, 4]);
+        let names = 0xf4 + (expected & 1);
+        let answers = 0xf4 + (expected >> 1);
+        let event = u64::from_le_bytes([0x80, 1, 0x40, 0x80, 0x83, 0x60, names, answers]);
+        let guest = FRIENDS.replace(
+            "(local.set $head",
+            &format!(
+                r#"(if (i32.ne (local.get $n) (i32.const 16)) (then unreachable))
+                   (if (i32.and
+                      (i64.eq (i64.load (local.get $p)) (i64.const {prefix}))
+                      (i64.eq (i64.load offset=8 (local.get $p)) (i64.const {event})))
+                    (then (return (i32.const 8))))
+                   (local.set $head"#
+            ),
+        );
+        let mut w = Worker::start(executable(), guest.as_bytes()).unwrap();
+        for flags in 0..=3 {
+            assert_eq!(
+                filter(&mut w, "", flags),
+                if flags == expected { 3 } else { 0 }
+            );
+        }
     }
 }
 
 #[test]
 fn invalid_requests_close_the_stream_without_a_reply() {
-    for input in [vec![0; 4], vec![0, 0], vec![2, 0, 0, 0, 1]] {
-        let (_process, mut send, mut receive) = spawn(executable()).unwrap();
-        let mut ack = [0];
-        receive.read_exact(&mut ack).unwrap();
-        assert_eq!(ack, *b"A");
-        let size = 0x8000_0000 | u32::try_from(DRAW.len()).unwrap();
-        send.write_all(&size.to_le_bytes()).unwrap();
-        send.write_all(DRAW.as_bytes()).unwrap();
-        let mut result = [0];
-        receive.read_exact(&mut result).unwrap();
-        assert_eq!(result, [b'D']);
-        send.write_all(&input).unwrap();
-        drop(send);
-        assert_eq!(receive.read(&mut result).unwrap(), 0);
-    }
     for input in [
-        vec![4],
-        vec![0, 0, 0, 4, 0],
-        vec![0, 1, 0, 0, 0, 0xff],
-        vec![0, 2, 0, 0, 0, b'f'],
+        vec![0; 4],
+        vec![0, 0],
+        vec![2, 0, 0, 0, 1],
+        vec![0, 0, 0, 0x40],
+        vec![1, 0, 8, 0x40],
+        vec![2, 0, 0, 0x40, 1],
+        vec![1, 0, 0, 0x80, 1],
     ] {
         let (_process, mut send, mut receive) = spawn(executable()).unwrap();
         let mut ack = [0];
         receive.read_exact(&mut ack).unwrap();
         assert_eq!(ack, *b"A");
-        send.write_all(&u32::try_from(FRIENDS.len()).unwrap().to_le_bytes())
+        send.write_all(&u32::try_from(DRAW.len()).unwrap().to_le_bytes())
             .unwrap();
-        send.write_all(FRIENDS.as_bytes()).unwrap();
+        send.write_all(DRAW.as_bytes()).unwrap();
         let mut result = [0];
         receive.read_exact(&mut result).unwrap();
-        assert_eq!(result, [b'R']);
+        assert_eq!(result, [b'S']);
         send.write_all(&input).unwrap();
         drop(send);
         assert_eq!(receive.read(&mut result).unwrap(), 0);
@@ -434,12 +463,28 @@ fn faults_do_not_return_advice() {
         "unreachable",
         "(loop (br 0))",
         "(drop (memory.grow (i32.const 124)))",
-        "(i32.store8 (i32.const 0) (i32.const 4))",
-        "(i32.store16 (i32.const 0) (i32.const 259))",
     ] {
         let guest = FRIENDS.replace("(block $done", &format!("{code} (block $done"));
         let mut w = Worker::start(executable(), guest.as_bytes()).unwrap();
-        assert_eq!(filter(&mut w, "", 0), 255, "{code}");
+        assert!(
+            w.filter(String::new(), false, false, until()).is_err(),
+            "{code}"
+        );
+        assert_eq!(
+            w.reduce(TEA.to_vec(), until()).unwrap_err().kind(),
+            std::io::ErrorKind::BrokenPipe
+        );
+    }
+    for code in [
+        "(i32.store8 (i32.const 33) (i32.const 5))", // unsupported leaf
+        "(i32.store8 (i32.const 34) (i32.const 0x80))", // wrong state type
+        "(i32.store8 (i32.const 35) (i32.const 1))", // effect alongside mark
+        "(i32.store8 (i32.const 12) (i32.const 9))", // trailing byte
+    ] {
+        let guest = FRIENDS.replace("(block $done", &format!("{code} (block $done"));
+        let mut w = Worker::start(executable(), guest.as_bytes()).unwrap();
+        let reply = w.filter("film".into(), false, false, until());
+        assert_eq!(reply.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     }
 }
 

@@ -1,5 +1,5 @@
-//! One calendar per open pane. Keep the winning interval even for an
-//! event outside the displayed month, but fetch its text only on demand.
+//! Check the fold's winning intervals and resolve only the revisions
+//! needed for the displayed period.
 use super::*;
 use app_writer::AppAction;
 use lalia_proto::app::dated;
@@ -19,6 +19,16 @@ pub struct Range {
 }
 
 impl Range {
+    fn valid(self) -> bool {
+        self.days.all_day
+            && !self.instants.all_day
+            && !self.years.all_day
+            && self.years.start <= self.instants.start
+            && self.instants.end <= self.years.end
+            && self.days.start < self.days.end
+            && self.instants.start <= self.instants.end
+    }
+
     fn includes(self, span: Interval) -> bool {
         if !span.all_day && self.instants.start == self.instants.end {
             // A zone change skipped the entire civil day.
@@ -46,7 +56,6 @@ pub struct Event {
 
 pub enum Page {
     Preparing,
-    Incomplete,
     TooMuch,
     Ready(Month),
 }
@@ -131,7 +140,7 @@ impl Month {
                         .flat_map(|event| &event.links)
                         .copied()
                         .collect::<Option<Vec<_>>>()
-                        .context("Missing linked record")?,
+                        .context("Something this belongs to is missing.")?,
                 }
             }
         };
@@ -139,19 +148,24 @@ impl Month {
     }
 }
 
-#[derive(Default)]
 struct EventState {
-    author: Option<AuthorId>,
-    winner: Option<(Order, Root, Interval)>,
-    removed: bool,
+    author: AuthorId,
+    winner: Option<(Root, Interval)>,
     damaged: bool,
 }
 
-type Key = (DeviceId, EventId, EntryHash);
-
+/// Checked winning intervals, independent of the viewer's current month.
 #[derive(Default)]
-struct Projection {
-    entries: HashMap<Key, EventState>,
+pub(super) struct Projection {
+    entries: HashMap<(DeviceId, EventId, EntryHash), EventState>,
+}
+
+/// The installed reducer picks a signed revision. Its key must describe
+/// exactly the same interval as the bytes the native editor will receive.
+pub(super) struct Winner<'a> {
+    pub(super) revision: Root,
+    pub(super) bounds: (i64, i64),
+    pub(super) data: &'a [u8],
 }
 
 #[derive(Default)]
@@ -163,70 +177,52 @@ struct Selected {
 }
 
 impl Projection {
-    fn add(&mut self, package: &[u8], op: Operation) -> bool {
-        let Operation { id, item, .. } = op;
-        if item.format != dated::FORMAT || item.package.as_slice() != package {
-            return true;
-        }
-        // A child without a matching Create waits. An unknown kind from
-        // a newer editor cannot mark or remove an existing event.
-        let create = match (item.kind, item.root) {
-            (dated::CREATE, None) => id,
-            (dated::EDIT | dated::REMOVE, Some(root)) if root.audience == id.audience => root,
-            _ => return true,
+    pub(super) fn reduced(
+        &mut self,
+        create: Root,
+        author: AuthorId,
+        damaged: bool,
+        winner: Option<Winner<'_>>,
+    ) -> Result<()> {
+        let winner = if let Some(winner) = winner {
+            let id = winner.revision;
+            let span = dated::bounds(winner.data).context("Unreadable calendar winner")?;
+            ensure!(
+                id.audience == create.audience && (span.start, span.end) == winner.bounds,
+                "Invalid calendar winner"
+            );
+            Some((id, span))
+        } else {
+            None
         };
-        let state = self
-            .entries
-            .entry((create.device, create.event, create.hash))
-            .or_default();
-        let body = item
-            .body
-            .as_ref()
-            .and_then(|b| Body::read(b))
-            .map(|b| b.data);
-        if item.kind == dated::REMOVE {
-            state.removed |= matches!(body, Some([]));
-            return true;
-        }
-        if item.root.is_none() {
-            state.author = Some(item.author);
-        }
-        let Some(span) = body.and_then(dated::bounds) else {
-            state.damaged = true;
-            return true;
+        let key = (create.device, create.event, create.hash);
+        let std::collections::hash_map::Entry::Vacant(slot) = self.entries.entry(key) else {
+            bail!("Duplicate event");
         };
-        let order = (item.stamp_ms, id.device, id.event);
-        // Any readable Edit replaces the Create, even with an earlier clock.
-        if state.winner.is_none_or(|(old, revision, _)| {
-            revision == create || item.root.is_some() && order > old
-        }) {
-            state.winner = Some((order, id, span));
-        }
-        true
+        slot.insert(EventState {
+            author,
+            winner,
+            damaged,
+        });
+        Ok(())
     }
 
     fn select(&self, chat: AudienceId, range: Range) -> Option<Selected> {
         let mut selected = Selected::default();
         let day = range.days.start.checked_add(1) == Some(range.days.end);
         for (&(device, event, hash), state) in &self.entries {
-            let Some(author) = state.author else {
-                continue;
-            };
-            if state.removed {
-                continue;
-            }
             let create = Root {
                 audience: chat,
                 device,
                 event,
                 hash,
             };
-            let Some((_, revision, span)) = state.winner.filter(|(_, _, span)| {
+            let Some((revision, span)) = state.winner.filter(|(_, span)| {
                 span.all_day || span.start >= range.years.start && span.end < range.years.end
             }) else {
                 selected
                     .unreadable
-                    .insert((device, event), (create, author));
+                    .insert((device, event), (create, state.author));
                 if selected.unreadable.len() > CHILDREN {
                     selected.unreadable.pop_last();
                     selected.more_unreadable = true;
@@ -247,7 +243,7 @@ impl Projection {
             };
             selected.events.insert(
                 (start, device, event),
-                (create, author, revision, state.damaged),
+                (create, state.author, revision, state.damaged),
             );
             if selected.events.len() > CHILDREN {
                 if !day {
@@ -261,157 +257,40 @@ impl Projection {
     }
 }
 
-pub struct Calendar {
-    view: View<Page>,
-    package: Vec<u8>,
-    cache: Arc<Mutex<Option<(ReadingAt, Projection)>>>,
-}
-
-impl Node {
-    pub fn dated_entries(self: &Arc<Self>, chat: AudienceId, package: Vec<u8>) -> Calendar {
-        Calendar {
-            view: self.view(chat),
-            package,
-            cache: Arc::default(),
-        }
-    }
-}
-
-impl Calendar {
-    pub fn in_lane(mut self, lane: ReadLane) -> Self {
-        self.view = self.view.in_lane(lane);
-        self
-    }
-
-    pub fn revision(&self) -> Result<u64> {
-        self.view.revision()
-    }
-
-    pub fn month(&self, revision: u64, range: Range) -> oneshot::Receiver<Result<Page>> {
-        self.read_month(revision, range, Probe::default())
-    }
-
-    pub(super) fn read_month(
+impl Applied {
+    /// Select only after reduction. Resolve the selected revisions from the
+    /// same completed fold and carry its cursor through the native writer.
+    pub(super) fn dated_month(
         &self,
-        revision: u64,
         range: Range,
-        probe: Probe,
-    ) -> oneshot::Receiver<Result<Page>> {
-        let last = self.view.last.clone();
-        let owner = self.view.node.clone();
-        let package = self.package.clone();
-        let cache = self.cache.clone();
-        self.view.enqueue(
-            Box::new(move |node, chat, current| {
-                ensure!(
-                    range.days.all_day
-                        && !range.instants.all_day
-                        && !range.years.all_day
-                        && range.years.start <= range.instants.start
-                        && range.instants.end <= range.years.end
-                        && range.days.start < range.days.end
-                        && range.instants.start <= range.instants.end,
-                    "Invalid month"
-                );
-                let check = || {
-                    let at = View::<Page>::at(node, chat, &last, false)?;
-                    ensure!(at.revision == revision, AfterStop("old month"));
-                    Ok::<_, anyhow::Error>(at)
-                };
-                let now = check()?;
-                // The queue has one reader. Move its cache instead of copying
-                // a large calendar for each month. Discard any unfinished walk.
-                let previous = cache.lock().unwrap().take().filter(|(at, _)| {
-                    at.history == now.history && at.head == now.head && at.through <= now.through
-                });
-                let (mut projection, mut walk) = match previous {
-                    Some((at, old)) => (old, Walk::Arrivals(at.through)),
-                    None => (Projection::default(), Walk::Signed(None)),
-                };
-                loop {
-                    let batch = node.app_snapshot(chat, None, current, |scan, active| {
-                        let Some(mut scan) = scan else {
-                            return Ok(None);
-                        };
-                        let take = |op| projection.add(&package, op);
-                        match walk {
-                            Walk::Signed(from) => scan.pages(chat, active, from, true, take),
-                            Walk::Arrivals(after) => {
-                                scan.extend(chat, active, after, now.through, take)
-                            }
-                        }
-                        .map(Some)
-                    })?;
-                    check()?;
-                    match batch {
-                        Some(Batch::Next(next)) => walk = next,
-                        Some(Batch::Complete) => break,
-                        Some(Batch::Incomplete) => return Ok(Page::Incomplete),
-                        None => return Ok(Page::Preparing),
-                    }
-                }
-                let selected = projection.select(chat, range);
-                *cache.lock().unwrap() = Some((now, projection));
-                let Some(selected) = selected else {
-                    return Ok(Page::TooMuch);
-                };
-                let visible: Vec<_> = selected.events.into_values().collect();
-                let mut events = Vec::with_capacity(visible.len());
-                for group in visible.chunks(PAGE) {
-                    let result = node.app_snapshot(chat, None, current, |scan, active| {
-                        let Some(mut scan) = scan else {
-                            return Ok(Some(Page::Preparing));
-                        };
-                        for &(create, author, revision, damaged) in group {
-                            if !active(Step::Root) {
-                                return Ok(Some(Page::Incomplete));
-                            }
-                            let Some(mut op) = scan.exact(chat, revision.device, revision.event)?
-                            else {
-                                return Ok(Some(Page::Incomplete));
-                            };
-                            if op.id != revision || scan.suspect.is_some() {
-                                return Ok(Some(Page::Incomplete));
-                            }
-                            scan.links(&mut op)?;
-                            let Some(body) = op.item.body.as_ref().and_then(|b| Body::read(b))
-                            else {
-                                return Ok(Some(Page::Incomplete));
-                            };
-                            events.push(Event {
-                                create,
-                                author,
-                                revision,
-                                revision_author: op.item.author,
-                                links: op.links,
-                                damaged,
-                                body: body.data.to_vec(),
-                            });
-                        }
-                        Ok(None)
-                    })?;
-                    check()?;
-                    if let Some(page) = result {
-                        return Ok(page);
-                    }
-                }
-                check()?;
-                Ok(Page::Ready(Month {
-                    events,
-                    unreadable: selected.unreadable.into_values().collect(),
-                    more_unreadable: selected.more_unreadable,
-                    more: selected.more,
-                    stamp: Stamp {
-                        warning: readers::ReaderKind::Dated,
-                        node: owner,
-                        chat,
-                        package,
-                        at: now,
-                    },
-                }))
-            }),
-            probe,
-        )
+        projection: &Projection,
+        mut resolve: impl FnMut(Root, Root, AuthorId, bool) -> Option<Event>,
+    ) -> Result<Page> {
+        ensure!(
+            self.selection() == Selection::All && range.valid(),
+            "Invalid month"
+        );
+        let mut stamp = self.stamp(FORMAT)?;
+        stamp.warning = readers::ReaderKind::Dated;
+        let Some(selected) = projection.select(stamp.chat, range) else {
+            return Ok(Page::TooMuch);
+        };
+        let mut events = Vec::with_capacity(selected.events.len());
+        for (create, author, revision, damaged) in selected.events.into_values() {
+            let event = resolve(create, revision, author, damaged).context("Missing revision")?;
+            ensure!(
+                event.create == create && event.revision == revision,
+                "Changed calendar revision"
+            );
+            events.push(event);
+        }
+        Ok(Page::Ready(Month {
+            events,
+            unreadable: selected.unreadable.into_values().collect(),
+            more_unreadable: selected.more_unreadable,
+            more: selected.more,
+            stamp,
+        }))
     }
 }
 
@@ -419,7 +298,6 @@ impl Calendar {
 mod tests {
     use super::*;
 
-    const PACKAGE: &[u8] = b"01234567890123456789012345678901dates";
     const DAY: i64 = 86_400_000;
 
     fn root(n: u16) -> Root {
@@ -451,82 +329,71 @@ mod tests {
         }
     }
 
-    fn op(n: u16, parent: Option<Root>, stamp_ms: i64, when: Option<Interval>) -> Operation {
-        let id = root(n);
-        let kind = match (parent, when) {
-            (_, None) => dated::REMOVE,
-            (Some(_), Some(_)) => dated::EDIT,
-            (None, Some(_)) => dated::CREATE,
+    fn project(state: &mut Projection, n: u16, span: Interval) {
+        let create = root(n);
+        let winner = Winner {
+            revision: create,
+            bounds: (span.start, span.end),
+            data: &draft(span, &["Event"], None).unwrap(),
         };
-        let bytes = when
-            .map(|span| draft(span, &["Event"], None).unwrap())
-            .unwrap_or_default();
-        Operation {
-            links: vec![],
-            id,
-            item: AppItem {
-                author: AuthorId::Device(id.device),
-                stamp_ms,
-                package: PACKAGE.to_vec().into(),
-                format: FORMAT,
-                kind,
-                root: parent,
-                size: u64::try_from(bytes.len()).unwrap(),
-                body: Some(Body::encode(&bytes, &[]).unwrap().into()),
-            },
-        }
+        state
+            .reduced(create, AuthorId::Device(create.device), false, Some(winner))
+            .unwrap();
     }
 
     #[test]
-    fn exact_create_and_greatest_edit_determine_the_month_in_every_order() {
+    fn reduced_intervals_are_checked_before_selecting_a_period() {
         let create = root(1);
+        let author = AuthorId::Device(create.device);
         let range = january();
-        let outside = Interval {
-            all_day: true,
-            start: 31,
-            end: 60,
+        let data = draft(range.days, &["Moved"], None).unwrap();
+        let winner = || Winner {
+            revision: root(2),
+            bounds: (0, 31),
+            data: &data,
         };
-        let entries = [
-            op(1, None, 12, Some(outside)),
-            op(2, Some(create), 5, Some(outside)),
-            op(3, Some(create), 5, Some(range.days)),
-            op(4, Some(create), 4, Some(outside)),
-        ];
-        let wrong = Root {
-            hash: EntryHash::from_bytes([99; 32]),
-            ..create
-        };
-        for a in 0..4 {
-            for b in (0..4).filter(|&i| i != a) {
-                for c in (0..4).filter(|&i| i != a && i != b) {
-                    let mut state = Projection::default();
-                    let mut seen = [false; 4];
-                    assert!(state.add(PACKAGE, op(5, Some(wrong), 20, None)));
-                    for i in [a, b, c, 6 - a - b - c] {
-                        assert!(state.add(PACKAGE, entries[i].clone()));
-                        seen[i] = true;
-                        let chosen = state.select(create.audience, range).unwrap();
-                        if seen[0] && seen[2] {
-                            assert_eq!(
-                                chosen.events.into_values().collect::<Vec<_>>(),
-                                [(create, entries[0].item.author, root(3), false)]
-                            );
-                        } else {
-                            assert!(chosen.events.is_empty());
-                        }
-                    }
-                    assert!(state.add(PACKAGE, op(6, Some(create), 1, None)));
-                    assert!(state.add(PACKAGE, op(7, Some(create), 30, Some(range.days))));
-                    assert!(
-                        state
-                            .select(create.audience, range)
-                            .unwrap()
-                            .events
-                            .is_empty()
-                    );
-                }
-            }
+        let mut state = Projection::default();
+        for invalid in [
+            Winner {
+                bounds: (31, 32),
+                ..winner()
+            },
+            Winner {
+                data: &[0xff],
+                ..winner()
+            },
+            Winner {
+                revision: Root {
+                    audience: AudienceId::from_bytes([9; 32]),
+                    ..root(2)
+                },
+                ..winner()
+            },
+        ] {
+            assert!(state.reduced(create, author, false, Some(invalid)).is_err());
         }
+        state.reduced(create, author, true, Some(winner())).unwrap();
+        assert!(state.reduced(create, author, true, None).is_err());
+        state.reduced(root(3), author, true, None).unwrap();
+        let january = state.select(create.audience, range).unwrap();
+        assert_eq!(
+            january.events.into_values().collect::<Vec<_>>(),
+            [(create, author, root(2), true)]
+        );
+        let next = Range {
+            days: Interval {
+                start: 31,
+                end: 59,
+                ..range.days
+            },
+            ..range
+        };
+        let february = state.select(create.audience, next).unwrap();
+        assert!(february.events.is_empty());
+        assert_eq!(
+            february.unreadable.into_values().collect::<Vec<_>>(),
+            [(root(3), author)]
+        );
     }
 
     #[test]
@@ -535,17 +402,14 @@ mod tests {
         let mut state = Projection::default();
         let chat = root(1).audience;
         for n in 1..=255 {
-            assert!(state.add(PACKAGE, op(n, None, 0, Some(range.days))));
+            project(&mut state, n, range.days);
         }
-        assert_eq!(state.select(chat, range).unwrap().events.len(), 255);
-        assert!(state.add(PACKAGE, op(256, None, 0, Some(range.days))));
-        assert!(state.select(chat, range).is_none());
         let edge = Interval {
             all_day: false,
             start: range.years.start,
             end: range.years.start + 1,
         };
-        assert!(state.add(PACKAGE, op(257, None, 0, Some(edge))));
+        project(&mut state, 257, edge);
         let western = Range {
             years: Interval {
                 start: edge.start + 1,
@@ -553,7 +417,12 @@ mod tests {
             },
             ..range
         };
-        assert!(state.select(chat, western).is_none());
+        let month = state.select(chat, range).unwrap();
+        assert_eq!(month.events.len(), 255);
+        assert!(month.unreadable.is_empty());
+        let west = state.select(chat, western).unwrap();
+        assert_eq!(west.events.len(), 255);
+        assert_eq!(west.unreadable.values().next().unwrap().0, root(257));
         let day = Range {
             days: Interval {
                 end: 1,
@@ -565,76 +434,44 @@ mod tests {
             },
             ..western
         };
-        let shown = state.select(chat, day).unwrap();
-        assert!(shown.more);
-        assert_eq!(shown.events.len(), 255);
-        assert_eq!(shown.events.values().last().unwrap().0, root(255));
-        assert_eq!(shown.unreadable.values().next().unwrap().0, root(257));
+        let full = state.select(chat, day).unwrap();
+        assert!(!full.more);
+        assert_eq!(full.events.values().last().unwrap().0, root(255));
+
         // A spanning event comes first even when its event ID sorts last.
         let earlier = Interval {
             start: -1,
             ..range.days
         };
-        assert!(state.add(PACKAGE, op(260, Some(root(256)), 1, Some(earlier))));
-        let earlier = state.select(chat, day).unwrap();
-        assert_eq!(earlier.events.values().next().unwrap().0, root(256));
-        assert_eq!(earlier.events.values().last().unwrap().0, root(254));
-        assert!(state.add(PACKAGE, op(258, Some(root(256)), 1, None)));
-        let again = state.select(chat, day).unwrap();
-        assert!(!again.more);
-        assert_eq!(again.events.values().last().unwrap().0, root(255));
-        assert_eq!(state.select(chat, range).unwrap().events.len(), 255);
-        let mut bad = op(259, None, 0, Some(range.days));
-        bad.item.body = Some(vec![0xff].into());
-        assert!(state.add(b"another package", bad.clone()));
-        assert!(state.select(chat, range).unwrap().unreadable.is_empty());
-        assert!(state.add(PACKAGE, bad));
-        let page = state.select(chat, range).unwrap();
-        assert_eq!(page.events.len(), 255);
-        assert_eq!(page.unreadable.values().next().unwrap().0, root(259));
-        assert_eq!(state.select(chat, western).unwrap().unreadable.len(), 2);
+        project(&mut state, 256, earlier);
+        assert!(state.select(chat, range).is_none());
+        assert!(state.select(chat, western).is_none());
+        let shown = state.select(chat, day).unwrap();
+        assert!(shown.more);
+        assert_eq!(shown.events.len(), 255);
+        assert_eq!(shown.events.values().next().unwrap().0, root(256));
+        assert_eq!(shown.events.values().last().unwrap().0, root(254));
+        assert_eq!(shown.unreadable.values().next().unwrap().0, root(257));
     }
 
     #[test]
-    fn damage_is_local_and_remove_is_final_in_every_order() {
+    fn unreadable_creates_have_their_own_limit() {
         let range = january();
-        let create = root(1);
-        let good = op(2, Some(create), 1, Some(range.days));
-        let mut bad = op(3, Some(create), 99, Some(range.days));
-        bad.item.body = None;
-        let mut future = bad.clone();
-        future.item.kind = 30;
-        let mut start = op(1, None, 5, Some(range.days));
-        start.item.body = Some(vec![0xff].into());
-        let entries = [start, good, bad, op(4, Some(create), 0, None)];
-        for a in 0..4 {
-            for b in (0..4).filter(|&i| i != a) {
-                for c in (0..4).filter(|&i| i != a && i != b) {
-                    let mut state = Projection::default();
-                    let mut seen = [false; 4];
-                    assert!(state.add(PACKAGE, op(5, None, 1, Some(range.days))));
-                    future.item.root = Some(root(5));
-                    assert!(state.add(PACKAGE, future.clone()));
-                    for i in [a, b, c, 6 - a - b - c] {
-                        assert!(state.add(PACKAGE, entries[i].clone()));
-                        seen[i] = true;
-                        let page = state.select(create.audience, range).unwrap();
-                        let mut events = page.events.into_values();
-                        let present = seen[0] && !seen[3];
-                        if present && seen[1] {
-                            assert_eq!(
-                                events.next(),
-                                Some((create, entries[0].item.author, root(2), true))
-                            );
-                        }
-                        assert_eq!(
-                            events.collect::<Vec<_>>(),
-                            [(root(5), entries[0].item.author, root(5), false)]
-                        );
-                        assert_eq!(page.unreadable.len(), usize::from(present && !seen[1]));
-                    }
-                }
-            }
+        let mut state = Projection::default();
+        let author = AuthorId::Device(root(1).device);
+        project(&mut state, 257, range.days);
+        for n in 2..=256 {
+            state.reduced(root(n), author, true, None).unwrap();
         }
+        let chat = root(1).audience;
+        assert!(!state.select(chat, range).unwrap().more_unreadable);
+        state.reduced(root(1), author, true, None).unwrap();
+        let page = state.select(chat, range).unwrap();
+        assert!(page.more_unreadable);
+        assert_eq!(page.unreadable.len(), 255);
+        assert_eq!(page.unreadable.values().next().unwrap().0, root(1));
+        assert_eq!(page.unreadable.values().last().unwrap().0, root(255));
+        assert!(!page.more);
+        assert_eq!(page.events.values().next().unwrap().0, root(257));
     }
 }

@@ -10,9 +10,10 @@ use lalia_proto::wire::decode;
 use std::sync::{Mutex, Weak};
 
 pub mod dated;
-mod lists;
+pub mod fold;
 pub(super) mod pool;
-pub use lists::{Applied, Chunk, Lists, Order, Resume, Selection, Start, Update};
+mod records;
+pub use records::{Applied, Chunk, Resume, Selection, Update};
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod observe;
@@ -43,6 +44,7 @@ mod steps {
 const PAGE: usize = 32;
 const PAGES: usize = 16;
 const CHILDREN: usize = 255;
+type Order = (i64, DeviceId, EventId);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
@@ -53,14 +55,18 @@ pub struct Operation {
     pub links: Vec<Option<Root>>,
 }
 
+impl Operation {
+    fn body(&self) -> Option<Body<'_>> {
+        Body::read(self.item.body.as_deref()?)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Preview {
     /// The exact root is absent, displaced, or itself a child.
     Pending,
-    /// The owner erased this Start. Do not wait for it to arrive.
+    /// The owner erased this original. Do not wait for it to arrive.
     Erased,
-    /// A live view waits for the channel rebuild to finish.
-    Preparing,
     /// The scan could not establish the whole local set.
     Incomplete,
     /// Only the outer records are understood. No application has run.
@@ -501,7 +507,7 @@ enum Walk {
     Arrivals(i64),
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Children {
     kept: BTreeMap<Order, Operation>,
     overflow: bool,
@@ -534,11 +540,12 @@ impl Children {
 
 impl Scan<'_> {
     fn links(&mut self, op: &mut Operation) -> Result<()> {
-        let Some(body) = op.item.body.as_ref().and_then(|bytes| Body::read(bytes)) else {
+        let Some(body) = op.body() else {
             return Ok(());
         };
+        let links = body.links;
         op.links.clear();
-        for id in body.links {
+        for id in links {
             let available = id.audience == op.id.audience
                 && Some(id) != op.item.root
                 && id != op.id
@@ -548,46 +555,30 @@ impl Scan<'_> {
                         other.id == id
                             && other.item.root.is_none()
                             && other.item.package == op.item.package
-                            && other
-                                .item
-                                .body
-                                .as_ref()
-                                .and_then(|bytes| Body::read(bytes))
-                                .is_some()
+                            && other.body().is_some()
                     });
             op.links.push(available.then_some(id));
         }
         Ok(())
     }
 
-    // A missing Start or Add normally means the reader should wait.
-    // Only the effective signed erase can turn that into a final absence.
-    fn obsolete(&mut self, chat: AudienceId, op: &Operation) -> Result<bool> {
+    // Generic records group only by key 6. A missing original, a broken
+    // link or bytes inside the opaque body cannot prove final absence.
+    fn erased_parent(&mut self, chat: AudienceId, op: &Operation) -> Result<bool> {
         let Some(parent) = op.item.root else {
             return Ok(false);
         };
         if parent.audience != chat {
             return Ok(false);
         }
-        let erased = match self.last_parent {
+        Ok(match self.last_parent {
             Some((id, erased)) if id == parent => erased,
             _ => {
                 let gone = self.snapshot.erased(parent)?;
                 self.last_parent = Some((parent, gone));
                 gone
             }
-        };
-        if erased {
-            return Ok(true);
-        }
-        if op.item.format == 1
-            && let Some(body) = op.item.body.as_deref()
-            && let Some((Some(target), _)) = app_writer::AppValue::read(body)
-            && target.audience == chat
-        {
-            return self.snapshot.erased(target);
-        }
-        Ok(false)
+        })
     }
 
     /// Prefer bytes a peer can replace. A missing link, a link to a
@@ -713,14 +704,13 @@ impl Scan<'_> {
         }
 
         let mut children = Children::default();
-        let batch = self.pages(chat, active, None, false, |op| {
-            if op.item.root != Some(wanted)
+        let batch = self.walk(chat, active, None, false, |scan, signed| {
+            let op = signed.op;
+            Ok(op.item.root != Some(wanted)
                 || op.item.package != root.item.package
                 || op.item.format != root.item.format
-            {
-                return true;
-            }
-            children.add(op)
+                || scan.erased_parent(chat, &op)?
+                || children.add(op))
         })?;
         Ok(match batch {
             Batch::Complete => {
@@ -730,19 +720,6 @@ impl Scan<'_> {
                 children.finish(Box::new(root))
             }
             Batch::Next(_) | Batch::Incomplete => Preview::Incomplete,
-        })
-    }
-
-    fn pages(
-        &mut self,
-        chat: AudienceId,
-        active: &dyn Fn(Step) -> bool,
-        from: Option<WindowCursor>,
-        live: bool,
-        mut take: impl FnMut(Operation) -> bool,
-    ) -> Result<Batch> {
-        self.walk(chat, active, from, live, |scan, signed| {
-            Ok(scan.obsolete(chat, &signed.op)? || take(signed.op))
         })
     }
 

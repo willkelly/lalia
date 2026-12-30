@@ -85,6 +85,57 @@ impl History {
 }
 
 #[test]
+fn a_post_arrives_between_pages_of_a_read() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000, 3_700_000], true).await;
+            let totals = &mut Seen::default();
+            for n in 0..51 {
+                h.post_text(0, Bridged, n.to_string(), totals).await;
+            }
+            h.post_text(1, Bridged, "late".into(), totals).await;
+            let (hash, _, _) = h.last_post(1, Bridged);
+            h.hold = true;
+            h.connect().await;
+            let a = Bridged.a();
+            let node = &h.peers[0].node;
+            let first = node.window::<ChatFeature>(a, None, 50).unwrap();
+            assert!(first.has_more && node.record(a, hash).unwrap().is_none());
+            let at = first.arrival;
+            let mut held = h.features.held.take().unwrap();
+            held.first = Some((a, hash));
+            held.pass(node).await;
+            // This is the first post from that writer. The record arrives
+            // before the worker installs its key and admits it to the chat.
+            assert_eq!(node.record(a, hash).unwrap().unwrap().status, Status::Key);
+            h.drain(0).await;
+            let node = &h.peers[0].node;
+            assert_eq!(
+                node.record(a, hash).unwrap().unwrap().status,
+                Status::Admitted
+            );
+            let mut old = Some(first);
+            let page = h
+                .features
+                .read_pages(node, at.try_into().unwrap(), |cursor, limit| {
+                    old.take()
+                        .unwrap_or_else(|| node.window::<ChatFeature>(a, cursor, limit).unwrap())
+                });
+            assert_eq!((page.arrival, page.rows.len()), (at + 1, 52));
+            let end = page.places.last().unwrap();
+            let marks = |nr| node.read_marks(a, end, nr).unwrap().unwrap();
+            assert!(marks(at).is_empty());
+            assert_eq!(marks(page.arrival), [(id(2), 3_700_000)]);
+            h.disconnect(&mut Trace::default()).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
+#[test]
 fn the_last_device_counts_without_waiting_for_a_lost_one() {
     evidence::fixed(|| {
         worker::run(async {

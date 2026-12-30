@@ -355,10 +355,6 @@ impl Installed {
         )
     }
 
-    pub fn start(self, component: &[u8]) -> Result<Running, &'static str> {
-        self.launch(component, super::Mode::Highlight)
-    }
-
     /// Disposable installation trial only. Include the final identity
     /// check in launch and the host's checks after A in compilation.
     #[cfg(all(unix, feature = "developer"))]
@@ -384,15 +380,7 @@ impl Installed {
         running
     }
 
-    pub fn drawing(self, component: &[u8]) -> Result<Running, &'static str> {
-        self.launch(component, super::Mode::Drawing)
-    }
-
-    pub fn reducing(self, component: &[u8]) -> Result<Running, &'static str> {
-        self.launch(component, super::Mode::Reducing)
-    }
-
-    fn launch(self, component: &[u8], mode: super::Mode) -> Result<Running, &'static str> {
+    pub fn start(self, component: &[u8]) -> Result<Running, &'static str> {
         if Instant::now() >= self.deadline {
             return Err(Preparation::Late.message());
         }
@@ -420,7 +408,6 @@ impl Installed {
             .connect(
                 path,
                 component,
-                mode,
                 self.deadline,
                 Some(self.reservation.clone()),
                 #[cfg(windows)]
@@ -461,7 +448,8 @@ impl Running {
         answers: bool,
         deadline: std::time::Instant,
     ) -> io::Result<u8> {
-        self.0.filter(text, names, answers, deadline)
+        let reply = self.draw(super::beside(&text, names, answers)?, deadline)?;
+        super::mark(&reply)
     }
 
     /// Require this result before publication. A prior timeout may

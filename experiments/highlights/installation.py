@@ -45,7 +45,7 @@ def fixtures(folder):
     signed = (passive.ROOT / "backend/release/vectors/friends.txt").read_bytes()
     component = (HERE / "friends.wat").read_bytes()
     example = signed + component
-    if hashlib.sha256(example).hexdigest() != "b0ab023375dc3491eec82aacf501bd06a0147761a6dd2fa08de93a79e6b3d9fa":
+    if hashlib.sha256(example).hexdigest() != "34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa":
         sys.exit("Review the signed example")
     (folder / "example.lalia").write_bytes(example)
     signed_list = (passive.ROOT / "backend/release/vectors/list.txt").read_bytes()
@@ -144,14 +144,14 @@ def check(worker, pin):
         compile_caller(app, passive.build(passive.INSTALLED))
         for mode in ("drawing", "reducing"):
             if mode == "reducing":
-                # Same request and component, different publisher and profile.
+                # The second publisher also exercises an offline reader.
                 (folder / worker.name).unlink()
                 (folder / "profile").rename(folder / "first-profile")
                 (folder / "downloads").rename(folder / "first-downloads")
                 (folder / "list.lalia").rename(folder / "drawing.lalia")
                 (folder / "collision.lalia").rename(folder / "list.lalia")
                 (folder / "drawing.lalia").rename(folder / "collision.lalia")
-                subprocess.run([setup, "--collision"], cwd=folder, check=True)
+                subprocess.run([setup, "--collision-with-reader"], cwd=folder, check=True)
             interruptions(folder, app, worker)
             for action in ("install", "replace", "remove"):
                 if action == "remove":

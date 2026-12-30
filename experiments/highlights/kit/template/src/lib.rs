@@ -1,112 +1,219 @@
-//! A shared list. The host handles the list name and the picker.
+//! Shared lists. This example opts into cleanup in pane.json.
 #[cfg(target_arch = "wasm32")]
 mod abi;
 
-#[cfg(target_arch = "wasm32")]
-mod exports {
-    #[unsafe(no_mangle)]
-    pub extern "C" fn reduce(ptr: *const u8, len: usize) -> *const [usize; 2] {
-        super::abi::call(ptr, len, |data| lalia_pane::reduce(data, super::reduce))
-    }
+use lalia_pane::{Change, Control, Drawing, Effect, Entry, Leaf, Reduction, Selection, View};
+use minicbor::Decoder;
 
-    #[unsafe(no_mangle)]
-    pub extern "C" fn draw(ptr: *const u8, len: usize) -> *const [usize; 2] {
-        super::abi::call(ptr, len, |data| lalia_pane::draw(data, super::draw))
-    }
-}
-
-use lalia_pane::{Change, Control, Kept, Leaf, Rows, Value, View};
-
+const FORMAT: u32 = 3;
+const CREATE: u32 = 0;
 const ADD: u32 = 1;
 const SET: u32 = 2;
 const REMOVE: u32 = 3;
 const EDIT: u32 = 4;
+const RENAME: u32 = 5;
+const INDEX: Selection = Selection::Kind(CREATE);
+
+fn text(data: &[u8]) -> Option<&str> {
+    let mut d = Decoder::new(data);
+    let value = d.str().ok()?;
+    (d.position() == data.len()).then_some(value)
+}
+
+fn title(data: &[u8]) -> Option<&str> {
+    // A field can submit any single line that fits the record. A blank
+    // name must still leave a reachable list that can be renamed.
+    let name = text(data)?;
+    if name.contains(['\n', '\r']) {
+        return None;
+    }
+    Some(if name.trim().is_empty() {
+        "Untitled list"
+    } else {
+        name
+    })
+}
 
 // Index zero is the original. The host orders the rest by signed time
 // with device and event as tie breakers, even for backdated edits.
-pub fn reduce(_: &str, entries: &[Change<'_>]) -> Kept {
-    if !matches!(
-        entries[0],
-        Change {
-            kind: ADD,
-            value: Value::Text(_),
-            ..
-        }
-    ) {
-        return vec![];
+pub fn reduce(format: u32, entries: &[Change<'_>]) -> Reduction {
+    if format != FORMAT {
+        return Reduction::default();
     }
-    let (mut edit, mut set) = (None, None);
-    for (index, entry) in entries.iter().enumerate().skip(1).rev() {
-        match (entry.kind, entry.value) {
-            (REMOVE, Value::Empty) => return vec![(0, false), (index, false)],
-            (EDIT, Value::Text(_)) if edit.is_none() => edit = Some(index),
-            (SET, Value::Check(_)) if set.is_none() => set = Some(index),
+    let mut keep = vec![(0, true, None)];
+    let mut free = Vec::new();
+    let changes = entries.iter().enumerate().skip(1);
+    if entries[0].kind == CREATE && title(entries[0].data).is_some() {
+        for (i, entry) in changes {
+            if entry.kind == RENAME && title(entry.data).is_some() {
+                free.push(i);
+            }
+        }
+        if let Some(winner) = free.pop() {
+            keep.push((winner, true, None));
+        }
+        return Reduction { keep, free };
+    }
+    if entries[0].kind != ADD || text(entries[0].data).is_none() {
+        return Reduction::default();
+    }
+    let (mut edit, mut set, mut remove) = (None, None, None);
+    for (i, entry) in changes {
+        match (entry.kind, entry.data) {
+            (REMOVE, [0xf6]) => remove = Some(i),
+            (SET, [0xf4 | 0xf5]) => set = Some(i),
+            (EDIT, data) if text(data).is_some() => edit = Some(i),
             _ => {}
         }
     }
-    let mut kept = vec![(0, true)];
-    kept.extend(edit.into_iter().chain(set).map(|i| (i, true)));
-    kept.sort_unstable();
-    kept
-}
-
-// Keep the complete item on the checkbox. The longest Adds leave too
-// little room for a verb; edits always have space because the signed
-// reference shares their 1,024-byte body. Never split a UTF-8 character.
-fn action(verb: &str, text: &str) -> String {
-    let mut label = format!("{verb} {text}");
-    if label.len() > 1024 {
-        label.truncate(label.floor_char_boundary(1024 - '…'.len_utf8()));
-        label.push('…');
+    if let Some(i) = remove {
+        // All Removes must survive on disk until the original is erased.
+        keep = vec![(0, false, None), (i, false, None)];
+        free.push(0);
+        for (i, change) in entries.iter().enumerate().skip(1) {
+            if matches!(change.kind, SET | EDIT) {
+                free.push(i);
+            }
+        }
+    } else {
+        // Erasing a winner could reveal any older Set or Edit.
+        let mut winners = [edit, set];
+        winners.sort_unstable();
+        keep.extend(winners.into_iter().flatten().map(|i| (i, true, None)));
     }
-    label
+    Reduction { keep, free }
 }
 
-pub fn draw(view: &View<'_>) -> Rows {
-    let mut rows = vec![vec![Leaf::Field(Control::new(1, "Add item", ADD, 0))]];
-    // The worker gets each drawn Add followed by its retained changes.
-    let mut entries = view.entries.iter().peekable();
-    while let Some(add) = entries.next() {
-        let Value::Text(mut text) = add.change.value else {
-            continue;
+// The host assigns up to 65,536 distinct handles per run. Reserve four
+// keys per handle so moving a row or opening another list keeps drafts apart.
+fn keys(id: u32) -> u32 {
+    id.checked_mul(4).expect("ID outside the pane")
+}
+
+fn list_title<'a>(group: &[Entry<'a>]) -> Option<&'a str> {
+    let create = &group[0];
+    if create.format != FORMAT || create.change.kind != CREATE || create.target != 0 {
+        return None;
+    }
+    let mut name = title(create.change.data)?;
+    for entry in &group[1..] {
+        if entry.target == create.id
+            && entry.change.kind == RENAME
+            && let Some(new) = title(entry.change.data)
+        {
+            name = new;
+        }
+    }
+    Some(name)
+}
+
+pub fn draw(view: &View<'_>) -> Drawing {
+    let Some(selection) = view.selection else {
+        return Drawing {
+            effect: Some(Effect::Initial(INDEX)),
+            ..Drawing::default()
         };
-        if add.target != 0 || add.change.kind != ADD {
+    };
+    // The host pages whole groups (at most 48 plus the pin, 255 records
+    // total). The pin counts toward 16 KiB of data, but the first unpinned
+    // group may exceed it. More and First are native; Page switches selections.
+    let mut groups = view.entries.chunk_by(|_, next| next.target != 0);
+    let Selection::Linked(pin) = selection else {
+        let mut rows = vec![vec![Leaf::Field(
+            Control::new(1, "New list", CREATE, 0),
+            vec![],
+        )]];
+        for group in groups {
+            if let Some(name) = list_title(group) {
+                let id = group[0].id;
+                rows.push(vec![
+                    Leaf::Text(name.into()),
+                    Leaf::Author(id),
+                    Leaf::Time(id),
+                    Leaf::Page(keys(id), "Open".into(), true, vec![], Selection::Linked(id)),
+                ]);
+            }
+        }
+        return Drawing::rows(rows);
+    };
+
+    let key = keys(pin);
+    let back = vec![Leaf::Page(key + 3, "Lists".into(), true, vec![], INDEX)];
+    let Some(name) = groups
+        .next()
+        .filter(|g| g[0].id == pin)
+        .and_then(list_title)
+    else {
+        return Drawing::rows(vec![back]);
+    };
+    let mut rows = vec![
+        vec![Leaf::Text(name.into())],
+        vec![Leaf::Field(
+            Control::new(key + 1, "Rename", RENAME, pin),
+            vec![],
+        )],
+        vec![Leaf::Field(
+            Control::new(key + 2, "Add item", ADD, 0),
+            vec![pin],
+        )],
+    ];
+    for group in groups {
+        let add = &group[0];
+        if add.format != FORMAT || add.target != 0 {
             continue;
         }
+        let (ADD, Some(mut label)) = (add.change.kind, text(add.change.data)) else {
+            continue;
+        };
         let mut name_id = add.id;
         let mut checked = false;
-        while let Some(entry) = entries.next_if(|e| e.target == add.id) {
-            match (entry.change.kind, entry.change.value) {
-                (SET, Value::Check(b)) => checked = b,
-                (EDIT, Value::Text(s)) => {
-                    text = s;
-                    name_id = entry.id;
+        let mut missing = add.links.contains(&None);
+        for entry in &group[1..] {
+            if entry.target != add.id {
+                continue;
+            }
+            missing |= entry.links.contains(&None);
+            match (entry.change.kind, entry.change.data) {
+                (SET, [0xf4]) => checked = false,
+                (SET, [0xf5]) => checked = true,
+                (EDIT, data) => {
+                    if let Some(s) = text(data) {
+                        label = s;
+                        name_id = entry.id;
+                    }
                 }
                 _ => {}
             }
         }
-        // The reducing host supplies at most 65,536 distinct IDs per run.
-        let keys = |id: u32| id.checked_mul(4).expect("item ID outside the pane");
         let key = keys(add.id);
         // A blank name needs a placeholder. Tie its Remove button to the
         // exact name entry so even a rename to "Empty item" expires a press.
-        let (label, remove) = if text.trim().is_empty() {
+        let (label, remove) = if label.trim().is_empty() {
             ("Empty item", keys(name_id) + 3)
         } else {
-            (text, key + 2)
+            (label, key + 2)
         };
-        rows.push(vec![
+        // The body envelope and text header leave at most 1,016 bytes
+        // for the label, so even "Remove " fits without truncation.
+        let mut row = vec![
             Leaf::Checkbox(Control::new(key, label, SET, add.id), checked),
-            Leaf::Field(Control::new(key + 1, action("Edit", label), EDIT, add.id)),
-            Leaf::Button(Control::new(
-                remove,
-                action("Remove", label),
-                REMOVE,
-                add.id,
-            )),
-        ]);
+            Leaf::Field(
+                Control::new(key + 1, format!("Edit {label}"), EDIT, add.id),
+                vec![],
+            ),
+            Leaf::Button(
+                Control::new(remove, format!("Remove {label}"), REMOVE, add.id),
+                vec![0xf6],
+                vec![],
+            ),
+        ];
+        if missing {
+            row.push(Leaf::Text("Missing".into()));
+        }
+        rows.push(row);
     }
-    rows
+    rows.push(back);
+    Drawing::rows(rows)
 }
 
 #[cfg(test)]

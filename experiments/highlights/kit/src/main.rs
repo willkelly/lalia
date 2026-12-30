@@ -1,9 +1,11 @@
 //! Linux author tools. Only the pinned worker executes package bytes.
 mod calendar;
-#[path = "../../../../backend/api/src/api/packages/dialog/runner/dated.rs"]
+#[path = "../../../../backend/api/src/api/extensions/drawing/dated.rs"]
 mod dated;
 mod directory;
 mod exercise;
+#[path = "../../../../backend/api/src/api/extensions/drawing/wire.rs"]
+mod wire;
 
 use anyhow::{Context, Result, bail, ensure};
 use lalia_highlight_desktop::{Installed, Running};
@@ -105,13 +107,13 @@ impl Pane {
                 !self.operations.is_empty(),
                 "supply operations for model tests"
             );
-            Ok(Example::List)
+            Ok(Example::Records)
         }
     }
 }
 
 enum Example {
-    List,
+    Records,
     Directory,
     Calendar,
 }
@@ -135,8 +137,7 @@ fn new(name: &str, example: Example) -> Result<()> {
         "Cargo.lock",
         "guest/Cargo.toml",
         "guest/src/lib.rs",
-        "guest/src/dated.rs",
-        "guest/src/directory.rs",
+        "guest/src/wire.rs",
         "guest/tests/wire.rs",
         "src/abi.rs"
     );
@@ -156,8 +157,14 @@ fn new(name: &str, example: Example) -> Result<()> {
     }
     let manifest = match example {
         Example::Directory => example!("directory", "\"directory\""),
-        Example::Calendar => example!("calendar", "\"dates\""),
-        Example::List => {
+        Example::Calendar => {
+            fs::write(
+                project.join("src/value.rs"),
+                include_bytes!("../../../../backend/proto/src/wire/value.rs"),
+            )?;
+            example!("calendar", "\"dates\"")
+        }
+        Example::Records => {
             copy!("model.json", "src/lib.rs", "src/tests.rs");
             include_str!("../template/pane.json").replace("\"picnic\"", &format!("\"{name}\""))
         }
@@ -168,7 +175,7 @@ fn new(name: &str, example: Example) -> Result<()> {
     Ok(())
 }
 
-fn component(project: &Pane) -> Result<Vec<u8>> {
+fn component() -> Result<Vec<u8>> {
     let build = tempfile::tempdir()?;
     let status = Command::new("cargo")
         .args([
@@ -192,12 +199,8 @@ fn component(project: &Pane) -> Result<Vec<u8>> {
         1 << 20,
     )?;
     let mut wit = wit_parser::Resolve::default();
-    let (name, source) = match project.example()? {
-        Example::List => ("reducing", include_str!("../../reducing.wit")),
-        Example::Directory | Example::Calendar => ("drawing", include_str!("../../drawing.wit")),
-    };
-    let package = wit.push_str(format!("{name}.wit"), source)?;
-    let world = wit.select_world(&[package], Some(name))?;
+    let package = wit.push_str("reducing.wit", include_str!("../../reducing.wit"))?;
+    let world = wit.select_world(&[package], Some("reducing"))?;
     embed_component_metadata(&mut module, &wit, world, StringEncoding::UTF8, false)?;
     let bytes = ComponentEncoder::default()
         .module(&module)?
@@ -209,7 +212,7 @@ fn component(project: &Pane) -> Result<Vec<u8>> {
 
 fn worker<T>(bytes: &[u8], run: impl FnOnce(&mut Running) -> Result<T>) -> Result<T> {
     let image = Installed::prepare().map_err(|e| anyhow::anyhow!("{}", e.message()))?;
-    let mut guest = image.reducing(bytes).map_err(anyhow::Error::msg)?;
+    let mut guest = image.start(bytes).map_err(anyhow::Error::msg)?;
     let result = run(&mut guest);
     guest.shutdown().context("stopping worker")?;
     result
@@ -238,9 +241,9 @@ fn build(key: &Path) -> Result<()> {
         !key.starts_with(std::env::current_dir()?),
         "keep the signing key outside the project"
     );
-    let bytes = component(&project)?;
+    let bytes = component()?;
     match project.example()? {
-        Example::List => worker(&bytes, |guest| exercise::empty(guest, &project))?,
+        Example::Records => worker(&bytes, |guest| exercise::empty(guest, &project))?,
         Example::Directory => directory::check(&bytes, None)?,
         Example::Calendar => {
             calendar::check(&bytes, false)?;
@@ -281,7 +284,7 @@ fn build(key: &Path) -> Result<()> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
-        [cmd, name] if cmd == "new" => new(name, Example::List),
+        [cmd, name] if cmd == "new" => new(name, Example::Records),
         [cmd, name, flag] if cmd == "new" && flag == "--directory" => new(name, Example::Directory),
         [cmd, name, flag] if cmd == "new" && flag == "--calendar" => new(name, Example::Calendar),
         [cmd, flag, key] if cmd == "build" && flag == "--key" => build(Path::new(key)),
@@ -290,7 +293,7 @@ fn main() -> Result<()> {
             let file = read(Path::new(path), package::MAX_LEN)?;
             let package = verify(&file, &project)?;
             match project.example()? {
-                Example::List => exercise::test(package, &project, Path::new(path)),
+                Example::Records => exercise::test(package, &project, Path::new(path)),
                 Example::Calendar => {
                     let rules = calendar::check(package.component, true)?;
                     if package.request.rights.save {
@@ -306,7 +309,7 @@ fn main() -> Result<()> {
         [cmd, path, case] if cmd == "replay" => {
             let pane = Pane::read()?;
             ensure!(
-                matches!(pane.example()?, Example::List),
+                matches!(pane.example()?, Example::Records),
                 "only shared panes reduce histories"
             );
             let file = read(Path::new(path), package::MAX_LEN)?;

@@ -1,5 +1,5 @@
-;; List for reducing.wit. Only this guest knows the operation kinds:
-;; 1 Add(text), 2 Set(Add id, bool), 3 Remove(Add id). Removal wins.
+;; Flat checklist for reducing.wit, format 3. Each 1 Add(text) is an
+;; original. 2 Set(Add id, bool) and 3 Remove(Add id) target it. Removal wins.
 (component
   (core module $list
     ;; One fresh instance per turn. Result pair at 0, literals below 256,
@@ -9,9 +9,10 @@
     (global $in (mut i32) (i32.const 131072))
     (global $out (mut i32) (i32.const 8192))
     (global $end (mut i32) (i32.const 256))
-    (data (i32.const 16) "\81\86\03\01\68Add item\f5\01\00")
+    (data (i32.const 16) "\81\87\03\01\68Add item\f5\01\00\80")
     (data (i32.const 40) "\66Remove\f5\03")
-    (data (i32.const 64) "\98\41")
+    (data (i32.const 49) "\41\f6\80")
+    (data (i32.const 62) "\83\81\98\41")
     (data (i32.const 96) "\6aEmpty item")
 
     ;; Read the host's definite CBOR. Leave text bytes in place.
@@ -49,9 +50,9 @@
       (local.set $id (call $head))
       (local.set $kind (call $head))
       (local.set $target (call $head))
+      (local.set $len (call $head))
       (local.set $value (global.get $in))
-      (call $skip (i32.const 1))
-      (local.set $len (i32.sub (global.get $in) (local.get $value)))
+      (global.set $in (i32.add (local.get $value) (local.get $len)))
       (call $skip (local.get $extra))
       (if (i32.eq (local.get $kind) (i32.const 1)) (then
         (if (local.get $target) (then return))
@@ -97,15 +98,17 @@
     ;; Retain a removal even when no row remains: a late Set cannot undo it.
     (func (export "reduce") (param i32 i32) (result i32)
       (local $n i32) (local $i i32) (local $extra i32) (local $kind i32)
-      (local $v i32) (local $add i32) (local $last i32) (local $removed i32)
+      (local $v i32) (local $len i32) (local $add i32) (local $last i32) (local $removed i32)
       (drop (call $head))
       (call $skip (i32.const 1))
       (local.set $n (call $head))
       (loop $ops
         (local.set $extra (i32.sub (call $head) (i32.const 2)))
         (local.set $kind (call $head))
+        (local.set $len (call $head))
         (local.set $v (i32.load8_u (global.get $in)))
-        (call $skip (i32.add (local.get $extra) (i32.const 1)))
+        (global.set $in (i32.add (global.get $in) (local.get $len)))
+        (call $skip (local.get $extra))
         (if (i32.eqz (local.get $i))
           (then (local.set $add
             (i32.and (i32.eq (local.get $kind) (i32.const 1))
@@ -120,6 +123,7 @@
                 (then (local.set $last (local.get $i))))))))
         (local.set $i (i32.add (local.get $i) (i32.const 1)))
         (br_if $ops (i32.lt_u (local.get $i) (local.get $n))))
+      (call $put (i32.const 0x82))
       (if (local.get $add)
         (then
           (local.set $v (i32.sub (i32.const 0xf5) (local.get $removed)))
@@ -128,6 +132,7 @@
           (if (local.get $last) (then
             (call $put (i32.const 0x82)) (call $uint (local.get $last)) (call $put (local.get $v)))))
         (else (call $put (i32.const 0x80))))
+      (call $put (i32.const 0x80))
       (i32.store (i32.const 0) (i32.const 8192))
       (i32.store (i32.const 4) (i32.sub (global.get $out) (i32.const 8192)))
       (i32.const 0))
@@ -142,10 +147,11 @@
       (call $put (i32.const 0xf5)) (call $put (i32.const 2))
       (call $uint (i32.load (local.get $p)))
       (call $put (i32.load offset=12 (local.get $p)))
-      (call $put (i32.const 0x86)) (call $put (i32.const 1))
+      (call $put (i32.const 0x88)) (call $put (i32.const 1))
       (call $uint (i32.add (local.get $key) (i32.const 1)))
       (call $copy (i32.const 40) (i32.const 9))
-      (call $uint (i32.load (local.get $p))))
+      (call $uint (i32.load (local.get $p)))
+      (call $copy (i32.const 49) (i32.const 3)))
     (func $full (result i32) (local $p i32)
       ;; A complete over-limit tree: 65 rows of one empty text leaf.
       ;; No part of the list can be taken for the whole.
@@ -154,8 +160,9 @@
         (i32.store (local.get $p) (i32.const 0x60008281))
         (local.set $p (i32.add (local.get $p) (i32.const 4)))
         (br_if $empty (i32.lt_u (local.get $p) (i32.const 326))))
-      (i32.store (i32.const 0) (i32.const 64))
-      (i32.store (i32.const 4) (i32.const 262))
+      (i32.store16 (i32.const 326) (i32.const 0xf640))
+      (i32.store (i32.const 0) (i32.const 62))
+      (i32.store (i32.const 4) (i32.const 266))
       (i32.const 0))
     (func (export "draw") (param i32 i32) (result i32)
       (local $n i32) (local $p i32) (local $rows i32)
@@ -168,9 +175,10 @@
         (call $apply)
         (local.set $n (i32.sub (local.get $n) (i32.const 1)))
         (br $ops)))
-      ;; Ignore subsequent request fields. One row for the field.
+      ;; No effect selects All. The probe and an empty page both offer Add.
+      (call $put (i32.const 0x83)) (call $put (i32.const 0x81))
       (call $put (i32.const 0x98)) (call $put (i32.const 0))
-      (call $copy (i32.const 16) (i32.const 16))
+      (call $copy (i32.const 16) (i32.const 17))
       (local.set $rows (i32.const 1))
       (local.set $p (i32.const 256))
       (block $done (loop $items
@@ -178,15 +186,16 @@
         (if (i32.load (local.get $p)) (then
           (if (i32.eq (local.get $rows) (i32.const 64)) (then (return (call $full))))
           (call $row (local.get $p))
-          (if (i32.gt_u (global.get $out) (i32.const 73728)) (then (return (call $full))))
+          (if (i32.gt_u (global.get $out) (i32.const 73726)) (then (return (call $full))))
           (local.set $rows (i32.add (local.get $rows) (i32.const 1)))))
         (local.set $p (i32.add (local.get $p) (i32.const 16)))
         (br $items)))
-      ;; Reserve room for a complete 1 KiB item before offering Add.
+      ;; Reserve 40 row bytes plus a complete 1 KiB encoded item for Add.
       (if (i32.or (i32.eq (local.get $rows) (i32.const 64))
-                  (i32.gt_u (global.get $out) (i32.const 72664)))
-        (then (i32.store8 (i32.const 8207) (i32.const 0xf4))))
-      (i32.store8 (i32.const 8193) (local.get $rows))
+                  (i32.gt_u (global.get $out) (i32.const 72662)))
+        (then (i32.store8 (i32.const 8209) (i32.const 0xf4))))
+      (i32.store8 (i32.const 8195) (local.get $rows))
+      (call $put (i32.const 0x40)) (call $put (i32.const 0xf6))
       (i32.store (i32.const 0) (i32.const 8192))
       (i32.store (i32.const 4) (i32.sub (global.get $out) (i32.const 8192)))
       (i32.const 0)))

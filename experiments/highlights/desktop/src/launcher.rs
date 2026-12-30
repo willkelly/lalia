@@ -9,16 +9,8 @@ use std::time::{Duration, Instant};
 #[path = "../../pipe.rs"]
 mod pipe;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Mode {
-    Highlight,
-    Drawing,
-    Reducing,
-}
-
 enum Turn {
     Start,
-    Filter(u8),
     Draw,
     Reduce,
 }
@@ -75,7 +67,6 @@ pub struct Worker {
 }
 
 struct Connection {
-    mode: Mode,
     // Drop in this order: kill the process (unblocks both pipes), close
     // the channel (unblocks an idle thread), then join the thread.
     process: platform::Process,
@@ -108,26 +99,10 @@ impl Worker {
 
     #[cfg(feature = "developer")]
     pub fn start(path: &Path, component: &[u8]) -> io::Result<Self> {
-        Self::launch(path, component, Mode::Highlight)
-    }
-
-    #[cfg(feature = "developer")]
-    pub fn drawing(path: &Path, component: &[u8]) -> io::Result<Self> {
-        Self::launch(path, component, Mode::Drawing)
-    }
-
-    #[cfg(feature = "developer")]
-    pub fn reducing(path: &Path, component: &[u8]) -> io::Result<Self> {
-        Self::launch(path, component, Mode::Reducing)
-    }
-
-    #[cfg(feature = "developer")]
-    fn launch(path: &Path, component: &[u8], mode: Mode) -> io::Result<Self> {
         let mut worker = Self::empty();
         worker.connect(
             path,
             component,
-            mode,
             Instant::now() + STARTUP,
             #[cfg(feature = "installed")]
             None,
@@ -141,12 +116,11 @@ impl Worker {
         &mut self,
         path: &Path,
         component: &[u8],
-        mode: Mode,
         deadline: Instant,
         #[cfg(feature = "installed")] reservation: Option<Permit>,
         #[cfg(all(windows, feature = "installed"))] image: Option<&Installed>,
     ) -> io::Result<()> {
-        if component.len() > pipe::COMPONENT || mode != Mode::Highlight && component.is_empty() {
+        if !(1..=pipe::COMPONENT).contains(&component.len()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         if Instant::now() >= deadline {
@@ -167,7 +141,6 @@ impl Worker {
         let targets = process.targets();
         // Even a failure to start the pipe thread now has an owner.
         self.connection = Some(Connection {
-            mode,
             process,
             send: Some(send),
             pump: Pump(None),
@@ -205,12 +178,8 @@ impl Worker {
                         }
                     }
                     let mut size = u32::try_from(request.data.len()).unwrap();
-                    match request.turn {
-                        Turn::Start if mode == Mode::Drawing => size |= pipe::DRAWING,
-                        Turn::Start if mode == Mode::Reducing => size |= pipe::REDUCING,
-                        Turn::Reduce => size |= pipe::REDUCING,
-                        Turn::Filter(flags) => input.write_all(&[flags])?,
-                        _ => {}
+                    if matches!(request.turn, Turn::Reduce) {
+                        size |= pipe::REDUCING;
                     }
                     input.write_all(&size.to_le_bytes())?;
                     input.write_all(&request.data)?;
@@ -230,12 +199,7 @@ impl Worker {
             }
         })?;
         self.connection.as_mut().unwrap().pump.0 = Some(task);
-        let ready = match mode {
-            Mode::Highlight => b'R',
-            Mode::Drawing => b'D',
-            Mode::Reducing => b'S',
-        };
-        if self.exchange(Turn::Start, component.to_vec(), deadline)? != [ready] {
+        if self.exchange(Turn::Start, component.to_vec(), deadline)? != [b'S'] {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(())
@@ -248,12 +212,14 @@ impl Worker {
         answers: bool,
         deadline: Instant,
     ) -> io::Result<u8> {
-        if text.len() > (256 << 10) - 5 {
-            return Err(io::ErrorKind::InvalidInput.into());
+        let reply = self.draw(beside(&text, names, answers)?, deadline)?;
+        // Only the developer comparison can simulate a veto (quiet.wat).
+        // Installed runs go directly to mark(), even in a combined build.
+        #[cfg(feature = "developer")]
+        if reply == [0x83, 0x80, 0x40, 1] {
+            return Ok(1);
         }
-        let flags = u8::from(names) | u8::from(answers) << 1;
-        let reply = self.exchange(Turn::Filter(flags), text.into_bytes(), deadline)?;
-        Ok(reply[0])
+        mark(&reply)
     }
 
     pub fn draw(&mut self, request: Vec<u8>, deadline: Instant) -> io::Result<Vec<u8>> {
@@ -266,17 +232,7 @@ impl Worker {
 
     fn exchange(&mut self, turn: Turn, data: Vec<u8>, deadline: Instant) -> io::Result<Vec<u8>> {
         let connection = self.connection.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
-        let valid = match turn {
-            Turn::Start => true,
-            Turn::Filter(_) => connection.mode == Mode::Highlight,
-            Turn::Draw => {
-                connection.mode != Mode::Highlight && (1..=pipe::REQUEST).contains(&data.len())
-            }
-            Turn::Reduce => {
-                connection.mode == Mode::Reducing && (1..=pipe::REQUEST).contains(&data.len())
-            }
-        };
-        if !valid {
+        if !matches!(turn, Turn::Start) && !(1..=pipe::REQUEST).contains(&data.len()) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (reply, answer) = mpsc::channel();
@@ -329,5 +285,37 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Draw beside one message. The only supported leaf is a local mark.
+fn beside(text: &str, names: bool, answers: bool) -> io::Result<Vec<u8>> {
+    if text.len() > (256 << 10) - 5 {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // ["", 0, 0, 0, false, [4], [], 1, h'', [], [text, names, answers]]
+    let mut request = Vec::with_capacity(text.len() + 20);
+    request.extend([
+        0x8b, 0x60, 0, 0, 0, 0xf4, 0x81, 4, 0x80, 1, 0x40, 0x80, 0x83,
+    ]);
+    let n = u32::try_from(text.len()).unwrap();
+    let [a, b, c, d] = n.to_be_bytes();
+    match n {
+        0..=23 => request.push(0x60 + d),
+        24..=255 => request.extend([0x78, d]),
+        256..=65535 => request.extend([0x79, c, d]),
+        _ => request.extend([0x7a, a, b, c, d]),
+    }
+    request.extend_from_slice(text.as_bytes());
+    request.extend([0xf4 + u8::from(names), 0xf4 + u8::from(answers)]);
+    Ok(request)
+}
+
+/// Match the entire reply, including empty state and no effect.
+fn mark(reply: &[u8]) -> io::Result<u8> {
+    match reply {
+        [0x83, 0x80, 0x40, 0xf6] => Ok(0),
+        [0x83, 0x81, 0x81, 0x81, 0x81, 4, 0x40, 0xf6] => Ok(3),
+        _ => Err(io::ErrorKind::InvalidData.into()),
     }
 }

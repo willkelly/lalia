@@ -11,9 +11,10 @@ import 'package:flutter/material.dart'
         Size,
         SizedBox,
         TargetPlatform,
-        ValueKey,
+        Text,
         TextButton,
-        TextField;
+        TextField,
+        ValueKey;
 import 'package:flutter/services.dart' show TextInputAction, LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/frb/api.dart';
@@ -26,6 +27,7 @@ import 'package:lalia/ui/key_fence.dart' show focusedController;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/reader_warning.dart';
 import 'package:lalia/ui/store.dart';
+import 'package:lalia/ui/theme.dart' show Look;
 
 import 'extension_adapter.dart' show ExtensionBridge;
 import 'support/app.dart';
@@ -1021,6 +1023,7 @@ void main() {
         tester,
         size: Size(width, 800),
         core: core,
+        calendarOffset: (_) => 5400000,
         disposeAtEnd: false,
       );
       try {
@@ -1113,14 +1116,25 @@ Future<void> _pane(
   ExtensionLeafDto leaf(
     ExtensionRoleDto role,
     int key,
-    String label, [
+    String label, {
     bool checked = false,
-  ]) => ExtensionLeafDto(
+    bool enabled = true,
+    int? column,
+    int? tone,
+    String? spoken,
+    int? stampMs,
+    bool? creates,
+  }) => ExtensionLeafDto(
     role: role,
     key: key,
     label: label,
     checked: checked,
-    enabled: true,
+    enabled: key != 0 && enabled,
+    column: column,
+    tone: tone,
+    spoken: spoken,
+    stampMs: stampMs,
+    creates: creates,
   );
   Future<void> publish({
     BigInt? exposure,
@@ -1128,11 +1142,17 @@ Future<void> _pane(
     bool items = false,
     bool tea = false,
     bool earlier = false,
+    bool save = true,
+    List<List<ExtensionLeafDto>>? tree,
     int fieldKey = 1,
     ExtensionDrawingErrorDto? error,
     ExtensionSpaceDto? space,
     ExtensionPhaseDto phase = ExtensionPhaseDto.on_,
-    ExtensionListDto? list,
+    ExtensionRecordsDto records = const ExtensionRecordsDto(
+      missing: 0,
+      more: false,
+      back: false,
+    ),
   }) async {
     bridge.extensionRun = ExtensionRunDto(
       grant: BigInt.one,
@@ -1149,7 +1169,7 @@ Future<void> _pane(
         mark: false,
         random: false,
         localDate: false,
-        records: const RecordAccess(read: true, save: true),
+        records: RecordAccess(read: true, save: save),
       ),
       marked: const [],
       drawing: exposure == null
@@ -1158,37 +1178,39 @@ Future<void> _pane(
               exposure: exposure,
               revision: BigInt.from(sameRevision ? revision : ++revision),
               error: error,
-              list: list,
-              rows: list?.selected == false || (error != null && !items)
+              records: records,
+              rows: error != null && !items
                   ? []
-                  : [
-                      [leaf(ExtensionRoleDto.field, fieldKey, 'Add item')],
-                      if (earlier)
+                  : tree ??
                         [
-                          leaf(ExtensionRoleDto.checkbox, 304, 'Bread'),
-                          leaf(ExtensionRoleDto.button, 305, 'Remove'),
+                          [leaf(ExtensionRoleDto.field, fieldKey, 'Add item')],
+                          if (earlier)
+                            [
+                              leaf(ExtensionRoleDto.checkbox, 304, 'Bread'),
+                              leaf(ExtensionRoleDto.button, 305, 'Remove'),
+                            ],
+                          if (tea)
+                            [leaf(ExtensionRoleDto.checkbox, 256, 'Tea')],
+                          if (items)
+                            for (final (i, label) in [
+                              'Tea',
+                              'Apples',
+                              'Picnic blanket',
+                            ].indexed)
+                              [
+                                leaf(
+                                  ExtensionRoleDto.checkbox,
+                                  256 + 16 * i,
+                                  label,
+                                  checked: i == 0,
+                                ),
+                                leaf(
+                                  ExtensionRoleDto.button,
+                                  257 + 16 * i,
+                                  'Remove',
+                                ),
+                              ],
                         ],
-                      if (tea) [leaf(ExtensionRoleDto.checkbox, 256, 'Tea')],
-                      if (items)
-                        for (final (i, label) in [
-                          'Tea',
-                          'Apples',
-                          'Picnic blanket',
-                        ].indexed)
-                          [
-                            leaf(
-                              ExtensionRoleDto.checkbox,
-                              256 + 16 * i,
-                              label,
-                              i == 0,
-                            ),
-                            leaf(
-                              ExtensionRoleDto.button,
-                              257 + 16 * i,
-                              'Remove',
-                            ),
-                          ],
-                    ],
             ),
     );
     bridge.news();
@@ -1392,12 +1414,78 @@ Future<void> _pane(
   expect(field, findsNothing);
   await publish(exposure: third, items: true);
   expect(find.text('closed'), findsNothing);
+
+  List<List<ExtensionLeafDto>> board({bool moved = false}) => [
+    [leaf(.text, 0, 'To do')],
+    if (!moved) [leaf(.field, 1, 'Add item', column: 0)],
+    [leaf(.button, 2, 'Move tea')],
+    [
+      for (var i = 0; i < 4; i++)
+        leaf(.cell, 0, 'ABCD'[i], spoken: 'Tile $i', tone: i),
+    ],
+    [leaf(.cell, 0, 'E', spoken: 'Last tile')],
+    [leaf(.text, 0, 'Completed', column: 1)],
+    [leaf(.page, 3, 'Next board', column: 1)],
+    if (moved) [leaf(.field, 1, 'Add item', column: 1)],
+    [leaf(.time, 0, '', stampMs: 0, column: 1)],
+    [leaf(.page, 4, 'Previous board', column: 1, enabled: false)],
+  ];
+
+  await publish(exposure: third, tree: board());
+  final left = find.text('To do'), right = find.text('Completed');
+  void checkBoard({required bool stacked}) {
+    final first = tester.getRect(left), second = tester.getRect(right);
+    if (stacked) {
+      expect(second.left, first.left);
+      final edge = tester.getBottomLeft(find.bySemanticsLabel('Last tile'));
+      expect(second.top, greaterThan(edge.dy));
+    } else {
+      expect(second.top, first.top);
+      expect(second.left, greaterThan(first.right));
+    }
+  }
+
+  checkBoard(stacked: width == 320);
+  expect(find.text('1970-01-01 01:30 UTC+01:30'), findsOneWidget);
+  final look = Look.of(tester.element(left));
+  final tones = [look.text, look.accent, look.warning, look.dim];
+  final tile = tester.getSize(find.bySemanticsLabel('Last tile'));
+  expect(tile.width, tile.height);
+  for (final (i, ink) in tones.indexed) {
+    final spoken = find.bySemanticsLabel('Tile $i');
+    expect(tester.getSize(spoken), tile);
+    final data = tester.getSemantics(spoken).getSemanticsData();
+    expect(data.label, 'Tile $i');
+    expect(data.hasAction(SemanticsAction.tap), isFalse);
+    final symbol = find.descendant(of: spoken, matching: find.text('ABCD'[i]));
+    expect(tester.widget<Text>(symbol).style!.color, ink);
+  }
+  await type('unsubmitted');
+  for (var i = 0; i < 2; i++) {
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+  }
+  expect(Focus.of(tester.element(find.text('Move tea'))).hasFocus, isTrue);
+  await type('keep this');
+  await publish(exposure: third, tree: board(moved: true));
+  expect(focusedController?.text, 'keep this');
+  final oldSubmit = tester.widget<TextField>(field).onSubmitted!;
   tester.platformDispatcher.textScaleFactorTestValue = 2;
   addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   await tester.pumpAndSettle();
   final (resized, large) = bridge.views.last;
   expect(large!.scale, 2000);
   expect(resized, greaterThan(third));
+  oldSubmit('keep this');
+  expect(bridge.actions, hasLength(4));
+  expect(focusedController?.text, 'keep this');
+  await publish(exposure: resized, tree: board(moved: true));
+  checkBoard(stacked: true);
+  expect(
+    tester.getSize(find.bySemanticsLabel('Tile 0')).width,
+    greaterThan(tile.width),
+  );
+  expect(focusedController?.text, 'keep this');
   await publish(exposure: resized, items: true);
   expect(find.bySemanticsLabel('Apples'), findsOneWidget);
   tester.view.physicalSize = Size(width, 360);
@@ -1469,19 +1557,116 @@ Future<void> _pane(
     reason: 'hide, close or revocation sent input',
   );
 
-  Future<void> press(String label, ExtensionListActionDto action) async {
-    final button = find.text(label).last;
-    await tester.ensureVisible(button);
+  Future<void> tap(Finder target) async {
+    await tester.ensureVisible(target);
     await tester.pumpAndSettle();
-    final count = bridge.actions.length;
-    await tester.tap(button);
+    await tester.tap(target);
     await tester.pumpAndSettle();
-    expect(bridge.actions, hasLength(count + 1));
-    final sent = bridge.actions.last;
-    expect((sent.list, sent.text, sent.checked), (action, null, null));
   }
 
   final current = bridge.views.last.$1;
+  Finder button(String label) => find.descendant(
+    of: byId(ident('pane', _key)),
+    matching: find.widgetWithText(TextButton, label),
+  );
+  Future<void> pageRecords(
+    String label,
+    ExtensionRecordsActionDto action,
+  ) async {
+    final count = bridge.actions.length;
+    final target = button(label);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    final data = tester.getSemantics(target).getSemanticsData();
+    expect(data.label, label);
+    expect(data.hasAction(SemanticsAction.tap), isTrue);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(bridge.actions, hasLength(count + 1));
+    final sent = bridge.actions.last;
+    expect((sent.exposure, sent.revision), (current, BigInt.from(revision)));
+    expect(
+      (sent.records, sent.control, sent.text, sent.checked),
+      (action, 0, null, null),
+    );
+  }
+
+  // Host paging also works when there are no guest controls to draw.
+  expect(button('More'), findsNothing);
+  expect(button('First'), findsNothing);
+  Future<void> missing() => publish(
+    exposure: current,
+    save: false,
+    tree: const [],
+    records: const ExtensionRecordsDto(
+      missing: 0,
+      more: false,
+      back: true,
+      notice: 'This is no longer here.',
+    ),
+  );
+  await missing();
+  expect(find.text('This is no longer here.'), findsOneWidget);
+  expect(field, findsNothing);
+  expect(button('More'), findsNothing);
+  expect(button('Open'), findsNothing);
+  expect(button('Start'), findsNothing);
+  final expiredFirst = tester.widget<TextButton>(button('First')).onPressed!;
+  await publish(save: false);
+  expiredFirst();
+  await tester.pumpAndSettle();
+  expect(bridge.actions, hasLength(4), reason: 'paging during a redraw');
+  await missing();
+  await pageRecords('First', .first);
+  await publish(
+    exposure: current,
+    save: false,
+    error: .tooMuch,
+    records: const ExtensionRecordsDto(
+      missing: 2,
+      more: true,
+      back: false,
+      notice: 'Waiting for records',
+    ),
+  );
+  expect(find.text('Waiting for records'), findsOneWidget);
+  expect(find.text('Too much to show here'), findsOneWidget);
+  expect(find.text("2 changes can't be shown yet."), findsOneWidget);
+  expect(button('First'), findsNothing);
+  expiredFirst();
+  await tester.pumpAndSettle();
+  expect(bridge.actions, hasLength(5), reason: 'expired page');
+  await pageRecords('More', .more);
+  await publish(
+    exposure: current,
+    items: true,
+    error: .tooMuch,
+    records: const ExtensionRecordsDto(missing: 0, more: false, back: true),
+  );
+  expect(button('First'), findsOneWidget);
+  expect(tester.widget<TextField>(field).enabled, isFalse);
+  await tap(find.text('Apples'));
+  expect(bridge.actions, hasLength(6));
+  await pageRecords('First', .first);
+
+  await publish(exposure: current);
+  await type('Milk');
+  final shown = revision;
+  await publish();
+  bridge.actionFailure = ExtensionFailureDto.changed;
+  await tap(byHint('Add item'));
+  expect(bridge.actions, hasLength(8));
+  expect(bridge.actions.last.revision, BigInt.from(shown));
+  expect(bridge.actions.last.text, 'Milk');
+  await publish(exposure: current, earlier: true);
+  expect(find.text('This changed just now. Look again.'), findsOneWidget);
+  expect(find.text('Milk'), findsOneWidget);
+  bridge.actionFailure = null;
+  await tap(byHint('Add item'));
+  expect(find.text('This changed just now. Look again.'), findsNothing);
+  expect(find.text('Milk'), findsNothing);
+  expect(bridge.actions, hasLength(9));
+
   const warning = ReaderWarningDto(
     old: ['Leo'],
     unknown: ['Mia'],
@@ -1492,237 +1677,139 @@ Future<void> _pane(
     "Leo's Lalia is too old to show groups. Leo will see a notice in General "
     "until the next update. We don't know if Mia's Lalia can show groups.",
   );
-  const warned = ExtensionListDto(
-    named: false,
-    selected: false,
-    waiting: true,
-    missing: 0,
-    choices: [],
-    more: false,
-    back: false,
-    readers: warning,
+  Future<void> controls({
+    bool same = false,
+    bool enabled = true,
+    ReaderWarningDto readers = warning,
+  }) => publish(
+    exposure: current,
+    sameRevision: same,
+    records: ExtensionRecordsDto(
+      missing: 1,
+      more: false,
+      back: false,
+      readers: readers,
+    ),
+    tree: [
+      [leaf(.field, 5, 'New', creates: true, enabled: enabled)],
+      [leaf(.checkbox, 6, 'Bring tea', creates: true)],
+      [leaf(.button, 7, 'Add bread', creates: true)],
+    ],
   );
-  await publish(exposure: current, list: warned);
-  final count = find.text('3 people can’t see this yet');
-  await tester.ensureVisible(count);
-  await tester.tap(count);
-  await tester.pumpAndSettle();
+  await controls();
+  await tap(find.text('3 people can’t see this yet'));
   expect(find.text('Leo, Kim and Jo'), findsOneWidget);
-  Future<void> tapOnly(String label) async {
-    final button = find.text(label).last;
-    await tester.ensureVisible(button);
-    await tester.pumpAndSettle();
-    await tester.tap(button);
-    await tester.pumpAndSettle();
-    expect(bridge.actions, hasLength(4));
-  }
-
-  await tapOnly('New list');
+  expect(find.text("1 change can't be shown yet."), findsOneWidget);
+  final anyway = button('Start anyway');
+  await type('Private draft');
+  await tap(byHint('New'));
   expect(
-    find.text(warning.question(ReaderKind.lists, 'General')),
+    find.text(warning.question(ReaderKind.records, 'General')),
     findsOneWidget,
   );
-  await tapOnly('Cancel');
-  expect(find.text('Start anyway'), findsNothing);
-  await tapOnly('New list');
-  await publish(exposure: current, list: warned, sameRevision: true);
-  expect(find.text('Start anyway'), findsOneWidget, reason: 'unrelated frame');
-  await publish(
-    exposure: current,
-    sameRevision: true,
-    list: const ExtensionListDto(
-      named: false,
-      selected: false,
-      waiting: true,
-      missing: 0,
-      choices: [],
-      more: false,
-      back: false,
-      readers: ReaderWarningDto(old: ['Jo'], unknown: [], inline: ['Jo']),
-    ),
+  await tap(button('Cancel'));
+  expect(anyway, findsNothing);
+  expect(find.text('Private draft'), findsOneWidget);
+  await tap(byHint('New'));
+  await controls(
+    same: true,
+    readers: const ReaderWarningDto(old: ['Jo'], unknown: [], inline: ['Jo']),
   );
-  expect(find.text('Start anyway'), findsNothing, reason: 'reader changed');
-  await publish(exposure: current, list: warned, sameRevision: true);
-  await tapOnly('New list');
-  await publish(exposure: current, list: warned);
-  expect(find.text('Start anyway'), findsNothing, reason: 'stale confirmation');
-  await tapOnly('New list');
-  await press('Start anyway', ExtensionListActionDto.startAnyway);
-  await publish(
-    exposure: current,
-    list: const ExtensionListDto(
-      named: false,
-      selected: false,
-      waiting: true,
-      missing: 0,
-      choices: [],
-      more: false,
-      back: false,
-    ),
-  );
-  expect(find.text('This list is not here yet.'), findsOneWidget);
-  expect(count, findsNothing);
-  expect(field, findsNothing);
-  await press('New list', ExtensionListActionDto.start);
-  for (final back in [false, true]) {
-    await publish(
-      exposure: current,
-      items: true,
-      error: back ? ExtensionDrawingErrorDto.tooMuch : null,
-      list: ExtensionListDto(
-        named: false,
-        selected: true,
-        waiting: false,
-        missing: back ? 0 : 1,
-        choices: [
-          for (final who in ['Sam', 'Jo'])
-            ExtensionStartDto(author: who, stampMs: 1700000000000),
-        ],
-        more: !back,
-        back: back,
-      ),
-    );
-    expect(find.textContaining('by Jo,'), findsOneWidget);
-    expect(find.text('Open'), findsNWidgets(2));
-    if (!back) {
-      expect(find.text("1 change can't be shown yet."), findsOneWidget);
-      await press('More lists', ExtensionListActionDto.more);
-    } else {
-      expect(find.text('This list is full'), findsOneWidget);
-      expect(find.text('First lists'), findsOneWidget);
-      expect(find.text('New list'), findsOneWidget);
-      expect(tester.widget<TextField>(field).enabled, isFalse);
-      final before = bridge.actions.length;
-      await tester.ensureVisible(find.text('Apples'));
-      await tester.tap(find.text('Apples'));
-      await tester.pumpAndSettle();
-      expect(bridge.actions, hasLength(before));
-      await press('Open', ExtensionListActionDto.open);
-      expect(bridge.actions.last.control, 1);
-    }
-  }
-  expect(bridge.actions, hasLength(8));
-  const selected = ExtensionListDto(
-    named: false,
-    selected: true,
-    waiting: false,
-    missing: 0,
-    choices: [],
-    more: false,
-    back: false,
-  );
-  await publish(exposure: current, list: selected);
-  await type('Milk');
-  final shown = revision;
-  await publish();
-  bridge.actionFailure = ExtensionFailureDto.changed;
-  await tester.tap(byHint('Add item'));
+  expect(anyway, findsNothing, reason: 'reader changed');
+  await controls();
+  await tap(byHint('New'));
+  final stale = tester.widget<TextButton>(anyway).onPressed!;
+  await type('Newer draft');
+  expect(anyway, findsNothing);
+  await tap(byHint('New'));
+  stale();
   await tester.pumpAndSettle();
   expect(bridge.actions, hasLength(9));
-  expect(bridge.actions.last.revision, BigInt.from(shown));
-  expect(bridge.actions.last.text, 'Milk');
-  await publish(exposure: current, list: selected, earlier: true);
-  expect(find.text('This changed just now. Look again.'), findsOneWidget);
-  expect(find.text('Milk'), findsOneWidget);
+  await controls(same: true, enabled: false);
+  expect(anyway, findsNothing, reason: 'changed control');
+  await controls();
+  await tap(byHint('New'));
+  await controls(same: true);
+  expect(anyway, findsOneWidget, reason: 'unrelated frame');
+  bridge.actionFailure = ExtensionFailureDto.changed;
+  await tap(anyway);
+  final refused = bridge.actions.last;
+  expect(refused.revision, BigInt.from(revision));
+  expect(refused.records, ExtensionRecordsActionDto.createAnyway);
+  expect(
+    (refused.control, refused.text, refused.checked),
+    (5, 'Newer draft', null),
+  );
   bridge.actionFailure = null;
-  await tester.tap(byHint('Add item'));
-  await tester.pumpAndSettle();
-  expect(find.text('This changed just now. Look again.'), findsNothing);
-  expect(find.text('Milk'), findsNothing);
-  expect(bridge.actions, hasLength(10));
-  await publish(
+  await controls();
+  expect(find.text('Newer draft'), findsOneWidget);
+  expect(find.text('This changed just now. Look again.'), findsOneWidget);
+  await tap(find.text('Add bread'));
+  expect(anyway, findsOneWidget);
+  await controls();
+  expect(anyway, findsNothing, reason: 'new revision');
+  await tap(find.text('Bring tea'));
+  await tap(anyway);
+  final tick = bridge.actions.last;
+  expect(tick.records, ExtensionRecordsActionDto.createAnyway);
+  expect((tick.control, tick.text, tick.checked), (6, null, true));
+  expect(find.text('Newer draft'), findsOneWidget);
+  expect(bridge.actions, hasLength(11));
+
+  // Rename is a separate guest field. Only a successful submission
+  // clears its draft, leaving the other field untouched.
+  Future<void> edit({String? notice}) => publish(
     exposure: current,
-    list: const ExtensionListDto(
-      named: true,
-      selected: false,
-      waiting: false,
+    records: ExtensionRecordsDto(
       missing: 0,
-      choices: [],
       more: false,
       back: false,
-      readers: warning,
+      notice: notice,
     ),
-  );
-  Future<void> tap(Finder target) async {
-    await tester.ensureVisible(target);
-    await tester.pumpAndSettle();
-    await tester.tap(target);
-    await tester.pumpAndSettle();
-  }
-
-  await type('   ');
-  await tap(byHint('Start'));
-  expect(find.textContaining('Enter a name'), findsOneWidget);
-  expect(find.text('Start anyway'), findsNothing);
-  await type('Picnic');
-  await tap(byHint('Start'));
-  await tap(find.text('Cancel'));
-  expect(find.text('Picnic'), findsOneWidget);
-  expect(bridge.actions, hasLength(10));
-  await tap(byHint('Start'));
-  await tap(find.text('Start anyway'));
-  expect(bridge.actions, hasLength(11));
-  expect(bridge.actions.last.list, ExtensionListActionDto.startAnyway);
-  expect(bridge.actions.last.text, 'Picnic');
-  expect(bridge.actions.last.control, 0);
-  ExtensionListDto named({String? notice}) => ExtensionListDto(
-    notice: notice,
-    named: true,
-    selected: true,
-    opened: const ExtensionStartDto(
-      author: 'Sam',
-      title: 'Picnic',
-      stampMs: 1700000000000,
-    ),
-    waiting: false,
-    missing: 0,
-    choices: const [
-      ExtensionStartDto(author: 'Jo', title: 'Picnic', stampMs: 1700000000000),
+    tree: [
+      [leaf(.field, 5, 'New', creates: true)],
+      [leaf(.field, 8, 'Rename')],
+      [leaf(.page, 9, 'Open')],
     ],
-    more: false,
-    back: false,
   );
-  await publish(exposure: current, list: named());
-  expect(find.textContaining('Picnic · by Sam'), findsOneWidget);
-  expect(find.textContaining('Picnic · by Jo'), findsOneWidget);
-  await type('Milk');
-  await tap(find.text('Rename'));
-  final rename = find.widgetWithText(TextField, 'Rename list');
-  await tester.enterText(rename, 'Saturday');
+  await edit();
+  await tester.enterText(find.widgetWithText(TextField, 'Rename'), 'Saturday');
   await tester.pumpAndSettle();
-  expect(bridge.actions, hasLength(11));
-  bridge.actionFailure = ExtensionFailureDto.changed;
-  await tap(byHint('Rename list'));
-  await publish(exposure: current, list: named());
-  expect(find.text('Saturday'), findsOneWidget);
-  expect(find.text('Milk'), findsOneWidget);
-  expect(bridge.actions, hasLength(12));
   bridge.actionFailure = ExtensionFailureDto.uncertain;
-  await tap(byHint('Rename list'));
-  const notice =
-      'Cleaned up old entries. Check the list to see whether your change was saved.';
-  await publish(
-    exposure: current,
-    list: named(notice: notice),
-    error: ExtensionDrawingErrorDto.tooMuch,
-    items: true,
-  );
+  await tap(byHint('Rename'));
+  const notice = 'Check whether your change was saved.';
+  await edit(notice: notice);
   expect(find.text(notice), findsOneWidget);
-  expect(find.text('This list is full'), findsOneWidget);
-  await publish(
-    exposure: current,
-    list: named(notice: notice),
-  );
-  expect(find.text(notice), findsOneWidget);
-  expect(find.text('This list is full'), findsNothing);
   expect(find.text('Saturday'), findsOneWidget);
-  expect(find.text('Milk'), findsOneWidget);
-  expect(bridge.actions, hasLength(13), reason: 'no automatic retry');
+  expect(find.text('Newer draft'), findsOneWidget);
+  expect(bridge.actions, hasLength(12), reason: 'no automatic retry');
   bridge.actionFailure = null;
-  await tap(byHint('Rename list'));
-  expect(bridge.actions.last.list, ExtensionListActionDto.rename);
-  expect(bridge.actions.last.text, 'Saturday');
-  expect(find.text('Milk'), findsOneWidget);
+  await tap(byHint('Rename'));
+  final rename = bridge.actions.last;
+  expect((rename.control, rename.text, rename.records), (8, 'Saturday', null));
+  expect(find.text('Saturday'), findsNothing);
+  expect(find.text('Newer draft'), findsOneWidget);
+  await edit();
+  await tap(button('Open'));
+  final openRecord = bridge.actions.last;
+  expect(
+    (openRecord.control, openRecord.text, openRecord.records),
+    (9, null, null),
+  );
+  expect(find.text('Newer draft'), findsOneWidget);
+
+  await publish(exposure: current, tree: board(), save: false);
+  final move = find.widgetWithText(TextButton, 'Move tea');
+  final back = find.widgetWithText(TextButton, 'Previous board');
+  expect(tester.widget<TextButton>(move).onPressed, isNull);
+  expect(tester.widget<TextButton>(back).onPressed, isNull);
+  expect(tester.widget<TextField>(field).enabled, isFalse);
+  await tap(find.text('Next board'));
+  final page = bridge.actions.last;
+  expect(
+    (page.control, page.text, page.checked, page.records),
+    (3, null, null, null),
+  );
   final other = _key.replaceFirst('93b6c2cd', '12345678');
   store.dispatch(ShowPage(other));
   expect(store.state.name(_key), 'list · 93b6c2cd');
@@ -1732,7 +1819,7 @@ Future<void> _pane(
   store.dispatch(const CloseItem(_key));
   await tester.pumpAndSettle();
   await tester.pump();
-  expect(bridge.actions, hasLength(14));
+  expect(bridge.actions, hasLength(15));
 }
 
 Future<void> _check(

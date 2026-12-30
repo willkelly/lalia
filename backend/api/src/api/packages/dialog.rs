@@ -26,8 +26,6 @@ mod runner {
     #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
     mod command;
     #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
-    mod dated;
-    #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
     mod dates;
     #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
     mod directory;

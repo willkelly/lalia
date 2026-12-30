@@ -4,8 +4,9 @@ use super::*;
 use features::{AppBody, AppWrite, Shape};
 use lalia_node::search::{Place, Words};
 use lalia_node::sync::app_reader::{
-    Applied, Chunk, Lists, Operation, Preview, ReadLane, Selection, Update, View, observe::Step,
+    Applied, Chunk, Operation, Preview, ReadLane, Selection, Update, View, observe::Step,
 };
+use lalia_node::sync::app_writer::AppAction;
 use lalia_node::sync::readers::ReaderKind;
 use lalia_node::{AppFeature, FeatureLabel, WindowRow};
 use lalia_proto::app::Root;
@@ -55,10 +56,17 @@ impl Hold {
     }
 }
 
-impl Hold<Lists> {
-    fn open(view: &View<Lists>, root: Root, at: Step) -> Self {
+impl Hold<Chunk> {
+    fn open(view: &View<Chunk>, at: Step) -> Self {
         Self::pause(at, |visit| {
-            view.select_observed(view.revision().unwrap(), selection(Some(root)), visit)
+            view.records_observed(
+                view.revision().unwrap(),
+                package(),
+                1,
+                Selection::All,
+                None,
+                visit,
+            )
         })
     }
 }
@@ -221,105 +229,68 @@ const START: AppWrite = AppWrite {
     shape: Shape::Plain,
 };
 
-fn set_target(op: &Operation) -> Option<Root> {
-    let bytes = lalia_proto::app::Body::read(op.item.body.as_ref()?)?.data;
-    let (target, _): (Root, bool) = lalia_proto::wire::decode(bytes).ok()?;
-    Some(target)
+fn package() -> Vec<u8> {
+    [[7; 32].as_slice(), b"a-1"].concat()
 }
 
-fn set(root: Root, target: Root) -> AppWrite {
-    AppWrite {
-        root: Some(root),
-        body: Some(AppBody::Set(target)),
-        stamp: START.stamp - 1,
-        ..START
+fn original() -> AppAction {
+    AppAction::Record {
+        root: None,
+        kind: 0,
+        data: vec![],
+        links: vec![],
     }
 }
 
-fn selection(open: Option<Root>) -> Selection {
-    Selection {
-        package: [[7; 32].as_slice(), b"a-1"].concat(),
-        format: 1,
-        named: false,
-        open,
-        after: None,
-    }
+fn ids(ops: &[Operation]) -> Vec<Root> {
+    ops.iter().map(|op| op.id).collect()
 }
 
-async fn lists(view: &View<Lists>, want: Selection) -> Lists {
-    let revision = view.revision().unwrap();
-    let answer = view.select(revision, want).await.unwrap().unwrap();
-    assert_eq!(view.revision().unwrap(), revision);
-    answer
+fn ready(chunk: Chunk) -> Arc<Applied> {
+    let Ok(Update::Ready(page)) = chunk.result else {
+        panic!("expected a complete records page");
+    };
+    page
 }
 
-/// Keep the pane alive across the history, but rebuild the reference
-/// answer from the first signed page every time.
-struct Following {
-    live: View<Update>,
-    cold: View<Lists>,
+async fn records(
+    view: &View<Chunk>,
+    selection: Selection,
     previous: Option<Arc<Applied>>,
+) -> Chunk {
+    view.records(view.revision().unwrap(), package(), 1, selection, previous)
+        .await
+        .unwrap()
+        .unwrap()
 }
 
-// A package that keeps every input. Compare the streamed selection with
-// the cold reader after a winner changes, disappears or comes back.
-struct Keeping {
-    view: View<Chunk>,
-    applied: Option<Arc<Applied>>,
+/// Keep the published inputs across arrivals. A fresh view walks the
+/// signed history from the beginning at each comparison.
+struct Following {
+    live: View<Chunk>,
+    cold: View<Chunk>,
+    previous: Option<Arc<Applied>>,
     kept: Vec<Operation>,
 }
 
-impl Keeping {
-    fn new(node: &Arc<Node>) -> Self {
-        Self {
-            view: node.app_chunks(Channel.a()),
-            applied: None,
-            kept: vec![],
-        }
+async fn collect(view: &View<Chunk>, mut chunk: Chunk, kept: &mut Vec<Operation>) -> Update {
+    if chunk.reset {
+        kept.clear();
     }
-
-    async fn read(&mut self, root: Root) -> Chunk {
-        let at = self.view.revision().unwrap();
-        let chunk = self
-            .view
-            .begin(
-                at,
-                selection(Some(root)),
-                self.applied.take(),
-                Some(set_target),
-            )
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(at, self.view.revision().unwrap());
-        self.applied = chunk.result.as_ref().ok().expect("small history").1.clone();
-        chunk
-    }
-
-    async fn check(&mut self, cold: &View<Lists>, root: Root) {
-        let want = selection(Some(root));
-        let at = self.view.revision().unwrap();
-        let chunk = self.read(root).await;
-        if chunk.reset {
-            self.kept.clear();
+    loop {
+        kept.extend(chunk.changes);
+        match chunk.result {
+            Ok(update) => {
+                if matches!(update, Update::Ready(_)) {
+                    kept.sort_by_key(|op| (op.item.stamp_ms, op.id.device, op.id.event));
+                } else {
+                    kept.clear();
+                }
+                return update;
+            }
+            Err(next) => chunk = view.resume(next).await.unwrap().unwrap(),
         }
-        let (mut answer, _) = chunk.result.ok().unwrap();
-        self.kept.extend(chunk.changes);
-        self.kept
-            .sort_by_key(|op| (op.item.stamp_ms, op.id.device, op.id.event));
-        if let Preview::Read {
-            children,
-            oversized,
-            ..
-        } = &mut answer.selected
-        {
-            *oversized |= self.kept.iter().any(|op| op.item.body.is_none());
-            children.clone_from(&self.kept);
-        } else {
-            assert!(self.kept.is_empty());
-        }
-        assert_eq!(answer, lists(cold, want).await);
-        assert_eq!(at, self.view.revision().unwrap());
+        assert!(!chunk.reset);
     }
 }
 
@@ -330,41 +301,90 @@ impl Following {
 
     fn in_chat(node: &Arc<Node>, chat: AudienceId) -> Self {
         Self {
-            live: node.app_updates(chat),
-            cold: node.app_lists(chat),
+            live: node.app_chunks(chat),
+            cold: node.app_chunks(chat),
             previous: None,
+            kept: vec![],
         }
+    }
+
+    async fn read(&mut self, want: Selection) -> (Chunk, Vec<Step>) {
+        let revision = self.live.revision().unwrap();
+        let (send, steps) = mpsc::channel();
+        let chunk = self
+            .live
+            .records_observed(
+                revision,
+                package(),
+                1,
+                want,
+                self.previous.take(),
+                move |step| {
+                    send.send(step).unwrap();
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(revision, self.live.revision().unwrap());
+        (chunk, steps.into_iter().collect())
+    }
+
+    // Check each individual arrival in the long history without walking
+    // hundreds of old pages again between every pair of writes.
+    async fn arrival(&mut self, id: Root, op: AppWrite) {
+        let (mut chunk, steps) = self.read(Selection::All).await;
+        assert!(steps.contains(&Step::Arrivals(1, 1)));
+        assert!(!chunk.reset);
+        assert_eq!(ids(&chunk.changes), [id]);
+        assert_eq!(chunk.changes[0].item, op.shown(id.device));
+        assert_eq!(ids(&chunk.targets), op.root.as_slice());
+        self.kept.append(&mut chunk.changes);
+        self.previous = Some(ready(chunk));
     }
 
     async fn compare(&mut self, want: Selection) -> Vec<Step> {
         let revision = self.live.revision().unwrap();
-        let (send, steps) = mpsc::channel();
-        let (answer, next) = self
-            .live
-            .follow_observed(revision, want.clone(), self.previous.clone(), move |step| {
-                send.send(step).unwrap();
-            })
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(answer, lists(&self.cold, want).await);
+        let (chunk, steps) = self.read(want).await;
+        let update = collect(&self.live, chunk, &mut self.kept).await;
+        let mut expected = vec![];
+        let cold = records(&self.cold, want, None).await;
+        assert!(cold.reset);
+        let reference = collect(&self.cold, cold, &mut expected).await;
+        self.previous = match update {
+            Update::Ready(page) => {
+                let Update::Ready(fresh) = reference else {
+                    panic!("only the incremental read was ready");
+                };
+                assert_eq!(page.missing(), fresh.missing());
+                Some(page)
+            }
+            Update::Missing => {
+                assert!(matches!(want, Selection::Linked(_)));
+                assert!(matches!(reference, Update::Missing));
+                None
+            }
+            Update::Preparing => {
+                assert!(matches!(reference, Update::Preparing));
+                None
+            }
+            Update::Incomplete => panic!("incomplete records history"),
+        };
+        assert_eq!(self.kept, expected);
         assert_eq!(revision, self.live.revision().unwrap());
-        assert_eq!(
-            next.is_none(),
-            matches!(answer.selected, Preview::Preparing | Preview::Incomplete)
-        );
-        self.previous = next;
-        steps.into_iter().collect()
+        steps
     }
 
     async fn check(&mut self, root: Root) -> Vec<Step> {
-        self.compare(selection(Some(root))).await
+        self.compare(Selection::Linked(root)).await
     }
 
-    fn hold(&self, want: Selection, at: Step) -> Hold<Update> {
+    fn hold(&self, want: Selection, at: Step) -> Hold<Chunk> {
         Hold::pause(at, |visit| {
-            self.live.follow_observed(
+            self.live.records_observed(
                 self.live.revision().unwrap(),
+                package(),
+                1,
                 want,
                 self.previous.clone(),
                 visit,
@@ -408,209 +428,146 @@ fn counting(
 }
 
 #[test]
-fn list_cleanup_runs_once_on_a_saving_press_and_keeps_the_winning_title() {
-    use lalia_node::sync::app_writer::{AppAction, AppRefuse, AppValue, Limits};
+fn record_cleanup_spends_one_batch_per_press_even_across_reinstall_and_disk_errors() {
+    use lalia_node::sync::app_writer::{AppRefuse, Limits};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
         let h = History::new(dir.path(), [START.stamp; 2], false).await;
         let node = &h.peers[0].node;
         let chat = Channel.a();
-        let package = selection(None).package;
         let install = |bytes| {
             node.watch_access()
                 .unwrap()
-                .grant_limited(chat, package.clone(), 1, Limits { bytes })
+                .grant_limited(chat, package(), 1, Limits { bytes })
                 .unwrap()
         };
         let grant = install(1_000_000);
-        node.acknowledge_readers(chat, ReaderKind::Lists)
+        node.acknowledge_readers(chat, ReaderKind::Records)
             .await
             .unwrap();
-        let (_, chosen) = grant
-            .click_at(
+        let (_, root) = grant
+            .click_at(grant.reading().unwrap(), "new".into(), original())
+            .await
+            .unwrap();
+        let root = root.unwrap();
+        let edit = |i| AppAction::Record {
+            root: Some(root),
+            kind: 1,
+            data: vec![i; 900],
+            links: vec![],
+        };
+        for i in 0..25 {
+            assert!(matches!(
+                grant.click(format!("edit-{i}"), edit(i)).await.unwrap(),
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+        }
+        let used = grant.used_bytes();
+        grant.revoke().unwrap();
+        let mut pane = Following::new(node);
+        let present = |id: Root| node.record(chat, id.hash).unwrap().is_some();
+        let grant = install(used + used / 4);
+        pane.compare(Selection::All).await;
+        let offers: Vec<_> = pane
+            .kept
+            .iter()
+            .filter(|op| op.item.root == Some(root))
+            .map(|op| op.id)
+            .collect();
+        assert_eq!(offers.len(), 25);
+        assert_eq!(grant.used_bytes(), used);
+        assert!(offers.iter().copied().all(present));
+        let page = pane.previous.clone().unwrap();
+        let (saved, _) = grant
+            .save_visible(
                 grant.reading().unwrap(),
-                "start".into(),
-                AppAction::titled("Picnic".into()).unwrap(),
+                "press".into(),
+                edit(25),
+                &page,
+                Some(&offers),
             )
             .await
             .unwrap();
-        let root = chosen.unwrap();
-        let add = |text: String| AppAction::Apply {
-            root,
-            target: None,
-            kind: 1,
-            value: AppValue::Text(text),
-        };
-        let original = |outcome| {
-            let CommandOutcome::Done {
-                device,
-                event_id,
+        assert!(saved.cleaned);
+        assert!(matches!(
+            saved.outcome,
+            CommandOutcome::Done {
                 replayed: false,
                 ..
-            } = outcome
-            else {
-                panic!("expected a fresh write: {outcome:?}");
-            };
-            let raw = node
-                .observe_snapshot()
-                .unwrap()
-                .accepted_envelope(chat, device, event_id)
-                .unwrap()
-                .unwrap();
-            Root {
-                audience: chat,
-                device,
-                event: event_id,
-                hash: entry_envelope_hash(&SignedEnvelope::from_bytes(&raw).unwrap()),
             }
-        };
-        let mut adds = Vec::new();
-        let mut removes = Vec::new();
-        let mut titles = Vec::new();
-        for i in 0..25 {
-            // Put the two losing names after the first eight Add/Remove
-            // pairs, so the third cleanup has to choose them both.
-            if i == 8 {
-                for title in ["First", "Second", "Saturday"] {
-                    let rename = AppAction::rename(root, title.into()).unwrap();
-                    titles.push(original(grant.click(title.into(), rename).await.unwrap()));
-                }
-            }
-            let id = original(
-                grant
-                    .click(format!("add{i}"), add("x".repeat(900)))
-                    .await
-                    .unwrap(),
-            );
-            adds.push(id);
-            let remove = AppAction::Apply {
-                root,
-                target: Some(Box::new(id)),
-                kind: 3,
-                value: AppValue::None,
-            };
-            removes.push(original(
-                grant.click(format!("remove{i}"), remove).await.unwrap(),
-            ));
-        }
-        let cold = node.app_lists(chat);
-        let want = Selection {
-            named: true,
-            ..selection(Some(root))
-        };
-        let present = |id: Root| node.record(chat, id.hash).unwrap().is_some();
-        let used = grant.used_bytes();
+        ));
+        let after = grant.used_bytes();
+        assert!(after < used);
+        assert_eq!(node.app_space(chat, &package(), false).unwrap().0, after);
+        assert!(offers[..8].iter().all(|&id| !present(id)));
+        assert!(offers[8..].iter().copied().all(present));
         grant.revoke().unwrap();
-        // At 80%, reading may not sign. Of 27 candidates the first
-        // eight are Adds. Their Removes have to wait.
-        let grant = install(used + used / 4);
+
+        // A receipt takes precedence over both a stale page and a full grant.
+        let grant = install(1);
         let reading = grant.reading().unwrap();
-        assert_eq!(
-            lists(&cold, want.clone()).await.title.as_deref(),
-            Some("Saturday")
-        );
-        assert_eq!(grant.used_bytes(), used);
-        assert!(adds.iter().chain(&removes).copied().all(present));
-        let action = add("bread".into());
-        let (saved, _) = grant
-            .save_press(reading, "press".into(), action.clone(), true)
+        let (replay, _) = grant
+            .save_visible(reading, "press".into(), edit(25), &page, Some(&offers))
             .await
             .unwrap();
-        assert!(saved.cleaned);
-        let bread = original(saved.outcome);
-        assert!(present(bread));
-        assert!(adds[..8].iter().all(|&id| !present(id)));
-        assert!(
-            adds[8..]
-                .iter()
-                .chain(&removes)
-                .chain(&titles)
-                .copied()
-                .all(present)
-        );
-        let after = grant.used_bytes();
-        assert_eq!(node.app_space(chat, &package, false).unwrap().0, after);
-        assert!(after < used);
-        grant.revoke().unwrap();
-        // A recovered press at a full allowance cannot clean a second batch.
-        let grant = install(1);
-        let save =
-            |id: &str, action| grant.save_press(grant.reading().unwrap(), id.into(), action, true);
-        let (replay, _) = save("press", action).await.unwrap();
         assert!(matches!(
             replay.outcome,
             CommandOutcome::Done { replayed: true, .. }
         ));
         assert!(!replay.cleaned);
+        let (stale, _) = grant
+            .save_visible(reading, "stale".into(), edit(26), &page, Some(&offers[8..]))
+            .await
+            .unwrap();
+        assert!(!stale.cleaned);
+        assert_eq!(
+            stale.outcome,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+        );
+        pane.compare(Selection::All).await;
+        assert_eq!(pane.kept.len(), 19);
+        let page = pane.previous.as_ref().unwrap();
+        let full = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full));
+        let (plain, _) = grant
+            .save_visible(reading, "plain".into(), edit(26), page, None)
+            .await
+            .unwrap();
+        assert!(!plain.cleaned);
+        assert_eq!(plain.outcome, full);
         assert_eq!(grant.used_bytes(), after);
-        assert!(removes.iter().copied().all(present));
-        let (partial, _) = save("more", add("tea".into())).await.unwrap();
+        let (partial, _) = grant
+            .save_visible(reading, "more".into(), edit(26), page, Some(&offers[8..]))
+            .await
+            .unwrap();
         assert!(partial.cleaned);
-        assert_eq!(
-            partial.outcome,
-            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
-        );
-        assert!(removes[..8].iter().all(|&id| !present(id)));
-        assert!(removes[8..].iter().chain(&adds[8..]).copied().all(present));
-        assert!(grant.used_bytes() < after);
-        assert_eq!(
-            grant.used_bytes(),
-            node.app_space(chat, &package, false).unwrap().0
-        );
-        assert_eq!(
-            lists(&cold, want.clone()).await.title.as_deref(),
-            Some("Saturday")
-        );
-        assert!(titles.iter().copied().all(present));
-        let choices = Selection {
-            open: None,
-            ..want.clone()
-        };
-        let mut picker = Following::new(node);
-        let mut pane = Following::new(node);
-        picker.compare(choices.clone()).await;
-        pane.compare(want.clone()).await;
-        let before_titles = grant.used_bytes();
-        let (partial, _) = save("next", add("milk".into())).await.unwrap();
-        assert!(partial.cleaned);
-        assert_eq!(
-            partial.outcome,
-            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
-        );
-        assert!(!present(titles[0]) && !present(titles[1]));
-        assert!(present(titles[2]) && present(root) && present(bread));
-        assert!(adds[8..14].iter().all(|&id| !present(id)));
-        assert!(adds[14..].iter().chain(&removes[8..]).copied().all(present));
-        assert!(grant.used_bytes() < before_titles);
-        assert_eq!(
-            grant.used_bytes(),
-            node.app_space(chat, &package, false).unwrap().0
-        );
-        picker.compare(choices.clone()).await;
-        pane.compare(want.clone()).await;
-        let starts = lists(&cold, choices).await.choices;
-        assert_eq!(starts.len(), 1);
-        assert_eq!(starts[0].id, root);
-        assert_eq!(starts[0].title.as_deref(), Some("Saturday"));
-        assert_eq!(lists(&cold, want).await.title, starts[0].title);
-        // With room for both, a disk refusal on the first commit must
-        // stop the press. A refusal on the second leaves the first intact.
+        assert_eq!(partial.outcome, full);
+        assert!(offers[8..16].iter().all(|&id| !present(id)));
+        assert!(offers[16..].iter().copied().all(present));
         let before = grant.used_bytes();
+        assert!(before < after);
+        assert_eq!(node.app_space(chat, &package(), false).unwrap().0, before);
         grant.revoke().unwrap();
+
+        // A refusal on the first commit stops the press. A refusal on the
+        // second leaves the separately committed cleanup intact.
         let grant = install(before + before / 4);
         for index in [0, 1] {
+            pane.compare(Selection::All).await;
             let commits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             node.set_store_fault(lalia_node::StoreFault::CommitHook {
                 fail_at: Some(index),
                 counter: commits.clone(),
             });
-            let rename = AppAction::rename(root, "Sunday".into()).unwrap();
             let (failed, _) = grant
-                .save_press(
+                .save_visible(
                     grant.reading().unwrap(),
                     format!("disk{index}"),
-                    rename,
-                    true,
+                    edit(26),
+                    pane.previous.as_ref().unwrap(),
+                    Some(&offers[16..]),
                 )
                 .await
                 .unwrap();
@@ -623,36 +580,18 @@ fn list_cleanup_runs_once_on_a_saving_press_and_keeps_the_winning_title() {
             ));
             if index == 0 {
                 assert_eq!(grant.used_bytes(), before);
-                assert!(adds[14..].iter().chain(&removes[8..]).copied().all(present));
+                assert!(offers[16..].iter().copied().all(present));
             }
         }
-        assert!(
-            removes[8..14]
-                .iter()
-                .chain(&adds[14..16])
-                .all(|&id| !present(id))
-        );
-        assert!(
-            adds[16..]
-                .iter()
-                .chain(&removes[14..])
-                .copied()
-                .all(present)
-        );
+        assert!(offers[16..24].iter().all(|&id| !present(id)));
+        assert!(present(offers[24]) && present(root));
         assert!(grant.used_bytes() < before);
         assert_eq!(
             grant.used_bytes(),
-            node.app_space(chat, &package, false).unwrap().0
+            node.app_space(chat, &package(), false).unwrap().0
         );
-        let check = Selection {
-            named: true,
-            ..selection(Some(root))
-        };
-        assert_eq!(
-            lists(&cold, check.clone()).await.title.as_deref(),
-            Some("Saturday")
-        );
-        pane.compare(check).await;
+        pane.compare(Selection::All).await;
+        assert_eq!(pane.kept.len(), 3);
         grant.revoke().unwrap();
         for peer in h.peers {
             peer.node.shutdown().await.unwrap();
@@ -660,140 +599,13 @@ fn list_cleanup_runs_once_on_a_saving_press_and_keeps_the_winning_title() {
     });
 }
 
-#[test]
-fn named_start_and_renames_agree_in_the_picker_and_open_list() {
-    use lalia_node::sync::app_writer::{AppAction, AppRefuse};
-    let dir = tempfile::tempdir().unwrap();
-    fixed_writer(async {
-        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
-        let chat = Channel.a();
-        let named = |open| Selection {
-            named: true,
-            ..selection(open)
-        };
-        let author = h.peers[0].node.clone();
-        let friend = h.peers[1].node.clone();
-        let grant = |node: &Arc<Node>| {
-            node.watch_access()
-                .unwrap()
-                .grant_app(chat, named(None).package, 1)
-                .unwrap()
-        };
-        let owner = grant(&author);
-        let start = |name: &str| AppAction::titled(name.into()).unwrap();
-        assert_eq!(
-            owner.click("one".into(), start("Picnic")).await.unwrap(),
-            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Readers))
-        );
-        author
-            .acknowledge_readers(chat, ReaderKind::Lists)
-            .await
-            .unwrap();
-        for bad in ["", "   ", "one\ntwo", "one\u{2028}two", &"é".repeat(129)] {
-            assert!(AppAction::titled(bad.into()).is_none());
-        }
-        let reading = owner.reading().unwrap();
-        let (_, chosen) = owner
-            .click_at(reading, "one".into(), start("Picnic"))
-            .await
-            .unwrap();
-        let root = chosen.unwrap();
-        let mut picker = Following::new(&author);
-        let mut pane = Following::new(&author);
-        picker.compare(named(None)).await;
-        pane.compare(named(Some(root))).await;
-        assert_eq!(
-            lists(&picker.cold, named(None)).await.choices[0]
-                .title
-                .as_deref(),
-            Some("Picnic")
-        );
-        assert_eq!(
-            lists(&pane.cold, named(Some(root))).await.title.as_deref(),
-            Some("Picnic")
-        );
-        assert!(AppAction::rename(root, " ".into()).is_none());
-        h.connect().await;
-        stream::settle(&h, |_| true).await;
-        h.disconnect(&mut Trace::default()).await;
-        let other = grant(&friend);
-        // Both members rename offline. Signed order on both readers
-        // determines the winner, irrespective of the order of delivery.
-        for (writer, name) in [(&other, "Tuesday"), (&owner, "Saturday")] {
-            let action = AppAction::rename(root, name.into()).unwrap();
-            assert!(matches!(
-                writer.click("title".into(), action).await.unwrap(),
-                CommandOutcome::Done {
-                    replayed: false,
-                    ..
-                }
-            ));
-        }
-        picker.compare(named(None)).await;
-        pane.compare(named(Some(root))).await;
-        h.connect().await;
-        stream::settle(&h, |_| true).await;
-        let Preview::Read { children, .. } = author.app_preview(chat, root).unwrap() else {
-            panic!("missing raw list")
-        };
-        assert_eq!(children.len(), 2);
-        let name = |op: &Operation| {
-            if op.id.device == root.device {
-                "Saturday"
-            } else {
-                "Tuesday"
-            }
-        };
-        for winner in [1, 0] {
-            picker.compare(named(None)).await;
-            pane.compare(named(Some(root))).await;
-            for node in [&author, &friend] {
-                let cold = node.app_lists(chat);
-                let choices = lists(&cold, named(None)).await.choices;
-                assert_eq!(choices.len(), 1);
-                assert_eq!(choices[0].id, root);
-                assert_eq!(choices[0].title.as_deref(), Some(name(&children[winner])));
-                let open = lists(&cold, named(Some(root))).await;
-                assert_eq!(open.title, choices[0].title);
-                assert!(
-                    matches!(open.selected,Preview::Read { children, .. } if children.is_empty())
-                );
-                assert_eq!(lists(&cold, selection(None)).await.choices[0].title, None);
-            }
-            let target = children[winner].id;
-            let writer = if target.device == root.device {
-                &owner
-            } else {
-                &other
-            };
-            let answer = writer
-                .erase_at(writer.reading().unwrap(), "erase".into(), vec![target])
-                .await
-                .unwrap();
-            assert!(matches!(
-                answer.outcome,
-                CommandOutcome::Done {
-                    replayed: false,
-                    ..
-                }
-            ));
-            stream::settle(&h, |_| true).await;
-        }
-        picker.compare(named(None)).await;
-        pane.compare(named(Some(root))).await;
-        assert_eq!(
-            lists(&pane.cold, named(Some(root))).await.title.as_deref(),
-            Some("Picnic")
-        );
-        owner.revoke().unwrap();
-        other.revoke().unwrap();
-        author.shutdown().await.unwrap();
-        friend.shutdown().await.unwrap();
-    });
-}
+use lalia_node::sync::app_reader::dated::{Change, Month, Page, Range};
+use lalia_node::sync::app_reader::fold::{Fold, Key, Record, Reduction};
+use lalia_proto::app::dated::{self, CREATE, EDIT, Entry, FORMAT, Interval, REMOVE};
 
-use lalia_node::sync::app_reader::dated::{Calendar, Change, Month, Page, Range};
-use lalia_proto::app::dated::{FORMAT, Interval};
+fn dates_package() -> Vec<u8> {
+    [[8; 32].as_slice(), b"dates"].concat()
+}
 
 fn range(first: i64, next: i64) -> Range {
     Range {
@@ -815,30 +627,175 @@ fn range(first: i64, next: i64) -> Range {
     }
 }
 
-async fn observed(view: &Calendar, first: i64, next: i64) -> (Month, Vec<Step>) {
-    let (send, steps) = mpsc::channel();
-    let read = view.month_observed(view.revision().unwrap(), range(first, next), move |step| {
-        send.send(step).unwrap();
-    });
-    let Page::Ready(month) = read.await.unwrap().unwrap() else {
-        panic!("expected a complete dated page")
-    };
-    (month, steps.into_iter().collect())
+// Stand in for kit/calendar. The fold supplies the exact original first,
+// then its changes in signed order, and checks the returned interval.
+fn reduce_dates(records: &[Record]) -> Reduction {
+    let mut result = Reduction::default();
+    if records[0].kind != CREATE {
+        return result;
+    }
+    if let Some(i) = records
+        .iter()
+        .rposition(|op| op.kind == REMOVE && op.data.is_empty())
+    {
+        result.keep = vec![(0, false, None), (i, false, None)];
+        return result;
+    }
+    for (i, op) in records.iter().enumerate().rev() {
+        if i != 0 && op.kind != EDIT {
+            continue;
+        }
+        let Some(span) = dated::bounds(&op.data) else {
+            continue;
+        };
+        if i != 0 {
+            result.keep.push((0, true, None));
+        }
+        let key = Key::Interval(span.start, span.end);
+        result.keep.push((i, true, Some(key)));
+        break;
+    }
+    result
 }
 
-async fn show(view: &Calendar, first: i64, next: i64) -> Month {
-    observed(view, first, next).await.0
+struct Dates {
+    view: View<Chunk>,
+    package: Vec<u8>,
+    previous: Option<Arc<Applied>>,
+    fold: Fold,
+}
+
+impl Dates {
+    fn new(node: &Arc<Node>, package: Vec<u8>) -> Self {
+        Self {
+            view: node.app_chunks(Channel.a()),
+            package,
+            previous: None,
+            fold: Self::empty(),
+        }
+    }
+
+    fn empty() -> Fold {
+        Fold::new([CREATE, EDIT, REMOVE].into(), false, true)
+    }
+
+    fn read(&self, visit: impl Fn(Step) + Send + 'static) -> Reply<Chunk> {
+        self.view.records_observed(
+            self.view.revision().unwrap(),
+            self.package.clone(),
+            FORMAT,
+            Selection::All,
+            self.previous.clone(),
+            visit,
+        )
+    }
+
+    async fn observed(&mut self, first: i64, next: i64) -> (Month, Vec<Step>) {
+        let (send, steps) = mpsc::channel();
+        let mut chunk = self
+            .read(move |step| send.send(step).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        if chunk.reset {
+            self.fold = Self::empty();
+        }
+        let mut changed = chunk.reset;
+        let applied = loop {
+            changed |= !chunk.changes.is_empty();
+            self.fold
+                .extend(chunk.changes, chunk.targets, |records| {
+                    std::future::ready(Ok(reduce_dates(records)))
+                })
+                .await
+                .unwrap();
+            match chunk.result {
+                Ok(Update::Ready(applied)) => break applied,
+                Ok(_) => panic!("expected a complete dated history"),
+                Err(more) => chunk = self.view.resume(more).await.unwrap().unwrap(),
+            }
+            assert!(!chunk.reset);
+        };
+        if changed {
+            self.fold.finish().unwrap();
+        }
+        let Page::Ready(month) = self.fold.month(&applied, range(first, next)).unwrap() else {
+            panic!("expected a complete dated page")
+        };
+        self.previous = Some(applied);
+        (month, steps.into_iter().collect())
+    }
+
+    async fn show(&mut self, first: i64, next: i64) -> Month {
+        self.observed(first, next).await.0
+    }
+}
+
+#[test]
+fn dated_edits_wait_for_the_exact_create_and_win_in_signed_order() {
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let tea = AppWrite {
+            body: Some(AppBody::Dated(CREATE, b"\x84\xf5\x00\x01\x81\x63Tea")),
+            ..START
+        };
+        let create = h.send_app(0, Channel, tea, totals).await;
+        let edit = AppWrite {
+            root: Some(create),
+            stamp: START.stamp - 1,
+            body: Some(AppBody::Dated(EDIT, b"\x84\xf5\x01\x02\x81\x63Tea")),
+            ..START
+        };
+        let winner = h.send_app(1, Channel, edit, totals).await;
+        // Both edits predate the Create. The second edit is older still.
+        let earlier = AppWrite {
+            stamp: edit.stamp - 1,
+            body: Some(AppBody::Dated(EDIT, b"\x84\xf5\x00\x01\x81\x63Tea")),
+            ..edit
+        };
+        h.send_app(1, Channel, earlier, totals).await;
+        // Matching device and event alone cannot authorize a Remove.
+        let wrong = AppWrite {
+            root: Some(Root {
+                hash: winner.hash,
+                ..create
+            }),
+            body: Some(AppBody::Dated(REMOVE, &[])),
+            ..START
+        };
+        h.send_app(1, Channel, wrong, totals).await;
+        let mut local = Dates::new(&h.peers[0].node, dates_package());
+        let mut remote = Dates::new(&h.peers[1].node, dates_package());
+        assert_eq!(local.show(0, 2).await.events()[0].revision, create);
+        assert!(remote.show(0, 2).await.events().is_empty());
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        for (peer, live) in h.peers.iter().zip([&mut local, &mut remote]) {
+            let mut cold = Dates::new(&peer.node, dates_package());
+            for view in [live, &mut cold] {
+                assert!(view.show(0, 1).await.events().is_empty());
+                let day = view.show(1, 2).await;
+                let [event] = day.events() else {
+                    panic!("expected one edited event")
+                };
+                assert_eq!((event.create, event.revision), (create, winner));
+            }
+        }
+        for peer in h.peers {
+            peer.node.shutdown().await.unwrap();
+        }
+    });
 }
 
 #[test]
 fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
-    use lalia_proto::app::dated::{CREATE, EDIT, Entry};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
         let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
         let totals = &mut Seen::default();
         let chat = Channel.a();
-        let package = || [[8; 32].as_slice(), b"dates"].concat();
         let write = |root, kind, body: &'static [u8]| AppWrite {
             root,
             body: Some(AppBody::Dated(kind, body)),
@@ -859,10 +816,10 @@ fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
         h.disconnect(&mut Trace::default()).await;
         let author = h.peers[0].node.clone();
         let friend = h.peers[1].node.clone();
-        let local = author.dated_entries(chat, package());
-        let remote = friend.dated_entries(chat, package());
-        for view in [&local, &remote] {
-            let month = show(view, 0, 31).await;
+        let mut local = Dates::new(&author, dates_package());
+        let mut remote = Dates::new(&friend, dates_package());
+        for view in [&mut local, &mut remote] {
+            let month = view.show(0, 31).await;
             assert_eq!(month.events().len(), 2);
             for event in month.events() {
                 assert_eq!(event.create, event.revision);
@@ -873,7 +830,7 @@ fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
         let grant = friend
             .watch_access()
             .unwrap()
-            .grant_app(chat, package(), FORMAT)
+            .grant_app(chat, dates_package(), FORMAT)
             .unwrap();
         let reading = grant.reading().unwrap();
         let edit = |create| Change::Save {
@@ -881,7 +838,7 @@ fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
             interval: range(1, 2).days,
             fields: &["Coffee"],
         };
-        let before = show(&remote, 0, 31).await;
+        let before = remote.show(0, 31).await;
         assert!(
             grant
                 .save_dated(reading, "bad".into(), &before, edit(damaged))
@@ -899,7 +856,7 @@ fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
                 ..
             }
         ));
-        let after = show(&remote, 0, 31).await;
+        let after = remote.show(0, 31).await;
         let removed = grant
             .save_dated(reading, "remove".into(), &after, Change::Remove(damaged))
             .await
@@ -915,7 +872,7 @@ fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
             ),
             "{removed:?}"
         );
-        let latest = show(&remote, 0, 31).await;
+        let latest = remote.show(0, 31).await;
         assert!(
             grant
                 .save_dated(reading, "again".into(), &latest, Change::Remove(damaged))
@@ -924,10 +881,10 @@ fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
         );
         h.connect().await;
         stream::settle(&h, |_| true).await;
-        for (node, view) in [(&author, &local), (&friend, &remote)] {
-            let cold = node.dated_entries(chat, package());
-            for calendar in [view, &cold] {
-                let month = show(calendar, 0, 31).await;
+        for (node, view) in [(&author, &mut local), (&friend, &mut remote)] {
+            let mut cold = Dates::new(node, dates_package());
+            for calendar in [view, &mut cold] {
+                let month = calendar.show(0, 31).await;
                 assert!(month.unreadable().is_empty());
                 assert_eq!(month.events().len(), 2);
                 for event in month.events() {
@@ -948,8 +905,7 @@ fn dated_damage_leaves_the_other_events_editable_on_both_peers() {
 
 #[test]
 fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
-    use lalia_node::sync::app_writer::{AppAction, AppRefuse};
-    use lalia_proto::app::dated::Entry;
+    use lalia_node::sync::app_writer::AppRefuse;
 
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
@@ -957,17 +913,16 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
         let chat = Channel.a();
         let author = h.peers[0].node.clone();
         let friend = h.peers[1].node.clone();
-        let package = || [[8; 32].as_slice(), b"dates"].concat();
         let grant = |node: &Arc<Node>| {
             node.watch_access()
                 .unwrap()
-                .grant_app(chat, package(), FORMAT)
+                .grant_app(chat, dates_package(), FORMAT)
                 .unwrap()
         };
         let owner = grant(&author);
         let reading = owner.reading().unwrap();
-        let view = author.dated_entries(chat, package());
-        let (january, cold) = observed(&view, 0, 31).await;
+        let mut view = Dates::new(&author, dates_package());
+        let (january, cold) = view.observed(0, 31).await;
         assert!(january.events().is_empty());
         assert!(cold.contains(&Step::Page(0)));
         let interval = Interval {
@@ -981,7 +936,7 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
             fields: &["Picnic", "Park", "North gate"],
         };
         author
-            .acknowledge_readers(chat, ReaderKind::Lists)
+            .acknowledge_readers(chat, ReaderKind::Records)
             .await
             .unwrap();
         assert_eq!(
@@ -998,8 +953,8 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
             .await
             .unwrap();
         // The other package has the same channel, revision and empty month.
-        let unrelated = author.dated_entries(chat, [[9; 32].as_slice(), b"dates"].concat());
-        let wrong = show(&unrelated, 0, 31).await;
+        let mut unrelated = Dates::new(&author, [[9; 32].as_slice(), b"dates"].concat());
+        let wrong = unrelated.show(0, 31).await;
         assert_eq!(
             owner
                 .save_dated(reading, "wrong".into(), &wrong, add())
@@ -1030,21 +985,6 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
                 .0,
             CommandOutcome::Refused(CommandRefusal::Conflict(_))
         ));
-        assert!(
-            owner
-                .click_at(
-                    reading,
-                    "raw".into(),
-                    AppAction::Record {
-                        root: Some(root),
-                        kind: 2,
-                        data: vec![],
-                        links: vec![]
-                    }
-                )
-                .await
-                .is_err()
-        );
         assert!(matches!(
             owner
                 .save_dated(reading, "one".into(), &january, add())
@@ -1054,29 +994,27 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
             CommandOutcome::Done { replayed: true, .. }
         ));
         assert_eq!(owner.used_bytes(), size);
-        let (jan, arrivals) = observed(&view, 0, 31).await;
+        let (jan, arrivals) = view.observed(0, 31).await;
         assert!(arrivals.contains(&Step::Arrivals(1, 1)));
         assert_eq!(jan.events()[0].create, root);
-        let (february, steps) = observed(&view, 31, 59).await;
+        let (february, steps) = view.observed(31, 59).await;
         assert_eq!(february.events(), jan.events());
-        assert!(!steps.contains(&Step::Page(0)));
-        assert_eq!(steps.iter().filter(|&&s| s == Step::Root).count(), 1);
-        // Cancel a read while it fetches the displayed fields. The next
-        // month can reuse the projection without reading this event again.
-        let at = view.revision().unwrap();
-        let held = Hold::pause(Step::Root, |visit| {
-            view.month_observed(at, range(0, 31), visit)
-        });
-        let (send, steps) = mpsc::channel();
-        let march = view.month_observed(at, range(59, 90), move |step| {
-            send.send(step).unwrap();
-        });
-        assert!(held.answer.await.is_err());
-        held.release.send(()).unwrap();
-        assert!(matches!(march.await.unwrap().unwrap(), Page::Ready(m) if m.events().is_empty()));
         assert!(
             !steps
-                .into_iter()
+                .iter()
+                .any(|s| matches!(s, Step::Root | Step::Page(_)))
+        );
+        // Supersede the completed snapshot before publication. March can
+        // reuse February's cursor and projection without fetching the event.
+        let held = Hold::pause(Step::Closed, |visit| view.read(visit));
+        let ((march, steps), ()) = tokio::join!(view.observed(59, 90), async {
+            assert!(held.answer.await.is_err());
+            held.release.send(()).unwrap();
+        });
+        assert!(march.events().is_empty());
+        assert!(
+            !steps
+                .iter()
                 .any(|s| matches!(s, Step::Root | Step::Page(_)))
         );
         h.connect().await;
@@ -1084,7 +1022,7 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
         h.disconnect(&mut Trace::default()).await;
         // Sync advanced the author's history even though the event is
         // unchanged. An old drawing cannot authorize the offline edit.
-        let offline = show(&view, 0, 31).await;
+        let offline = view.show(0, 31).await;
         assert_eq!(offline.events(), jan.events());
         assert_eq!(
             owner
@@ -1097,8 +1035,8 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
         assert_eq!(owner.used_bytes(), size);
         let other = grant(&friend);
         let before = other.reading().unwrap();
-        let remote = friend.dated_entries(chat, package());
-        let their_jan = show(&remote, 0, 31).await;
+        let mut remote = Dates::new(&friend, dates_package());
+        let their_jan = remote.show(0, 31).await;
         assert_eq!(their_jan.events(), jan.events());
         assert_eq!(
             other
@@ -1128,8 +1066,8 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
                 ..
             }
         ));
-        assert!(show(&remote, 0, 31).await.events().is_empty());
-        let feb = show(&remote, 31, 59).await;
+        assert!(remote.show(0, 31).await.events().is_empty());
+        let feb = remote.show(31, 59).await;
         let event = &feb.events()[0];
         assert_eq!(event.author, jan.events()[0].author);
         assert_ne!(event.author, event.revision_author);
@@ -1177,11 +1115,11 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
         ));
         h.connect().await;
         stream::settle(&h, |_| true).await;
-        for (node, live) in [(&author, &view), (&friend, &remote)] {
-            let cold = node.dated_entries(chat, package());
-            for calendar in [live, &cold] {
-                assert!(show(calendar, 0, 31).await.events().is_empty());
-                assert!(show(calendar, 31, 59).await.events().is_empty());
+        for (node, live) in [(&author, &mut view), (&friend, &mut remote)] {
+            let mut cold = Dates::new(node, dates_package());
+            for calendar in [live, &mut cold] {
+                assert!(calendar.show(0, 31).await.events().is_empty());
+                assert!(calendar.show(31, 59).await.events().is_empty());
             }
             let Preview::Read { children, .. } = node.app_preview(chat, root).unwrap() else {
                 panic!("Remove must keep the signed history")
@@ -1190,7 +1128,7 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
         }
         owner.revoke().unwrap();
         other.revoke().unwrap();
-        let latest = show(&view, 0, 31).await;
+        let latest = view.show(0, 31).await;
         assert_eq!(
             owner
                 .save_dated(reading, "revoked".into(), &latest, add())
@@ -1205,145 +1143,13 @@ fn dated_edits_keep_newer_fields_and_removal_survives_an_offline_edit() {
 }
 
 #[test]
-fn named_renames_stay_out_of_reduction_even_when_targeted() {
-    let dir = tempfile::tempdir().unwrap();
-    fixed_writer(async {
-        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
-        let totals = &mut Seen::default();
-        let root = h.send_app(0, Channel, START, totals).await;
-        let rename = AppWrite {
-            body: Some(AppBody::Title("Saturday")),
-            root: Some(root),
-            ..START
-        };
-        let title = h.send_app(0, Channel, rename, totals).await;
-        let change = h.send_app(0, Channel, set(root, title), totals).await;
-        for named in [false, true] {
-            let stream = h.peers[0].node.app_chunks(Channel.a());
-            let want = Selection {
-                named,
-                ..selection(Some(root))
-            };
-            let chunk = stream
-                .begin(stream.revision().unwrap(), want, None, Some(set_target))
-                .await
-                .unwrap()
-                .unwrap();
-            let (lists, _) = chunk.result.ok().unwrap();
-            let changes: Vec<_> = chunk.changes.iter().map(|op| op.id).collect();
-            let targets: Vec<_> = chunk.targets.iter().map(|op| op.id).collect();
-            if named {
-                assert_eq!(lists.title.as_deref(), Some("Saturday"));
-                assert_eq!(changes, [change]);
-                assert!(targets.is_empty());
-            } else {
-                assert_eq!(lists.title, None);
-                assert_eq!(changes, [change, title]);
-                assert_eq!(targets, [title]);
-            }
-        }
-        for peer in h.peers {
-            peer.node.shutdown().await.unwrap();
-        }
-    });
-}
-
-#[test]
-fn named_picker_finds_backdated_titles_on_each_page() {
-    let dir = tempfile::tempdir().unwrap();
-    fixed_writer(async {
-        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
-        let totals = &mut Seen::default();
-        let mut picker = Following::new(&h.peers[0].node);
-        let mut want = Selection {
-            named: true,
-            ..selection(None)
-        };
-        picker.compare(want.clone()).await;
-        let mut roots = Vec::new();
-        for n in 0..10 {
-            let start = AppWrite {
-                body: Some(AppBody::Title("Picnic")),
-                stamp: START.stamp + n,
-                ..START
-            };
-            roots.push(h.send_app(0, Channel, start, totals).await);
-        }
-        let rename = |id, name, offset| AppWrite {
-            root: Some(id),
-            body: Some(AppBody::Title(name)),
-            stamp: START.stamp - offset,
-            ..START
-        };
-        // All renames precede every Start in signed order. The two rows
-        // on either side of the page boundary have different names.
-        for op in [
-            rename(roots[7], "Saturday", 2),
-            rename(roots[8], "Sunday", 2),
-            rename(roots[8], "Older", 3),
-            rename(roots[7], "\n", 1),
-            rename(
-                Root {
-                    hash: roots[8].hash,
-                    ..roots[7]
-                },
-                "Wrong version",
-                1,
-            ),
-        ] {
-            h.send_app(0, Channel, op, totals).await;
-        }
-        picker.compare(want.clone()).await;
-        let first = lists(&picker.cold, want.clone()).await;
-        assert_eq!(
-            first.choices.iter().map(|s| s.id).collect::<Vec<_>>(),
-            roots[..8]
-        );
-        assert!(
-            first.choices[..7]
-                .iter()
-                .all(|s| s.title.as_deref() == Some("Picnic"))
-        );
-        assert_eq!(first.choices[7].title.as_deref(), Some("Saturday"));
-        want.after = Some(first.more.unwrap());
-        picker.compare(want.clone()).await;
-        let last = lists(&picker.cold, want.clone()).await;
-        assert_eq!(
-            last.choices.iter().map(|s| s.id).collect::<Vec<_>>(),
-            roots[8..]
-        );
-        assert!(last.more.is_none());
-        assert_eq!(last.choices[0].title.as_deref(), Some("Sunday"));
-        assert_eq!(last.choices[1].title.as_deref(), Some("Picnic"));
-        // A new arrival changes the title on the visible page in place.
-        h.send_app(0, Channel, rename(roots[8], "Monday", 1), totals)
-            .await;
-        picker.compare(want.clone()).await;
-        assert_eq!(
-            lists(&picker.cold, want.clone()).await.choices[0]
-                .title
-                .as_deref(),
-            Some("Monday")
-        );
-        want.open = Some(roots[7]);
-        assert_eq!(
-            lists(&picker.cold, want).await.title.as_deref(),
-            Some("Saturday")
-        );
-        for p in h.peers {
-            p.node.shutdown().await.unwrap();
-        }
-    });
-}
-
-#[test]
 fn accepted_authorship_survives_a_rename_removal_and_restart() {
     use lalia_proto::roster::{RosterBody, sign_roster};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
         let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
         let item = AppWrite {
-            body: Some(AppBody::Title("Expense")),
+            body: Some(AppBody::Record(70)),
             ..START
         };
         let original = h.send_app(1, Channel, item, &mut Seen::default()).await;
@@ -1393,17 +1199,208 @@ fn accepted_authorship_survives_a_rename_removal_and_restart() {
 }
 
 #[test]
+fn offline_record_changes_survive_until_their_authors_erase_them() {
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let chat = Channel.a();
+        let author = h.peers[0].node.clone();
+        let friend = h.peers[1].node.clone();
+        let install = |node: &Arc<Node>| {
+            node.watch_access()
+                .unwrap()
+                .grant_app(chat, package(), 1)
+                .unwrap()
+        };
+        author
+            .acknowledge_readers(chat, ReaderKind::Records)
+            .await
+            .unwrap();
+        let owner = install(&author);
+        let root = owner
+            .click_at(owner.reading().unwrap(), "new".into(), original())
+            .await
+            .unwrap()
+            .1
+            .unwrap();
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        h.disconnect(&mut Trace::default()).await;
+        let other = install(&friend);
+        let mut local = Following::new(&author);
+        let mut remote = Following::new(&friend);
+        for (pane, writer, value) in [(&mut local, &owner, 1), (&mut remote, &other, 2)] {
+            pane.compare(Selection::All).await;
+            assert_eq!(ids(&pane.kept), [root]);
+            let edit = AppAction::Record {
+                root: Some(root),
+                kind: u32::MAX,
+                data: vec![value],
+                links: vec![],
+            };
+            let (saved, _) = writer
+                .save_visible(
+                    writer.reading().unwrap(),
+                    "edit".into(),
+                    edit,
+                    pane.previous.as_ref().unwrap(),
+                    None,
+                )
+                .await
+                .unwrap();
+            assert!(matches!(
+                saved.outcome,
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+            pane.compare(Selection::All).await;
+            assert_eq!(pane.kept.len(), 2);
+        }
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        let Preview::Read { mut children, .. } = author.app_preview(chat, root).unwrap() else {
+            panic!("lost record group")
+        };
+        assert_eq!(children.len(), 2);
+        assert_ne!(children[0].id.device, children[1].id.device);
+        loop {
+            for pane in [&mut local, &mut remote] {
+                pane.compare(Selection::All).await;
+                let edits: Vec<_> = pane
+                    .kept
+                    .iter()
+                    .filter(|op| op.item.root == Some(root))
+                    .cloned()
+                    .collect();
+                assert_eq!(edits, children);
+            }
+            assert_eq!(local.kept, remote.kept);
+            let Some(last) = children.pop() else { break };
+            let writer = if last.id.device == root.device {
+                &owner
+            } else {
+                &other
+            };
+            let erased = writer
+                .erase_at(writer.reading().unwrap(), "erase".into(), vec![last.id])
+                .await
+                .unwrap();
+            assert!(matches!(
+                erased.outcome,
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+            stream::settle(&h, |_| true).await;
+        }
+        assert_eq!(ids(&local.kept), [root]);
+        owner.revoke().unwrap();
+        other.revoke().unwrap();
+        author.shutdown().await.unwrap();
+        friend.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn a_late_original_brings_earlier_changes_into_kind_and_linked_selections() {
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let totals = &mut Seen::default();
+        let pin = h
+            .send_app(
+                0,
+                Channel,
+                AppWrite {
+                    body: Some(AppBody::Record(70)),
+                    ..START
+                },
+                totals,
+            )
+            .await;
+        let linked = AppWrite {
+            stamp: START.stamp + 1,
+            body: Some(AppBody::Link(pin)),
+            ..START
+        };
+        let group = h.send_app(1, Channel, linked, totals).await;
+        let change = AppWrite {
+            root: Some(group),
+            stamp: START.stamp - 1,
+            body: Some(AppBody::Record(70)),
+            ..START
+        };
+        let early = h.send_app(0, Channel, change, totals).await;
+        let wrong = Root {
+            hash: pin.hash,
+            ..group
+        };
+        h.send_app(
+            0,
+            Channel,
+            AppWrite {
+                root: Some(wrong),
+                ..change
+            },
+            totals,
+        )
+        .await;
+
+        let mut kind = Following::new(&h.peers[0].node);
+        let mut pane = Following::new(&h.peers[0].node);
+        kind.compare(Selection::Kind(1)).await;
+        assert_eq!(kind.previous.as_ref().unwrap().missing(), 2);
+        assert!(kind.kept.is_empty());
+        pane.check(pin).await;
+        assert_eq!(ids(&pane.kept), [pin]);
+        for missing in [group, wrong, early] {
+            let part = records(&pane.cold, Selection::Linked(missing), None).await;
+            assert!(matches!(part.result, Ok(Update::Missing)));
+            assert!(part.changes.is_empty() && part.targets.is_empty());
+        }
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        h.disconnect(&mut Trace::default()).await;
+        kind.compare(Selection::Kind(1)).await;
+        assert_eq!(ids(&kind.kept), [early, group]);
+        assert_eq!(kind.previous.as_ref().unwrap().missing(), 1);
+        pane.check(pin).await;
+        assert_eq!(ids(&pane.kept), [early, pin, group]);
+        for peer in &h.peers {
+            let view = peer.node.app_chunks(Channel.a());
+            let part = records(&view, Selection::Linked(pin), None).await;
+            assert_eq!(ids(&part.changes), [early, pin, group]);
+            assert_eq!(ids(&part.targets), [group]);
+            assert_eq!(part.targets[0].item, linked.shown(group.device));
+            assert_eq!(part.targets[0].links, [Some(pin)]);
+            // The earlier change itself has kind 70. Its group has kind 1.
+            let other = records(&view, Selection::Kind(70), Some(ready(part))).await;
+            assert!(other.reset);
+            assert_eq!(ids(&other.changes), [pin]);
+            assert!(other.targets.is_empty());
+            let exact = records(&view, Selection::Linked(group), Some(ready(other))).await;
+            assert_eq!(ids(&exact.changes), [early, group]);
+            assert!(matches!(exact.result, Ok(Update::Ready(_))));
+            peer.node.shutdown().await.unwrap();
+        }
+    });
+}
+
+#[test]
 fn offline_links_become_available_only_for_the_same_signed_original() {
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
         let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
         let totals = &mut Seen::default();
-        let title = AppWrite {
-            body: Some(AppBody::Title("Expense")),
+        let original = AppWrite {
+            body: Some(AppBody::Record(70)),
             ..START
         };
-        let late = h.send_app(1, Channel, title, totals).await;
-        let group = h.send_app(0, Channel, title, totals).await;
+        let late = h.send_app(1, Channel, original, totals).await;
+        let group = h.send_app(0, Channel, original, totals).await;
         let different_format = h
             .send_app(
                 0,
@@ -1426,7 +1423,7 @@ fn offline_links_become_available_only_for_the_same_signed_original() {
                 totals,
             )
             .await;
-        let mut records = vec![];
+        let mut changes = vec![];
         for link in [
             late,
             Root {
@@ -1446,7 +1443,7 @@ fn offline_links_become_available_only_for_the_same_signed_original() {
                 body: Some(AppBody::Link(link)),
                 ..START
             };
-            records.push(h.send_app(0, Channel, item, totals).await);
+            changes.push(h.send_app(0, Channel, item, totals).await);
         }
         let mut pane = Following::new(&h.peers[0].node);
         for joined in [false, true] {
@@ -1455,21 +1452,33 @@ fn offline_links_become_available_only_for_the_same_signed_original() {
                 h.drain(0).await;
             }
             pane.check(group).await;
-            let Preview::Read { children, .. } =
-                lists(&pane.cold, selection(Some(group))).await.selected
-            else {
-                panic!("settlements must not wait for expenses")
-            };
-            assert_eq!(children.len(), records.len());
-            for child in children {
-                assert!(records.contains(&child.id));
-                let expected = if child.id == records[5] {
+            assert_eq!(pane.kept.len(), changes.len() + 1);
+            for child in pane.kept.iter().filter(|op| op.id != group) {
+                assert!(changes.contains(&child.id));
+                let expected = if child.id == changes[5] {
                     Some(different_format)
                 } else {
-                    (joined && child.id == records[0]).then_some(late)
+                    (joined && child.id == changes[0]).then_some(late)
                 };
                 assert_eq!(child.links, [expected]);
             }
+        }
+        for pin in [
+            other,
+            different_format,
+            changes[0],
+            Root {
+                hash: group.hash,
+                ..late
+            },
+            Root {
+                audience: Direct.a(),
+                ..late
+            },
+        ] {
+            let missing = records(&pane.cold, Selection::Linked(pin), None).await;
+            assert!(matches!(missing.result, Ok(Update::Missing)));
+            assert!(missing.changes.is_empty() && missing.targets.is_empty());
         }
         for peer in h.peers {
             peer.node.shutdown().await.unwrap();
@@ -1479,77 +1488,81 @@ fn offline_links_become_available_only_for_the_same_signed_original() {
 
 #[test]
 fn links_follow_exact_originals_without_joining_groups() {
-    use lalia_node::sync::app_writer::AppAction;
+    use lalia_node::sync::app_writer::AppRefuse;
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
         let h = History::new(dir.path(), [START.stamp; 2], false).await;
         let node = h.peers[0].node.clone();
         let chat = Channel.a();
-        node.acknowledge_readers(chat, ReaderKind::Lists)
+        node.acknowledge_readers(chat, ReaderKind::Records)
             .await
             .unwrap();
         let grant = node
             .watch_access()
             .unwrap()
-            .grant_app(chat, selection(None).package, 1)
+            .grant_app(chat, package(), 1)
             .unwrap();
         let reading = grant.reading().unwrap();
         let mut originals = Vec::new();
         for n in 0..2 {
             originals.push(
                 grant
-                    .click_at(reading, format!("start-{n}"), AppAction::Start)
+                    .click_at(reading, format!("start-{n}"), original())
                     .await
                     .unwrap()
                     .1
                     .unwrap(),
             );
         }
+        let (first, second) = (originals[0], originals[1]);
+        let before = grant.used_bytes();
+        let invalid = AppAction::Record {
+            root: None,
+            kind: 71,
+            data: vec![],
+            links: vec![first; 9],
+        };
+        assert_eq!(
+            grant.click("too many".into(), invalid).await.unwrap(),
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::TooLarge))
+        );
+        assert_eq!(grant.used_bytes(), before);
         let mut pane = Following::new(&node);
-        pane.compare(selection(None)).await;
-        let picker = pane.previous.clone().unwrap();
-        let choices = lists(&pane.cold, selection(None)).await.choices;
-        let first = choices[0].id;
-        let second = choices[1].id;
-        assert!(originals.contains(&first) && originals.contains(&second));
-        let save = |id: &str| grant.save_record(reading, id.into(), &picker, 71, vec![5], &[1, 0]);
-        for bad in [&[2][..], &[0; 9]] {
-            assert!(
-                grant
-                    .save_record(reading, "bad".into(), &picker, 71, vec![], bad)
-                    .await
-                    .is_err()
-            );
-        }
+        pane.compare(Selection::All).await;
+        let page = pane.previous.clone().unwrap();
+        let action = AppAction::Record {
+            root: None,
+            kind: 71,
+            data: vec![5],
+            links: vec![second, first],
+        };
         let other = node
             .watch_access()
             .unwrap()
             .grant_app(chat, [[7; 32].as_slice(), b"other"].concat(), 1)
             .unwrap();
-        assert!(matches!(
-            other
-                .save_record(
-                    other.reading().unwrap(),
-                    "foreign".into(),
-                    &picker,
-                    71,
-                    vec![],
-                    &[0]
-                )
-                .await
-                .unwrap()
-                .0,
-            CommandOutcome::Refused(_)
-        ));
+        let (foreign, _) = other
+            .save_visible(
+                other.reading().unwrap(),
+                "foreign".into(),
+                action.clone(),
+                &page,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            foreign.outcome,
+            CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable))
+        );
         assert_eq!(other.used_bytes(), 0);
         other.revoke().unwrap();
+        let save =
+            |name: &str| grant.save_visible(reading, name.into(), action.clone(), &page, None);
         let linked = save("settle").await.unwrap().1.unwrap();
+        assert_eq!(save("stale").await.unwrap().0.outcome, foreign.outcome);
         assert!(matches!(
-            save("stale").await.unwrap().0,
-            CommandOutcome::Refused(_)
-        ));
-        assert!(matches!(
-            save("settle").await.unwrap().0,
+            save("settle").await.unwrap().0.outcome,
             CommandOutcome::Done { replayed: true, .. }
         ));
         let view = node.app_view(chat);
@@ -1565,17 +1578,62 @@ fn links_follow_exact_originals_without_joining_groups() {
             view.ask(linked).await.unwrap().unwrap(),
             vec![Some(second), Some(first)],
         );
+        // A link in the second slot selects the entire group. Neither
+        // a change's link nor a link through this group selects another.
+        let write = async |id: &str, root, links| {
+            let action = AppAction::Record {
+                root,
+                links,
+                kind: 72,
+                data: vec![],
+            };
+            let (outcome, chosen) = grant.click_at(reading, id.into(), action).await.unwrap();
+            let CommandOutcome::Done {
+                event_id,
+                replayed: false,
+                ..
+            } = outcome
+            else {
+                panic!("record refused: {outcome:?}");
+            };
+            (event_id, chosen)
+        };
+        let (edit, _) = write("edit", Some(linked), vec![]).await;
+        write("change only", Some(second), vec![first]).await;
+        let indirect = write("indirect", None, vec![linked]).await.1.unwrap();
+        pane.check(first).await;
+        assert_eq!(pane.kept.len(), 3);
+        assert!(ids(&pane.kept).contains(&first));
+        assert!(ids(&pane.kept).contains(&linked));
+        assert!(
+            pane.kept
+                .iter()
+                .any(|op| op.id.event == edit && op.item.root == Some(linked))
+        );
         pane.check(linked).await;
+        assert_eq!(pane.kept.len(), 3);
+        assert!(ids(&pane.kept).contains(&indirect));
+        pane.check(second).await;
+        assert_eq!(pane.kept.len(), 4);
         let erased = grant
             .erase_at(reading, "gone".into(), vec![second])
             .await
             .unwrap();
         assert!(matches!(erased.outcome, CommandOutcome::Done { .. }));
-        check(
-            view.ask(linked).await.unwrap().unwrap(),
-            vec![None, Some(first)],
+        let missing = records(&pane.live, Selection::Linked(second), pane.previous.take()).await;
+        assert!(matches!(missing.result, Ok(Update::Missing)));
+        assert!(missing.changes.is_empty() && missing.targets.is_empty());
+        let Preview::Read { root, children, .. } = view.ask(linked).await.unwrap().unwrap() else {
+            panic!("lost group after link erasure")
+        };
+        assert_eq!(root.links, [None, Some(first)]);
+        assert_eq!(children.len(), 1);
+        pane.check(first).await;
+        assert_eq!(pane.kept.len(), 3);
+        assert_eq!(
+            pane.kept.iter().find(|op| op.id == linked).unwrap().links,
+            root.links
         );
-        pane.check(linked).await;
         grant.revoke().unwrap();
         for peer in h.peers {
             peer.node.shutdown().await.unwrap();
@@ -1585,7 +1643,7 @@ fn links_follow_exact_originals_without_joining_groups() {
 
 #[test]
 fn a_click_is_bound_to_one_install_permission() {
-    use lalia_node::sync::app_writer::{AppAction, AppRefuse, AppValue};
+    use lalia_node::sync::app_writer::AppRefuse;
     use lalia_proto::app::{self, Cause};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
@@ -1593,7 +1651,7 @@ fn a_click_is_bound_to_one_install_permission() {
         let node = h.peers[1].node.clone();
         let access = node.watch_access().unwrap();
         let chat = Channel.a();
-        let package = [[7; 32].as_slice(), b"list"].concat();
+        let package = [[7; 32].as_slice(), b"a-1"].concat();
         let install = || access.grant_app(chat, package.clone(), 1);
         for private in [Home(2), Direct] {
             assert!(
@@ -1604,33 +1662,33 @@ fn a_click_is_bound_to_one_install_permission() {
         let grant = install().unwrap();
         assert!(install().is_err(), "second live grant");
         let reading = grant.reading().unwrap();
-        let warning = || node.reader_warning(chat, ReaderKind::Lists).unwrap();
+        let warning = || node.reader_warning(chat, ReaderKind::Records).unwrap();
         assert_eq!(warning().unknown.len(), 1);
         assert_eq!(
-            grant.click("one".into(), AppAction::Start).await.unwrap(),
+            grant.click("one".into(), original()).await.unwrap(),
             CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Readers))
         );
         assert!(warning().ask());
         assert_eq!(grant.used_bytes(), 0);
-        node.acknowledge_readers(chat, ReaderKind::Lists)
+        node.acknowledge_readers(chat, ReaderKind::Records)
             .await
             .unwrap();
         assert!(!warning().ask());
         assert!(node.reader_warning(chat, ReaderKind::Groups).unwrap().ask());
         assert!(
-            node.reader_warning(Bridged.a(), ReaderKind::Lists)
+            node.reader_warning(Bridged.a(), ReaderKind::Records)
                 .unwrap()
                 .ask()
         );
         assert!(
             h.peers[0]
                 .node
-                .reader_warning(chat, ReaderKind::Lists)
+                .reader_warning(chat, ReaderKind::Records)
                 .unwrap()
                 .ask()
         );
         let (started, chosen) = grant
-            .click_at(reading, "one".into(), AppAction::Start)
+            .click_at(reading, "one".into(), original())
             .await
             .unwrap();
         let CommandOutcome::Done {
@@ -1640,7 +1698,7 @@ fn a_click_is_bound_to_one_install_permission() {
             ..
         } = started
         else {
-            panic!("Start: {started:?}");
+            panic!("new record: {started:?}");
         };
         let raw = node
             .observe_snapshot()
@@ -1654,18 +1712,15 @@ fn a_click_is_bound_to_one_install_permission() {
             event: event_id,
             hash: entry_envelope_hash(&SignedEnvelope::from_bytes(&raw).unwrap()),
         };
-        assert_eq!(chosen, Some(root), "selected the wrong Start");
+        assert_eq!(chosen, Some(root), "selected the wrong original");
         let mut pane = Following::new(&node);
-        let want = Selection {
-            package: package.clone(),
-            ..selection(Some(root))
-        };
-        pane.compare(want.clone()).await;
-        let add = |text: String| AppAction::Apply {
-            root,
+        let want = Selection::All;
+        pane.compare(want).await;
+        let add = |text: String| AppAction::Record {
+            root: Some(root),
             kind: 1,
-            target: None,
-            value: AppValue::Text(text),
+            data: text.into_bytes(),
+            links: vec![],
         };
         let large = grant
             .click("two".into(), add("a".repeat(1022)))
@@ -1675,8 +1730,8 @@ fn a_click_is_bound_to_one_install_permission() {
             large,
             CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::TooLarge))
         );
-        pane.compare(want.clone()).await;
-        let cancelled = pane.hold(want.clone(), Step::Closed);
+        pane.compare(want).await;
+        let cancelled = pane.hold(want, Step::Closed);
         let added = grant.click("two".into(), add("Tea".into())).await.unwrap();
         assert!(matches!(
             added,
@@ -1690,7 +1745,7 @@ fn a_click_is_bound_to_one_install_permission() {
         assert!(cancelled.answer.await.is_err(), "published across a click");
         // The unpublished read has now seen Tea. Another click (even one
         // that is refused) invalidates its question, not the previous cache.
-        let unpublished = pane.hold(want.clone(), Step::Closed);
+        let unpublished = pane.hold(want, Step::Closed);
         assert_eq!(
             grant
                 .click("over".into(), add("a".repeat(1022)))
@@ -1701,11 +1756,7 @@ fn a_click_is_bound_to_one_install_permission() {
         pane.live.baseline().unwrap();
         unpublished.release.send(()).unwrap();
         assert!(unpublished.answer.await.is_err());
-        assert!(
-            pane.compare(want.clone())
-                .await
-                .contains(&Step::Arrivals(1, 1))
-        );
+        assert!(pane.compare(want).await.contains(&Step::Arrivals(1, 1)));
         let mut snapshot = node.observe_snapshot().unwrap();
         let mut kinds = vec![];
         while let Some(page) = snapshot.next_page(1000).unwrap() {
@@ -1737,10 +1788,10 @@ fn a_click_is_bound_to_one_install_permission() {
             .unwrap();
         assert_eq!(late, denied, "a new grant revived an old click");
         let (receipt, chosen) = grant
-            .click_at(reading, "one".into(), AppAction::Start)
+            .click_at(reading, "one".into(), original())
             .await
             .unwrap();
-        assert_eq!(chosen, None, "exposed a Start after revocation");
+        assert_eq!(chosen, None, "exposed an original after revocation");
         assert!(
             matches!(receipt, CommandOutcome::Done { replayed: true, .. }),
             "lost receipt"
@@ -1760,14 +1811,14 @@ fn a_click_is_bound_to_one_install_permission() {
             "late revoke"
         );
         let before = again.reading().unwrap();
-        pane.compare(want.clone()).await;
+        pane.compare(want).await;
         let mut head = h.head.next();
         head.barred = Some((Channel, 2));
         h.peers[1].hear(&head).await;
         assert!(pane.live.revision().is_err());
         assert!(
             matches!(
-                again.click("four".into(), AppAction::Start).await.unwrap(),
+                again.click("four".into(), original()).await.unwrap(),
                 CommandOutcome::Refused(CommandRefusal::NoAccess)
             ),
             "barred writer saved a click"
@@ -1780,7 +1831,7 @@ fn a_click_is_bound_to_one_install_permission() {
         assert!(restored.contains(&Step::Page(0)) && !restored.contains(&Step::Root));
         assert_eq!(
             again
-                .click_at(before, "four".into(), AppAction::Start)
+                .click_at(before, "four".into(), original())
                 .await
                 .unwrap(),
             (denied, None),
@@ -1790,7 +1841,7 @@ fn a_click_is_bound_to_one_install_permission() {
         assert!(install().is_err(), "renewed obsolete observation");
         assert!(
             matches!(
-                again.click("four".into(), AppAction::Start).await.unwrap(),
+                again.click("four".into(), original()).await.unwrap(),
                 CommandOutcome::Done {
                     replayed: false,
                     ..
@@ -1806,7 +1857,6 @@ fn a_click_is_bound_to_one_install_permission() {
 
 #[test]
 fn a_bridge_can_read_but_cannot_install_a_writer() {
-    use lalia_node::sync::app_writer::AppAction;
     use lalia_proto::roster::{RosterBody, sign_roster};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
@@ -1820,18 +1870,18 @@ fn a_bridge_can_read_but_cannot_install_a_writer() {
         let install = |node: &Arc<Node>| {
             node.watch_access()
                 .unwrap()
-                .grant_app(chat, [[7; 32].as_slice(), b"list"].concat(), 1)
+                .grant_app(chat, [[7; 32].as_slice(), b"a-1"].concat(), 1)
         };
         assert!(bridge.trust().unwrap().rights(id(4), chat).writes);
         assert!(install(&bridge).is_err(), "gave bridge a local writer");
-        let warning = member.reader_warning(chat, ReaderKind::Lists).unwrap();
+        let warning = member.reader_warning(chat, ReaderKind::Records).unwrap();
         assert_eq!(warning.unknown.len(), 1, "included the bridge");
         member
-            .acknowledge_readers(chat, ReaderKind::Lists)
+            .acknowledge_readers(chat, ReaderKind::Records)
             .await
             .unwrap();
         let grant = install(&member).unwrap();
-        let start = grant.click("start".into(), AppAction::Start).await.unwrap();
+        let start = grant.click("start".into(), original()).await.unwrap();
         assert!(
             matches!(
                 start,
@@ -1854,7 +1904,7 @@ fn a_bridge_can_read_but_cannot_install_a_writer() {
             .await
             .unwrap();
         assert_eq!(
-            grant.click("later".into(), AppAction::Start).await.unwrap(),
+            grant.click("later".into(), original()).await.unwrap(),
             CommandOutcome::Refused(CommandRefusal::NoAccess),
             "saved in archived channel"
         );
@@ -1867,9 +1917,9 @@ fn a_bridge_can_read_but_cannot_install_a_writer() {
 
 #[test]
 fn parallel_grants_share_a_minute_but_only_with_the_same_package() {
-    use lalia_node::sync::app_writer::{AppAction, AppRefuse, Grant};
+    use lalia_node::sync::app_writer::{AppRefuse, Grant};
     async fn save(grant: &Arc<Grant>, id: String) {
-        let result = grant.click(id, AppAction::Start).await.unwrap();
+        let result = grant.click(id, original()).await.unwrap();
         assert!(
             matches!(
                 result,
@@ -1889,7 +1939,7 @@ fn parallel_grants_share_a_minute_but_only_with_the_same_package() {
         let here = Channel.a();
         let there = Bridged.a();
         for chat in [here, there] {
-            node.acknowledge_readers(chat, ReaderKind::Lists)
+            node.acknowledge_readers(chat, ReaderKind::Records)
                 .await
                 .unwrap();
         }
@@ -1902,14 +1952,14 @@ fn parallel_grants_share_a_minute_but_only_with_the_same_package() {
         for watch in [&first, &second, &other, &directory] {
             assert_eq!(watch.has_changed().ok(), Some(false));
         }
-        let package = [[7; 32].as_slice(), b"list"].concat();
+        let package = [[7; 32].as_slice(), b"a-1"].concat();
         let a = access.grant_app(here, package.clone(), 1).unwrap();
         let b = access.grant_app(there, package.clone(), 1).unwrap();
         let c = access
             .grant_app(here, [[7; 32].as_slice(), b"other"].concat(), 1)
             .unwrap();
         let d = access
-            .grant_app(here, [[8; 32].as_slice(), b"list"].concat(), 1)
+            .grant_app(here, [[8; 32].as_slice(), b"a-1"].concat(), 1)
             .unwrap();
         assert!(access.grant_app(here, package.clone(), 2).is_err());
         let before = b.reading().unwrap();
@@ -1922,8 +1972,8 @@ fn parallel_grants_share_a_minute_but_only_with_the_same_package() {
         }
         let limited = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Limited));
         let (left, right) = tokio::join!(
-            a.click("left".into(), AppAction::Start),
-            b.click("right".into(), AppAction::Start)
+            a.click("left".into(), original()),
+            b.click("right".into(), original())
         );
         let outcomes = [left.unwrap(), right.unwrap()];
         assert!(outcomes.contains(&limited), "{outcomes:?}");
@@ -1944,21 +1994,18 @@ fn parallel_grants_share_a_minute_but_only_with_the_same_package() {
         let fresh = access.grant_app(here, package.clone(), 1).unwrap();
         assert_eq!(fresh.used_bytes(), usage(here));
         assert_eq!(
-            fresh.click("again".into(), AppAction::Start).await.unwrap(),
+            fresh.click("again".into(), original()).await.unwrap(),
             limited
         );
         assert!(matches!(
-            fresh
-                .click("press-0".into(), AppAction::Start)
-                .await
-                .unwrap(),
+            fresh.click("press-0".into(), original()).await.unwrap(),
             CommandOutcome::Done { replayed: true, .. }
         ));
         fresh.revoke().unwrap();
         let next = access.grant_app(there, package.clone(), 2).unwrap();
         assert_eq!(next.used_bytes(), usage(there));
         assert_eq!(
-            next.click("format".into(), AppAction::Start).await.unwrap(),
+            next.click("format".into(), original()).await.unwrap(),
             limited
         );
         save(&c, "other-name".into()).await;
@@ -1986,7 +2033,7 @@ fn parallel_grants_share_a_minute_but_only_with_the_same_package() {
 
 #[test]
 fn the_memory_guard_counts_only_fresh_saves_and_ignores_wall_time() {
-    use lalia_node::sync::app_writer::{AppAction, AppRefuse};
+    use lalia_node::sync::app_writer::AppRefuse;
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
         let h = History::new(dir.path(), [START.stamp; 2], false).await;
@@ -1996,14 +2043,14 @@ fn the_memory_guard_counts_only_fresh_saves_and_ignores_wall_time() {
             .node
             .watch_access()
             .unwrap()
-            .grant_app(chat, [[7; 32].as_slice(), b"list"].concat(), 1)
+            .grant_app(chat, [[7; 32].as_slice(), b"a-1"].concat(), 1)
             .unwrap();
         let time = START.stamp;
         p.node
-            .acknowledge_readers(chat, ReaderKind::Lists)
+            .acknowledge_readers(chat, ReaderKind::Records)
             .await
             .unwrap();
-        let click = |n: usize| grant.click(n.to_string(), AppAction::Start);
+        let click = |n: usize| grant.click(n.to_string(), original());
         let limited = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Limited));
         let fresh = |result| {
             assert!(
@@ -2050,7 +2097,7 @@ fn the_memory_guard_counts_only_fresh_saves_and_ignores_wall_time() {
         fresh(click(1).await.unwrap());
         assert!(
             !p.node
-                .reader_warning(chat, ReaderKind::Lists)
+                .reader_warning(chat, ReaderKind::Records)
                 .unwrap()
                 .ask()
         );
@@ -2126,7 +2173,7 @@ fn directory_follows_membership_and_checks_each_channel_separately() {
 
 #[test]
 fn restored_own_original_spends_space_before_the_next_click() {
-    use lalia_node::sync::app_writer::{AppAction, AppRefuse, Limits};
+    use lalia_node::sync::app_writer::{AppRefuse, Limits};
     use restore::Step::{Copy, PutBack};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
@@ -2134,7 +2181,7 @@ fn restored_own_original_spends_space_before_the_next_click() {
         let totals = &mut Seen::default();
         let trace = &mut Trace::default();
         let chat = Channel.a();
-        let package = selection(None).package;
+        let package = package();
         h.post_text(0, Channel, "before copy".into(), totals).await;
         h.restore(Copy(0), trace, totals).await;
         let root = h.send_app(0, Channel, START, totals).await;
@@ -2158,11 +2205,11 @@ fn restored_own_original_spends_space_before_the_next_click() {
         check(&node, root, &[]);
         publish().unwrap();
         assert_eq!(grant.used_bytes(), size, "missed the restored original");
-        node.acknowledge_readers(chat, ReaderKind::Lists)
+        node.acknowledge_readers(chat, ReaderKind::Records)
             .await
             .unwrap();
         assert_eq!(
-            grant.click("new".into(), AppAction::Start).await.unwrap(),
+            grant.click("new".into(), original()).await.unwrap(),
             CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
         );
         assert_eq!(grant.used_bytes(), size);
@@ -2182,7 +2229,7 @@ fn cleanup_is_atomic_and_spends_only_the_net_signed_bytes() {
         let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
         let totals = &mut Seen::default();
         let chat = Channel.a();
-        let package = selection(None).package;
+        let package = package();
         let root = h.send_app(0, Channel, START, totals).await;
         let item = AppWrite {
             root: Some(root),
@@ -2190,7 +2237,9 @@ fn cleanup_is_atomic_and_spends_only_the_net_signed_bytes() {
             ..START
         };
         let add = h.send_app(0, Channel, item, totals).await;
-        let change = h.send_app(0, Channel, set(root, add), totals).await;
+        let change = h
+            .send_app(0, Channel, AppWrite { size: 12, ..item }, totals)
+            .await;
         let later = h
             .send_app(
                 0,
@@ -2261,16 +2310,15 @@ fn cleanup_is_atomic_and_spends_only_the_net_signed_bytes() {
                 CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Invalid))
             );
         }
-        // A lone small Start buys less than the signed cleanup costs.
+        // A lone small original buys less than the signed cleanup costs.
         assert_eq!(
             erase(vec![root]).await.unwrap().outcome,
             CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
         );
         assert_eq!(grant.used_bytes(), before);
-        let cold = node.app_lists(chat);
-        let mut streaming = Keeping::new(node);
-        streaming.check(&cold, root).await;
-        assert_eq!(streaming.kept.len(), 2);
+        let mut streaming = Following::new(node);
+        streaming.compare(Selection::All).await;
+        assert_eq!(streaming.kept.len(), 4);
         let publish = counting(&grant);
         let answer = erase(vec![add, later]).await.unwrap();
         assert!(answer.refused.is_empty());
@@ -2313,8 +2361,9 @@ fn cleanup_is_atomic_and_spends_only_the_net_signed_bytes() {
         for id in [root, change, other, foreign, marker] {
             assert!(node.record(chat, id.hash).unwrap().is_some());
         }
-        streaming.check(&cold, root).await;
-        assert!(streaming.kept.is_empty(), "waiting for an erased Add");
+        streaming.compare(Selection::All).await;
+        assert_eq!(streaming.kept.len(), 3);
+        assert!(ids(&streaming.kept).contains(&change));
         let replay = erase(vec![add, later]).await.unwrap();
         assert!(matches!(
             replay.outcome,
@@ -2362,9 +2411,8 @@ fn cleanup_is_atomic_and_spends_only_the_net_signed_bytes() {
             node.app_space(chat, &package, false).unwrap().0,
             resumed.used_bytes()
         );
-        let open = lists(&cold, selection(Some(root))).await;
-        assert_eq!(open.selected, Preview::Erased);
-        assert!(!open.waiting);
+        streaming.compare(Selection::All).await;
+        assert_eq!(ids(&streaming.kept), [foreign]);
         assert_eq!(node.app_preview(chat, root).unwrap(), Preview::Erased);
         for peer in &h.peers {
             peer.node.shutdown().await.unwrap();
@@ -2388,7 +2436,7 @@ fn damaged_cleanup_target_refuses_the_whole_press_without_hiding_a_receipt() {
         let grant = node
             .watch_access()
             .unwrap()
-            .grant_app(chat, selection(None).package, 1)
+            .grant_app(chat, package(), 1)
             .unwrap();
         let reading = grant.reading().unwrap();
         let erase = |name: &str, ids| grant.erase_at(reading, name.into(), ids);
@@ -2457,44 +2505,32 @@ fn erase_reaches_a_reader_before_either_missing_parent() {
         h.connect().await;
         h.drain(0).await;
         h.disconnect(&mut Trace::default()).await;
-
         let root = h.send_app(0, Channel, START, totals).await;
-        let add = h
-            .send_app(
-                0,
-                Channel,
-                AppWrite {
-                    root: Some(open),
-                    ..START
-                },
-                totals,
-            )
-            .await;
-        // The offline reader already has two changes but neither parent.
-        // Another writer sends changes for those same parents after reunion.
+        let add = h.send_app(0, Channel, START, totals).await;
+        // Both peers have changes for the same two originals. Only the
+        // writer of the erase has ever seen those originals.
         let mut children = Vec::new();
         for writer in [1, 0] {
-            let child = AppWrite {
-                root: Some(root),
-                ..START
-            };
-            children.push(h.send_app(writer, Channel, child, totals).await);
-            children.push(h.send_app(writer, Channel, set(open, add), totals).await);
+            for parent in [root, add] {
+                let op = AppWrite {
+                    root: Some(parent),
+                    ..START
+                };
+                children.push(h.send_app(writer, Channel, op, totals).await);
+            }
         }
-        let reader = &h.peers[1].node;
-        let mut following = Following::new(reader);
-        let mut streaming = Keeping::new(reader);
-        following.check(root).await;
-        let missing = lists(&following.cold, selection(Some(root))).await;
-        assert!(missing.waiting);
-        assert_eq!(missing.selected, Preview::Pending);
-        streaming.check(&following.cold, open).await;
-        assert_eq!(streaming.kept.len(), 1);
-        assert_eq!(streaming.kept[0].id, children[1]);
+        let mut following = Following::new(&h.peers[1].node);
+        following.compare(Selection::Kind(3)).await;
+        assert_eq!(ids(&following.kept), [open]);
+        assert_eq!(following.previous.as_ref().unwrap().missing(), 2);
+        let mut all = Following::new(&h.peers[1].node);
+        all.compare(Selection::All).await;
+        assert_eq!(all.kept.len(), 3);
+        assert_eq!(all.previous.as_ref().unwrap().missing(), 0);
         let at = following.live.revision().unwrap();
 
         let clean = async |node: &Arc<Node>| {
-            let package = selection(None).package;
+            let package = package();
             let grant = node
                 .watch_access()
                 .unwrap()
@@ -2530,19 +2566,20 @@ fn erase_reaches_a_reader_before_either_missing_parent() {
         h.connect().await;
         stream::settle(&h, |_| true).await;
         assert_ne!(at, following.live.revision().unwrap());
-        following.check(root).await;
-        streaming.check(&following.cold, open).await;
-        assert!(streaming.kept.is_empty());
+        following.compare(Selection::Kind(3)).await;
+        assert_eq!(following.previous.as_ref().unwrap().missing(), 0);
+        assert_eq!(ids(&following.kept), [open]);
+        all.compare(Selection::All).await;
+        assert_eq!(all.kept, following.kept);
         for peer in &h.peers {
             let node = &peer.node;
-            let result = lists(&node.app_lists(chat), selection(Some(root))).await;
-            assert!(!result.waiting);
-            assert_eq!(result.selected, Preview::Erased);
-            assert_eq!(result.choices.len(), 1);
-            assert_eq!(result.choices[0].id, open);
-            assert_eq!(node.app_preview(chat, root).unwrap(), Preview::Erased);
+            let page = records(&node.app_chunks(chat), Selection::All, None).await;
+            assert_eq!(ids(&page.changes), [open]);
+            assert!(page.targets.is_empty());
+            assert!(matches!(page.result, Ok(Update::Ready(_))));
             check(node, open, &[]);
             for id in [root, add] {
+                assert_eq!(node.app_preview(chat, id).unwrap(), Preview::Erased);
                 assert!(node.record(chat, id.hash).unwrap().is_none());
             }
             for id in &children {
@@ -2558,21 +2595,15 @@ fn erase_reaches_a_reader_before_either_missing_parent() {
 #[test]
 fn protected_parents_bring_back_earlier_changes_on_live_readers() {
     use lalia_core::sync::{Action, Config, Incoming, Plaintext};
-    use lalia_node::sync::app_writer::{AppAction, AppRefuse, AppValue, Limits as Allowance};
+    use lalia_node::sync::app_writer::{AppRefuse, Limits as Allowance};
     use lalia_proto::sync_gate::{DOMAIN_ENTRY, EncryptedEntryBody, Erase, sign_encrypted_entry};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
         let chat = Channel.a();
         let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
         let totals = &mut Seen::default();
-        let open = h.send_app(0, Channel, START, totals).await;
         let start = h.send_app(0, Channel, START, totals).await;
-        let item = AppWrite {
-            root: Some(open),
-            body: Some(AppBody::Add),
-            ..START
-        };
-        let add = h.send_app(0, Channel, item, totals).await;
+        let add = h.send_app(0, Channel, START, totals).await;
         // Another version of each parent is protected. Both repeat names
         // already erased by the first delivery, so neither adds a new name.
         let delayed = |original: Root, op: AppWrite| {
@@ -2597,61 +2628,61 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
             )
         };
         let (root, first) = delayed(start, START);
-        let (target, second) = delayed(add, item);
+        let (target, second) = delayed(add, START);
         let child = AppWrite {
             root: Some(root),
+            stamp: START.stamp - 1,
             ..START
         };
-        let change = set(open, target);
-        let early = h.send_app(1, Channel, child, totals).await;
-        let remove = AppWrite {
-            body: Some(AppBody::Remove(target)),
-            stamp: change.stamp - 1,
-            ..change
+        let change = AppWrite {
+            root: Some(target),
+            ..child
         };
-        let removed = h.send_app(1, Channel, remove, totals).await;
+        let early = h.send_app(1, Channel, child, totals).await;
+        let foreign = h.send_app(0, Channel, child, totals).await;
         let reader = &h.peers[1].node;
-        assert!(reader.record(chat, removed.hash).unwrap().is_some());
-        assert!(reader.record(chat, target.hash).unwrap().is_none());
-        // A full allowance makes the second write impossible. The first
-        // must leave the Remove alone while the Add is merely missing.
+        reader
+            .acknowledge_readers(chat, ReaderKind::Records)
+            .await
+            .unwrap();
         let cleaner = reader
             .watch_access()
             .unwrap()
-            .grant_limited(chat, selection(None).package, 1, Allowance { bytes: 1 })
+            .grant_limited(chat, package(), 1, Allowance { bytes: 1 })
             .unwrap();
-        let try_save = |name: &str| {
-            cleaner.save_press(
-                cleaner.reading().unwrap(),
-                name.into(),
-                AppAction::Apply {
-                    root: open,
-                    target: None,
-                    kind: 1,
-                    value: AppValue::Text("bread".into()),
-                },
-                true,
-            )
+        let mut following = Following::new(reader);
+        let try_save = async |name: &str, page: &Applied| {
+            let (saved, _) = cleaner
+                .save_visible(
+                    cleaner.reading().unwrap(),
+                    name.into(),
+                    original(),
+                    page,
+                    Some(&[]),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                saved.outcome,
+                CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
+            );
+            saved.cleaned
         };
-        let full = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full));
-        let (before, _) = try_save("before").await.unwrap();
-        assert_eq!(before.outcome, full);
-        assert!(!before.cleaned);
-        assert!(reader.record(chat, removed.hash).unwrap().is_some());
-        // Both Sets precede the protected parent. Only the cleaner's
-        // own Set can be discarded with its Remove.
-        let before_set = cleaner.used_bytes();
+        // A missing original supplies no proof of erasure.
+        following.compare(Selection::All).await;
+        assert_eq!(ids(&following.kept), [early]);
+        assert!(!try_save("before", following.previous.as_ref().unwrap()).await);
+        assert!(reader.record(chat, early.hash).unwrap().is_some());
+        let before = cleaner.used_bytes();
         let local = h.send_app(1, Channel, change, totals).await;
-        // The target is still missing, so this synthetic Set bypassed
-        // the grant. Include its signed bytes before offering any credit.
         cleaner.recount_observed(|| {}).unwrap();
-        assert!(cleaner.used_bytes() > before_set);
+        assert!(cleaner.used_bytes() > before);
         let tick = h.send_app(0, Channel, change, totals).await;
         let grant = h.peers[0]
             .node
             .watch_access()
             .unwrap()
-            .grant_app(chat, selection(None).package, 1)
+            .grant_app(chat, package(), 1)
             .unwrap();
         let answer = grant
             .erase_at(grant.reading().unwrap(), "clean".into(), vec![start, add])
@@ -2669,30 +2700,28 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
         stream::settle(&h, |_| true).await;
         h.disconnect(&mut Trace::default()).await;
         let reader = &h.peers[1].node;
-        let mut following = Following::new(reader);
-        let mut stream = Keeping::new(reader);
-        following.check(root).await;
-        assert_eq!(reader.app_preview(chat, root).unwrap(), Preview::Erased);
-        stream.check(&following.cold, open).await;
-        assert!(stream.kept.is_empty());
-        check(reader, open, &[]);
-        // The effective erase has arrived before the Add. Only now may
-        // the other author discard the Remove for that exact reference.
-        let (after, _) = try_save("after").await.unwrap();
-        assert_eq!(after.outcome, full);
-        assert!(after.cleaned);
+        following.compare(Selection::All).await;
+        assert!(following.kept.is_empty());
+        for id in [root, target] {
+            assert_eq!(reader.app_preview(chat, id).unwrap(), Preview::Erased);
+        }
+        // The erase proves both groups obsolete. Only this device's own
+        // changes may be cleaned, even with no explicit offers.
+        assert!(try_save("after", following.previous.as_ref().unwrap()).await);
         cleaner.revoke().unwrap();
         h.connect().await;
         stream::settle(&h, |_| true).await;
         h.disconnect(&mut Trace::default()).await;
         for peer in &h.peers {
-            assert!(peer.node.record(chat, removed.hash).unwrap().is_none());
-            assert!(peer.node.record(chat, local.hash).unwrap().is_none());
-            assert!(peer.node.record(chat, tick.hash).unwrap().is_some());
-            check(&peer.node, open, &[]);
+            for id in [early, local] {
+                assert!(peer.node.record(chat, id.hash).unwrap().is_none());
+            }
+            for id in [foreign, tick] {
+                assert!(peer.node.record(chat, id.hash).unwrap().is_some());
+            }
         }
-        stream.check(&following.cold, open).await;
-        assert!(stream.kept.is_empty());
+        following.compare(Selection::All).await;
+        assert!(following.kept.is_empty());
 
         let Peer {
             seed,
@@ -2735,20 +2764,17 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
         h.peers.insert(0, peer);
         h.connect().await;
         stream::settle(&h, |_| true).await;
-        following.check(root).await;
-        stream.check(&following.cold, open).await;
-        assert_eq!(stream.kept.len(), 2);
-        assert!(
-            stream.kept.iter().any(|op| op.id == target),
-            "protected Add did not reappear"
-        );
+        following.compare(Selection::All).await;
+        assert_eq!(following.kept.len(), 4);
         for peer in &h.peers {
-            check(&peer.node, root, &[(early, child)]);
-            check(&peer.node, open, &[(target, item), (tick, change)]);
-            let mut live = Keeping::new(&peer.node);
-            live.check(&peer.node.app_lists(chat), open).await;
-            assert_eq!(live.kept, stream.kept);
-            assert!(peer.node.record(chat, removed.hash).unwrap().is_none());
+            check(&peer.node, root, &[(foreign, child)]);
+            check(&peer.node, target, &[(tick, change)]);
+            let page = records(&peer.node.app_chunks(chat), Selection::All, None).await;
+            assert_eq!(page.targets.len(), 2);
+            for id in [root, target] {
+                assert!(ids(&page.targets).contains(&id));
+            }
+            assert!(matches!(page.result, Ok(Update::Ready(_))));
             peer.node.shutdown().await.unwrap();
         }
     });
@@ -2756,14 +2782,14 @@ fn protected_parents_bring_back_earlier_changes_on_live_readers() {
 
 #[test]
 fn signed_space_survives_replacement_restart_and_reinstall() {
-    use lalia_node::sync::app_writer::{AppAction::Start, AppRefuse, Limits};
+    use lalia_node::sync::app_writer::{AppRefuse, Limits};
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {
         let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
         let install = |node: &Arc<Node>, publisher, format, bytes| {
             node.watch_access().unwrap().grant_limited(
                 Channel.a(),
-                [[publisher; 32].as_slice(), b"list"].concat(),
+                [[publisher; 32].as_slice(), b"a-1"].concat(),
                 format,
                 Limits { bytes },
             )
@@ -2782,14 +2808,14 @@ fn signed_space_survives_replacement_restart_and_reinstall() {
             )
         };
         let node = &h.peers[0].node;
-        node.acknowledge_readers(Channel.a(), ReaderKind::Lists)
+        node.acknowledge_readers(Channel.a(), ReaderKind::Records)
             .await
             .unwrap();
         assert!(install(node, 7, 1, 0).is_err());
         let old = install(node, 7, 1, 10_000).unwrap();
         let publish = counting(&old);
         let (answer, root) = old
-            .click_at(old.reading().unwrap(), "first".into(), Start)
+            .click_at(old.reading().unwrap(), "first".into(), original())
             .await
             .unwrap();
         fresh(answer);
@@ -2809,18 +2835,21 @@ fn signed_space_survives_replacement_restart_and_reinstall() {
         old.revoke().unwrap();
         let other = install(node, 8, 1, size).unwrap();
         assert_eq!(other.used_bytes(), 0);
-        fresh(other.click("other".into(), Start).await.unwrap());
+        fresh(other.click("other".into(), original()).await.unwrap());
         other.revoke().unwrap();
         let update = install(node, 7, 2, 2 * size - 1).unwrap();
         assert_eq!(update.used_bytes(), size);
-        assert_eq!(update.click("second".into(), Start).await.unwrap(), limited);
+        assert_eq!(
+            update.click("second".into(), original()).await.unwrap(),
+            limited
+        );
         assert_eq!(update.used_bytes(), size);
         assert!(update.allow_more(Limits { bytes: size }).is_err());
         update.allow_more(Limits { bytes: 2 * size }).unwrap();
-        fresh(update.click("second".into(), Start).await.unwrap());
+        fresh(update.click("second".into(), original()).await.unwrap());
         assert_eq!(update.used_bytes(), 2 * size);
         assert!(matches!(
-            update.click("second".into(), Start).await.unwrap(),
+            update.click("second".into(), original()).await.unwrap(),
             CommandOutcome::Done { replayed: true, .. }
         ));
         assert_eq!(update.used_bytes(), 2 * size);
@@ -2831,17 +2860,20 @@ fn signed_space_survives_replacement_restart_and_reinstall() {
         let resumed = install(&p.node, 7, 2, 2 * size).unwrap();
         assert!(
             !p.node
-                .reader_warning(Channel.a(), ReaderKind::Lists)
+                .reader_warning(Channel.a(), ReaderKind::Records)
                 .unwrap()
                 .ask()
         );
         assert_eq!(resumed.used_bytes(), 2 * size);
-        assert_eq!(resumed.click("third".into(), Start).await.unwrap(), limited);
+        assert_eq!(
+            resumed.click("third".into(), original()).await.unwrap(),
+            limited
+        );
         resumed.revoke().unwrap();
         p.clock.set_ms(START.stamp + 86_399_999);
         let reinstall = install(&p.node, 7, 1, 2 * size).unwrap();
         assert_eq!(
-            reinstall.click("third".into(), Start).await.unwrap(),
+            reinstall.click("third".into(), original()).await.unwrap(),
             limited
         );
         reinstall.revoke().unwrap();
@@ -2849,7 +2881,7 @@ fn signed_space_survives_replacement_restart_and_reinstall() {
         let forward = install(&p.node, 7, 1, 2 * size).unwrap();
         p.clock.set_ms(START.stamp);
         assert_eq!(
-            forward.click("rollback".into(), Start).await.unwrap(),
+            forward.click("rollback".into(), original()).await.unwrap(),
             limited
         );
         forward.revoke().unwrap();
@@ -2867,7 +2899,10 @@ fn signed_space_survives_replacement_restart_and_reinstall() {
         for (publisher, expected) in [(7, 2 * size), (8, 2 * size), (9, size)] {
             let grant = install(&p.node, publisher, 1, expected).unwrap();
             assert_eq!(grant.used_bytes(), expected);
-            assert_eq!(grant.click("full".into(), Start).await.unwrap(), limited);
+            assert_eq!(
+                grant.click("full".into(), original()).await.unwrap(),
+                limited
+            );
             grant.revoke().unwrap();
         }
         // A count cannot publish damage. The ordinary verified reader can.
@@ -2893,7 +2928,7 @@ fn signed_space_survives_replacement_restart_and_reinstall() {
         let withdrawn = install(&p.node, 7, 1, 2).unwrap();
         assert_eq!(withdrawn.used_bytes(), 2 * size, "forgot a withdrawn save");
         assert_eq!(
-            withdrawn.click("full".into(), Start).await.unwrap(),
+            withdrawn.click("full".into(), original()).await.unwrap(),
             limited
         );
         for peer in &h.peers {
@@ -2918,16 +2953,16 @@ fn later_versions_deliver_app_pairs() {
             let mut h = History::new(dir.path(), clocks, false).await;
             let totals = &mut Seen::default();
             let mut follow = Following::new(&h.peers[first].node);
-            follow.compare(selection(None)).await;
+            follow.compare(Selection::All).await;
             for i in [first, 1 - first] {
                 h.later(features::Pick(u32::try_from(i).unwrap()), totals)
                     .await;
-                follow.compare(selection(None)).await;
+                follow.compare(Selection::All).await;
             }
             h.connect().await;
             h.drain(first).await;
             h.disconnect(trace).await;
-            follow.compare(selection(None)).await;
+            follow.compare(Selection::All).await;
             // Each writer sent a root and answered the other's root.
             // Check both deliveries before the omitted-registry replay.
             for (i, p) in h.peers.iter().enumerate() {
@@ -2965,30 +3000,45 @@ fn independent_app_entries() {
             let chat = Channel.a();
             let live = h.peers[i].node.app_view(chat);
             let empty = live.revision().unwrap();
-            let choices = h.peers[i].node.app_lists(chat);
-            let old = choices.revision().unwrap();
-            let none = lists(&choices, selection(None)).await;
-            assert!(none.choices.is_empty() && !none.waiting);
+            let stream = h.peers[i].node.app_chunks(chat);
+            let old = stream.revision().unwrap();
             let mut follow = Following::new(&h.peers[i].node);
-            follow.compare(selection(None)).await;
+            follow.compare(Selection::All).await;
+            assert!(follow.kept.is_empty() && follow.previous.is_some());
             let root = h.send_app(i, Channel, START, totals).await;
-            follow.compare(selection(None)).await;
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
+            assert_eq!(ids(&follow.kept), [root]);
             let mut next_run = Following::new(&h.peers[i].node);
             next_run.previous = follow.previous.clone();
-            let steps = next_run.check(root).await;
+            let steps = next_run.compare(Selection::All).await;
             assert!(steps.contains(&Step::Page(0)) && !steps.contains(&Step::Root));
-            let mut different = selection(Some(root));
-            different.format += 1;
-            next_run.compare(different).await;
-            next_run.check(root).await;
-            let mut different = selection(Some(root));
-            different.package.push(b'b');
-            next_run.compare(different).await;
+            let mut different = package();
+            different.push(b'b');
+            for (name, format) in [(package(), 2), (different, 1)] {
+                let part = next_run
+                    .live
+                    .records(
+                        next_run.live.revision().unwrap(),
+                        name,
+                        format,
+                        Selection::All,
+                        next_run.previous.take(),
+                    )
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(part.reset && part.changes.is_empty() && part.targets.is_empty());
+                next_run.previous = Some(ready(part));
+                next_run.compare(Selection::All).await;
+                assert_eq!(ids(&next_run.kept), [root]);
+            }
             let opened = live.revision().unwrap();
             assert_ne!(opened, empty, "missed App arrival");
             assert!(
-                choices.select(old, selection(None)).await.is_err(),
+                stream
+                    .records(old, package(), 1, Selection::All, None)
+                    .await
+                    .is_err(),
                 "old question"
             );
             assert_eq!(live.revision().unwrap(), opened, "unchanged state");
@@ -3007,30 +3057,25 @@ fn independent_app_entries() {
             assert!(view.text.is_none(), "App root indexed");
             // The node here advances its rebuild only as the history runs
             // its jobs. An exposed pane must wait and then wake on completion.
-            let showing = choices.baseline().unwrap();
+            let showing = stream.baseline().unwrap();
             let grant = node
                 .watch_access()
                 .unwrap()
-                .grant_app(chat, selection(None).package, 1)
+                .grant_app(chat, package(), 1)
                 .unwrap();
             let counted = counting(&grant);
             node.rebuild(chat).await.unwrap();
-            follow.check(root).await;
-            let rebuilding = choices.revision().unwrap();
+            follow.compare(Selection::All).await;
+            let rebuilding = stream.revision().unwrap();
             assert_ne!(rebuilding, showing, "missed rebuild");
-            use lalia_node::sync::app_writer::{AppAction, AppRefuse};
+            let preparing = records(&stream, Selection::All, None).await;
+            assert!(matches!(preparing.result, Ok(Update::Preparing)));
+            assert!(preparing.changes.is_empty() && preparing.targets.is_empty());
+            use lalia_node::sync::app_writer::AppRefuse;
             assert_eq!(
-                grant
-                    .click("during".into(), AppAction::Start)
-                    .await
-                    .unwrap(),
+                grant.click("during".into(), original()).await.unwrap(),
                 CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Unavailable)),
                 "a failed count has a definite answer"
-            );
-            assert_eq!(
-                lists(&choices, selection(Some(root))).await.selected,
-                Preview::Preparing,
-                "published a partial list"
             );
             let state = node.watch_state();
             h.finish(&[i]).await;
@@ -3039,17 +3084,17 @@ fn independent_app_entries() {
                 grant.used_bytes(),
                 h.peers[i]
                     .node
-                    .app_space(chat, &selection(None).package, false)
+                    .app_space(chat, &package(), false)
                     .unwrap()
                     .0
             );
             grant.revoke().unwrap();
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
             assert!(state.has_changed().unwrap(), "no wake after rebuild");
-            let done = choices.revision().unwrap();
+            let done = stream.revision().unwrap();
             assert_ne!(done, rebuilding, "missed end of rebuild");
-            assert_eq!(lists(&choices, selection(None)).await.choices[0].id, root);
-            assert_ne!(choices.baseline().unwrap(), done, "old exposure");
+            assert_eq!(ids(&follow.kept), [root]);
+            assert_ne!(stream.baseline().unwrap(), done, "old exposure");
             let opened = live.revision().unwrap();
             let mut child = AppWrite {
                 root: Some(root),
@@ -3061,10 +3106,10 @@ fn independent_app_entries() {
             let early = h.send_app(j, Channel, child, totals).await;
             let other = &h.peers[j].node;
             let mut waiting = Following::new(other);
-            waiting.check(root).await;
+            waiting.compare(Selection::Kind(3)).await;
+            assert!(waiting.kept.is_empty());
+            assert_eq!(waiting.previous.as_ref().unwrap().missing(), 1);
             assert_eq!(other.app_preview(chat, root).unwrap(), Preview::Pending);
-            let missing = lists(&other.app_lists(chat), selection(None)).await;
-            assert!(missing.choices.is_empty() && missing.waiting);
             assert!(other.app_preview(Bridged.a(), root).is_err());
             let mut expected = vec![(early, child)];
             for (writer, size, shape) in [
@@ -3076,8 +3121,8 @@ fn independent_app_entries() {
                 child.size = size;
                 child.shape = shape;
                 let id = h.send_app(writer, Channel, child, totals).await;
-                follow.check(root).await;
-                waiting.check(root).await;
+                follow.compare(Selection::All).await;
+                waiting.compare(Selection::Kind(3)).await;
                 if size >= 1024 {
                     expected.push((id, child));
                 }
@@ -3094,38 +3139,46 @@ fn independent_app_entries() {
                 child.root = Some(reference);
                 child.shape = Shape::Plain;
                 h.send_app(i, Channel, child, totals).await;
-                follow.check(root).await;
+                follow.compare(Selection::All).await;
             }
             let current = live.revision().unwrap();
             assert_ne!(current, opened, "missed backdated changes");
             // Hiding drops the receiver and the last published continuation.
-            let hidden = follow.hold(selection(Some(root)), Step::Root);
+            let hidden = follow.hold(Selection::Linked(root), Step::Root);
             drop(hidden.answer);
             follow.previous = None;
             hidden.release.send(()).unwrap();
             follow.live.baseline().unwrap();
-            let reopened = follow.check(root).await;
+            let reopened = follow.compare(Selection::All).await;
             assert!(reopened.contains(&Step::Page(0)) && !reopened.contains(&Step::Root));
-            let held = Hold::open(&choices, root, Step::Page(0));
+            let held = Hold::open(&stream, Step::Page(0));
             for word in ["ordinary", "chatcontrolword"] {
                 h.post_text(i, Channel, word.into(), totals).await;
-                assert!(follow.check(root).await.contains(&Step::Arrivals(1, 0)));
+                assert!(
+                    follow
+                        .compare(Selection::All)
+                        .await
+                        .contains(&Step::Arrivals(1, 0))
+                );
                 assert_eq!(live.revision().unwrap(), current, "rescanned after Chat");
                 let n = h.features.seen.of("repeated");
                 h.features.repeat(&h.peers[i], 0).await;
-                follow.check(root).await;
+                follow.compare(Selection::All).await;
                 assert_eq!(h.features.seen.of("repeated"), n + 1);
                 assert_eq!(live.revision().unwrap(), current, "rescanned after receipt");
             }
             held.release.send(()).unwrap();
-            assert_eq!(
-                held.answer.await.unwrap().unwrap().selected,
-                h.peers[i].node.app_preview(chat, root).unwrap()
-            );
+            let mut answer = held.answer.await.unwrap().unwrap();
+            assert!(matches!(answer.result, Ok(Update::Ready(_))));
+            answer
+                .changes
+                .sort_by_key(|op| (op.item.stamp_ms, op.id.device, op.id.event));
+            assert_eq!(answer.changes, follow.kept);
+            assert_eq!(ids(&answer.targets), [root]);
             assert_eq!(held.steps.into_iter().collect::<Vec<_>>(), [Step::Closed]);
-            let stale = Hold::open(&choices, root, Step::Closed);
+            let stale = Hold::open(&stream, Step::Closed);
             let node = h.peers[i].node.clone();
-            let package = selection(None).package;
+            let package = package();
             let grant = node
                 .watch_access()
                 .unwrap()
@@ -3155,8 +3208,8 @@ fn independent_app_entries() {
                 "published after foreign arrival"
             );
             h.disconnect(trace).await;
-            follow.check(root).await;
-            waiting.check(root).await;
+            follow.compare(Selection::All).await;
+            waiting.compare(Selection::Kind(3)).await;
             h.restart(j, trace).await;
             h.finish(&[i, j]).await;
             for p in &h.peers {
@@ -3164,13 +3217,15 @@ fn independent_app_entries() {
                 h.features.check(p, Personal.a(), &[chat], &BTreeSet::new());
                 let node = &p.node;
                 check(node, root, &expected);
-                let pane = node.app_lists(chat);
-                let first = lists(&pane, selection(None)).await;
-                assert_eq!(first.choices.len(), 1);
-                assert_eq!(first.choices[0].id, root);
-                let open = lists(&pane, selection(Some(root))).await;
-                assert!(open.choices.is_empty());
-                assert_eq!(open.selected, node.app_preview(chat, root).unwrap());
+                let page = records(&node.app_chunks(chat), Selection::Kind(3), None).await;
+                assert_eq!(ids(&page.targets), [root]);
+                assert_eq!(page.targets[0].item, START.shown(root.device));
+                assert_eq!(page.changes.len(), expected.len() + 1);
+                for &(id, op) in &expected {
+                    let actual = page.changes.iter().find(|op| op.id == id).unwrap();
+                    assert_eq!(actual.item, op.shown(id.device));
+                }
+                assert_eq!(ready(page).missing(), 3);
                 for missing in [early, wrong] {
                     assert_eq!(node.app_preview(chat, missing).unwrap(), Preview::Pending);
                 }
@@ -3264,9 +3319,10 @@ fn unattributed_app_notices() {
                     ..START
                 };
                 let mut follow = Following::new(&h.peers[i].node);
-                follow.check(root).await;
+                follow.compare(Selection::All).await;
                 let id = h.send_app(i, Channel, unknown, totals).await;
-                follow.check(root).await;
+                follow.compare(Selection::All).await;
+                assert_eq!(ids(&follow.kept), [root], "unreadable row hid an original");
                 let node = &h.peers[i].node;
                 let raw = node.record(chat, id.hash).unwrap().unwrap();
                 assert_eq!(raw.status, Status::Admitted);
@@ -3290,12 +3346,6 @@ fn unattributed_app_notices() {
                     Preview::Incomplete,
                     "unattributed App notice {shape:?}"
                 );
-                let live = node.app_lists(chat);
-                let first = lists(&live, selection(None)).await;
-                assert_eq!(first.choices.len(), 1, "unreadable row hid a list");
-                assert_eq!(first.choices[0].id, root);
-                let open = lists(&live, selection(Some(root))).await;
-                assert!(matches!(open.selected, Preview::Read { root: r, .. } if r.id == root));
                 h.features
                     .check(&h.peers[i], Personal.a(), &[chat], &BTreeSet::new());
                 check(&h.peers[j].node, root, &[]);
@@ -3343,7 +3393,7 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
             };
             let child = h.send_app(i, Channel, op, totals).await;
             let local = h.peers[j].seed;
-            let package = selection(None).package;
+            let package = package();
             let length = |id: Root| {
                 let record = h.peers[i].node.record(chat, id.hash).unwrap().unwrap();
                 u64::try_from(lalia_proto::seal::signed_content_len(
@@ -3370,9 +3420,7 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
             assert!(!peer.node.rebuilt_after_read(chat));
             h.preview_retry(peer).await;
             let mut follow = Following::new(&peer.node);
-            let mut keeping = Keeping::new(&peer.node);
-            keeping.check(&follow.cold, root).await;
-            follow.check(root).await;
+            follow.compare(Selection::Kind(3)).await;
             for (hash, restart) in [
                 (root.hash, true),
                 (child.hash, true),
@@ -3384,7 +3432,6 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                     let bytes = h.corrupt(j, chat, hash).await;
                     assert!(follow.live.revision().is_err(), "followed a closed node");
                     follow = Following::new(&h.peers[j].node);
-                    keeping = Keeping::new(&h.peers[j].node);
                     bytes
                 } else {
                     let path = h.peers[j].core.path.as_deref().unwrap();
@@ -3440,17 +3487,13 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                     "duplicate started a rebuild"
                 );
                 assert_eq!(node.app_preview(chat, root).unwrap(), Preview::Incomplete);
-                follow.check(root).await;
-                keeping.check(&follow.cold, root).await;
-                let pane = node.app_lists(chat);
-                let open = lists(&pane, selection(Some(root))).await;
+                follow.compare(Selection::Kind(3)).await;
                 if hash == root.hash {
-                    assert!(open.waiting);
-                    assert_eq!(open.selected, Preview::Pending);
+                    assert!(follow.kept.is_empty());
+                    assert_eq!(follow.previous.as_ref().unwrap().missing(), 1);
                 } else {
-                    assert!(
-                        matches!(open.selected, Preview::Read { children, .. } if children.is_empty())
-                    );
+                    assert_eq!(ids(&follow.kept), [root]);
+                    assert_eq!(follow.previous.as_ref().unwrap().missing(), 0);
                 }
                 let ready = node.window::<ChatFeature>(chat, None, 1).unwrap().status;
                 assert!(matches!(ready, lalia_node::ChatStatus::Ready { .. }));
@@ -3470,8 +3513,10 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
                 );
                 grant.revoke().unwrap();
                 assert_ne!(view.revision().unwrap(), damaged, "missed repair");
-                follow.check(root).await;
-                keeping.check(&follow.cold, root).await;
+                follow.compare(Selection::Kind(3)).await;
+                assert_eq!(follow.previous.as_ref().unwrap().missing(), 0);
+                assert_eq!(follow.kept.len(), 2);
+                assert!(ids(&follow.kept).contains(&child));
                 assert_eq!(stale.finish().await.unwrap(), Preview::Incomplete);
                 assert!(
                     !node.rebuilt_after_read(chat),
@@ -3521,7 +3566,7 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
             grant.revoke().unwrap();
             let view = h.peers[1].node.app_view(chat);
             let mut allowed = Following::new(&h.peers[0].node);
-            allowed.check(root).await;
+            allowed.compare(Selection::All).await;
             view.revision().unwrap();
             let earlier = Hold::at(&view, root, Step::Page(0));
             let late_view = h.peers[1].node.app_view(chat);
@@ -3530,7 +3575,7 @@ fn app_read_discovers_damage_and_waits_for_exact_repair() {
             let mut head = h.head.next();
             head.barred = Some((Channel, 2));
             h.service(head).await;
-            let fresh = allowed.check(root).await;
+            let fresh = allowed.compare(Selection::All).await;
             assert!(fresh.contains(&Step::Page(0)) && !fresh.contains(&Step::Root));
             assert!(
                 view.revision().is_err(),
@@ -3581,9 +3626,9 @@ fn a_blind_holder_relays_app_originals_after_restart() {
             h.finish(&[0]).await;
             let holder = &h.peers[0].node;
             assert!(holder.app_preview(chat, root).is_err());
-            assert!(holder.app_updates(chat).baseline().is_err());
+            assert!(holder.app_chunks(chat).baseline().is_err());
             let mut follow = Following::new(&h.peers[reader].node);
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
             for (hash, raw) in &originals {
                 let row = holder.record(chat, *hash).unwrap().unwrap();
                 assert_eq!(row.status, Status::Blind);
@@ -3603,7 +3648,7 @@ fn a_blind_holder_relays_app_originals_after_restart() {
                 assert_eq!(row.raw, raw);
             }
             check(n, root, &[(child, op)]);
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
             let source = &h.peers[writer].node;
             assert_eq!(source.unconfirmed(chat).unwrap(), 2);
             for p in &h.peers {
@@ -3639,7 +3684,7 @@ fn a_new_device_waits_for_the_private_app_key() {
             assert_eq!(locked.raw, original.raw);
             assert_eq!(reader.app_preview(chat, root).unwrap(), Preview::Pending);
             let mut follow = Following::in_chat(reader, chat);
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
             assert_eq!(h.confirm(0, Group, 3).await, Confirmation::Saved);
             h.resume(2, Group, trace).await;
             h.settle_edges(&[2], &[]).await;
@@ -3648,7 +3693,7 @@ fn a_new_device_waits_for_the_private_app_key() {
             assert_eq!(admitted.status, Status::Admitted);
             assert_eq!(admitted.raw, original.raw);
             check(reader, root, &[]);
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
 
             // Eligibility is checked at admission. This new device can
             // sign a time earlier than either its join or the root.
@@ -3662,7 +3707,7 @@ fn a_new_device_waits_for_the_private_app_key() {
             // finish the resulting writes before comparing two snapshots.
             h.settle_edges(&[2], &[]).await;
             h.cut(2, trace).await;
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
             for i in [0, 2] {
                 check(&h.peers[i].node, root, &[(child, op)]);
             }
@@ -3756,12 +3801,12 @@ fn late_app_and_chat_wait_for_their_seal() {
                 let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
                 let late = Late::send(&mut h, room, writer, size, trace).await;
                 let mut follow = Following::in_chat(&h.peers[reader].node, room.a());
-                follow.check(late.root).await;
+                follow.compare(Selection::All).await;
                 h.cut(writer, trace).await;
                 let signer = h.peers[writer].seed;
                 h.service(h.head.next().revoke(signer)).await;
                 h.finish(&[reader]).await;
-                follow.check(late.root).await;
+                follow.compare(Selection::All).await;
                 // Reopen the hub's rooms but hold its seal job until
                 // the relay has finished, as in the limits histories.
                 while ROOMS.iter().any(|&r| h.shares(0, r)) {
@@ -3770,10 +3815,10 @@ fn late_app_and_chat_wait_for_their_seal() {
                 h.only(reader).await;
                 h.settle_edges(&[reader], &[0]).await;
                 late.check(&h, reader, false);
-                follow.check(late.root).await;
+                follow.compare(Selection::All).await;
                 h.settle_edges(&[reader], &[]).await;
                 late.check(&h, reader, true);
-                follow.check(late.root).await;
+                follow.compare(Selection::All).await;
                 h.cut(reader, trace).await;
                 for p in &h.peers {
                     p.node.shutdown().await.unwrap();
@@ -3795,7 +3840,7 @@ fn a_group_departure_does_not_require_a_seal() {
             let late = Late::send(&mut h, Group, 1, size, trace).await;
             let chat = Group.a();
             let mut follow = Following::in_chat(&h.peers[2].node, chat);
-            follow.check(late.root).await;
+            follow.compare(Selection::All).await;
             let writer = &h.peers[1].node;
             let left = writer.leave(chat, stream::request()).await.unwrap();
             assert!(writer.app_preview(chat, late.root).is_err());
@@ -3812,7 +3857,7 @@ fn a_group_departure_does_not_require_a_seal() {
             assert!(!trust.rights(late.root.device, chat).writes);
             assert!(!trust.needs_seal(chat, late.root.device));
             late.check(&h, 2, true);
-            follow.check(late.root).await;
+            follow.compare(Selection::All).await;
             h.disconnect(trace).await;
             for p in &h.peers {
                 p.node.shutdown().await.unwrap();
@@ -3838,7 +3883,7 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
                 h.post_text(i, Channel, "before copy".into(), totals).await;
                 h.restore(Copy(i), trace, totals).await;
                 let start = AppWrite {
-                    body: Some(AppBody::Title("Expense")),
+                    body: Some(AppBody::Record(70)),
                     ..START
                 };
                 let old = h.send_app(i, Channel, start, totals).await;
@@ -3868,7 +3913,9 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
                 check_link(&h.peers[j].node, Some(old));
                 let mut follow = Following::new(&h.peers[j].node);
                 follow.check(old).await;
-                let package = selection(None).package;
+                assert_eq!(follow.kept.len(), 2);
+                assert!(ids(&follow.kept).contains(&child));
+                let package = package();
                 let space = |node: &Node| node.app_space(chat, &package, true).unwrap();
                 let (local, both) = space(&h.peers[j].node);
                 assert!(both > local && local > 0);
@@ -3894,7 +3941,7 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
                     }
                 }
                 let changed = AppWrite {
-                    body: Some(AppBody::Title("Replacement")),
+                    body: Some(AppBody::Record(71)),
                     ..START
                 };
                 let post = features::post((chat, h.peers[i].message(old.event)), "instead".into());
@@ -3923,6 +3970,17 @@ fn a_replacement_does_not_inherit_the_first_roots_children() {
                 assert_eq!(grant.used_bytes(), local, "foreign displacement");
                 grant.revoke().unwrap();
                 follow.check(old).await;
+                assert!(follow.kept.is_empty() && follow.previous.is_none());
+                let missing = records(&follow.cold, Selection::Linked(old), None).await;
+                assert!(matches!(missing.result, Ok(Update::Missing)));
+                follow.compare(Selection::All).await;
+                assert!(ids(&follow.kept).contains(&child));
+                assert!(!ids(&follow.kept).contains(&old));
+                if !as_chat {
+                    follow.check(new).await;
+                    assert_eq!(ids(&follow.kept), [new]);
+                    assert_eq!(follow.previous.as_ref().unwrap().missing(), 1);
+                }
                 let (replaced, total) = space(&h.peers[j].node);
                 assert_eq!(replaced, local);
                 assert_eq!(total, local + space(&h.peers[i].node).0);
@@ -3955,34 +4013,15 @@ fn a_replaced_child_moves_between_roots() {
         worker::run(async {
             let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
             let totals = &mut Seen::default();
-            let from = h.send_app(i, Channel, START, totals).await;
-            let to = h.send_app(j, Channel, START, totals).await;
-            // A program on i has the references but not the signed Start.
-            let third = h.send_app(j, Channel, START, totals).await;
-            let original = AppWrite {
-                root: Some(third),
+            let start = AppWrite {
+                body: Some(AppBody::Record(70)),
                 ..START
             };
-            let item = h.send_app(i, Channel, original, totals).await;
-            let early = h.send_app(i, Channel, set(third, item), totals).await;
-            let mut waiting = Keeping::new(&h.peers[i].node);
-            let pending = waiting.read(third).await;
-            assert!(pending.changes.is_empty(), "disclosed before Start");
-            assert!(pending.targets.is_empty(), "target before Start");
-            let (answer, _) = pending.result.ok().unwrap();
-            assert_eq!(answer.selected, Preview::Pending);
+            let from = h.send_app(i, Channel, start, totals).await;
+            let to = h.send_app(j, Channel, start, totals).await;
             h.connect().await;
             h.drain(i).await;
             h.disconnect(trace).await;
-            let ready = waiting.read(third).await;
-            assert!(ready.reset);
-            assert!(ready.changes.iter().any(|op| op.id == early));
-            let expected = Operation {
-                links: vec![],
-                id: item,
-                item: original.shown(item.device),
-            };
-            assert_eq!(ready.targets, [expected]);
             h.restore(Copy(i), trace, totals).await;
             let first = AppWrite {
                 root: Some(from),
@@ -3992,17 +4031,23 @@ fn a_replaced_child_moves_between_roots() {
             let old = h.send_app(i, Channel, first, totals).await;
             let mut source = Following::new(&h.peers[j].node);
             let mut dest = Following::new(&h.peers[j].node);
-            let mut before_move = Keeping::new(&h.peers[j].node);
-            let mut after_move = Keeping::new(&h.peers[j].node);
             source.check(from).await;
             dest.check(to).await;
+            assert_eq!(ids(&source.kept), [from]);
+            assert_eq!(ids(&dest.kept), [to]);
             h.connect().await;
             h.drain(i).await;
             h.disconnect(trace).await;
             source.check(from).await;
             dest.check(to).await;
-            before_move.check(&source.cold, from).await;
-            after_move.check(&dest.cold, to).await;
+            assert_eq!(source.kept.len(), 2);
+            assert!(
+                source
+                    .kept
+                    .iter()
+                    .any(|op| op.id == old && op.item.body.is_none())
+            );
+            assert_eq!(ids(&dest.kept), [to]);
             h.restore(PutBack(i), trace, totals).await;
             // Advance the writer's sequence past the old version.
             h.post_text(i, Channel, "after copy".into(), totals).await;
@@ -4012,10 +4057,10 @@ fn a_replaced_child_moves_between_roots() {
                 ..START
             };
             let (new, release) = h.replace_app(i, old, Ask::App(&moved), totals).await;
-            check(&h.peers[i].node, from, &[]);
-            check(&h.peers[i].node, to, &[(new, moved)]);
-            check(&h.peers[j].node, from, &[(old, first)]);
-            check(&h.peers[j].node, to, &[]);
+            check_root(&h.peers[i].node, from, start, &[]);
+            check_root(&h.peers[i].node, to, start, &[(new, moved)]);
+            check_root(&h.peers[j].node, from, start, &[(old, first)]);
+            check_root(&h.peers[j].node, to, start, &[]);
             let view = h.peers[j].node.app_view(Channel.a());
             let before = view.revision().unwrap();
             let held = Hold::at(&view, from, Step::Page(0));
@@ -4027,66 +4072,25 @@ fn a_replaced_child_moves_between_roots() {
             assert_ne!(view.revision().unwrap(), before, "missed move");
             source.check(from).await;
             dest.check(to).await;
-            before_move.check(&source.cold, from).await;
-            after_move.check(&dest.cold, to).await;
-            check(&h.peers[j].node, to, &[(new, moved)]);
+            assert_eq!(ids(&source.kept), [from]);
+            assert_eq!(dest.kept.len(), 2);
+            assert!(ids(&dest.kept).contains(&new));
+            check_root(&h.peers[j].node, to, start, &[(new, moved)]);
             h.restart(j, trace).await;
             h.finish(&[i, j]).await;
             for p in &h.peers {
-                check(&p.node, from, &[]);
-                check(&p.node, to, &[(new, moved)]);
+                check_root(&p.node, from, start, &[]);
+                check_root(&p.node, to, start, &[(new, moved)]);
+                let page = records(&p.node.app_chunks(Channel.a()), Selection::All, None).await;
+                assert_eq!(ids(&page.targets), [to]);
+                assert_eq!(page.targets[0].item, start.shown(to.device));
+                assert!(ids(&page.changes).contains(&new));
+                assert!(!ids(&page.changes).contains(&old));
+                assert!(matches!(page.result, Ok(Update::Ready(_))));
                 for hash in [old.hash, new.hash] {
                     assert!(p.node.record(Channel.a(), hash).unwrap().is_some());
                 }
             }
-            let mut reader = Keeping::new(&h.peers[j].node);
-            reader
-                .check(&h.peers[j].node.app_lists(Channel.a()), to)
-                .await;
-            let foreign = Root {
-                audience: Bridged.a(),
-                ..new
-            };
-            let other_package = AppWrite {
-                shape: Shape::OtherPublisher,
-                ..moved
-            };
-            let other_format = AppWrite {
-                shape: Shape::OtherFormat,
-                ..moved
-            };
-            let publisher = h.send_app(j, Channel, other_package, totals).await;
-            let format = h.send_app(j, Channel, other_format, totals).await;
-            for (target, why) in [
-                (old, "displaced hash"),
-                (item, "another Start"),
-                (publisher, "another package"),
-                (format, "another format"),
-                (foreign, "another chat"),
-            ] {
-                let change = h.send_app(j, Channel, set(to, target), totals).await;
-                let part = reader.read(to).await;
-                assert!(!part.reset);
-                assert_eq!(part.changes.len(), 1);
-                assert_eq!(part.changes[0].id, change);
-                assert_eq!(set_target(&part.changes[0]), Some(target));
-                assert!(part.targets.is_empty(), "unexpected target: {why}");
-            }
-            // A reference in another chat must not consume the local
-            // target's place in this turn's set of visited originals.
-            for target in [foreign, new, new] {
-                h.send_app(j, Channel, set(to, target), totals).await;
-            }
-            let part = reader.read(to).await;
-            assert!(!part.reset);
-            let targets: Vec<_> = part.changes.iter().map(set_target).collect();
-            assert_eq!(targets, [Some(foreign), Some(new), Some(new)]);
-            let exact = Operation {
-                links: vec![],
-                id: new,
-                item: moved.shown(new.device),
-            };
-            assert_eq!(part.targets, [exact], "one exact target");
             for p in &h.peers {
                 p.node.shutdown().await.unwrap();
             }
@@ -4147,7 +4151,7 @@ fn a_preview_rechecks_one_unmarked_original_at_a_time() {
             let peer = &h.peers[j];
             let node = &peer.node;
             let failures = peer.failures();
-            let live = node.app_lists(chat);
+            let live = node.app_chunks(chat);
             let before = live.revision().unwrap();
             peer.fail(0, 1);
             let refused = node.app_preview(chat, root).unwrap_err();
@@ -4238,24 +4242,32 @@ fn only_the_latest_question_in_a_view_is_answered() {
             let totals = &mut Seen::default();
             let first = h.send_app(i, Channel, START, totals).await;
             let mut follow = Following::new(&h.peers[i].node);
-            follow.check(first).await;
+            follow.compare(Selection::All).await;
             for _ in 0..64 {
                 h.send_app(i, Channel, START, totals).await;
-                follow.check(first).await;
+                follow.compare(Selection::All).await;
             }
             let last = h.send_app(i, Channel, START, totals).await;
-            let held = follow.hold(selection(Some(first)), Step::Closed);
-            let latest = follow.live.follow(
+            let held = follow.hold(Selection::All, Step::Closed);
+            let latest = follow.live.records(
                 follow.live.revision().unwrap(),
-                selection(Some(last)),
+                package(),
+                1,
+                Selection::Kind(3),
                 follow.previous.clone(),
             );
             held.release.send(()).unwrap();
             assert!(held.answer.await.is_err());
-            let (answer, applied) = latest.await.unwrap().unwrap();
-            assert_eq!(answer, lists(&follow.cold, selection(Some(last))).await);
-            follow.previous = applied;
-            follow.check(last).await;
+            let answer = latest.await.unwrap().unwrap();
+            assert!(answer.reset);
+            assert_eq!(answer.changes.len(), 66);
+            assert!(ids(&answer.changes).contains(&last));
+            let update = collect(&follow.live, answer, &mut follow.kept).await;
+            let Update::Ready(applied) = update else {
+                panic!("superseding records query failed")
+            };
+            follow.previous = Some(applied);
+            follow.compare(Selection::Kind(3)).await;
             // Observe the locks with the other drivers idle and no Links.
             h.files_done().await;
             h.quiet().await;
@@ -4402,8 +4414,8 @@ fn app_preview_limits() {
             let mut expected = Vec::new();
             let mut follow = Following::new(&h.peers[0].node);
             let mut delayed = Following::new(&h.peers[0].node);
-            follow.check(root).await;
-            delayed.check(root).await;
+            follow.compare(Selection::All).await;
+            delayed.compare(Selection::All).await;
             for n in 1..=256 {
                 let op = AppWrite {
                     root: Some(root),
@@ -4412,10 +4424,10 @@ fn app_preview_limits() {
                     ..START
                 };
                 let id = h.send_app(0, Channel, op, totals).await;
-                let steps = follow.check(root).await;
-                assert!(steps.contains(&Step::Arrivals(1, 1)), "child {n}");
+                follow.arrival(id, op).await;
                 expected.push((id, op));
                 if n >= 254 {
+                    follow.compare(Selection::All).await;
                     check(&h.peers[0].node, root, &expected);
                 }
             }
@@ -4426,98 +4438,119 @@ fn app_preview_limits() {
                 ..START
             };
             let other = h.send_app(0, Channel, large, totals).await;
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
             check_root(&h.peers[0].node, other, large, &[]);
             let mut roots = vec![other];
             for _ in 259..=512 {
-                roots.push(h.send_app(0, Channel, START, totals).await);
-                let steps = follow.check(root).await;
-                assert!(steps.contains(&Step::Arrivals(1, 1)), "unrelated Start");
+                let id = h.send_app(0, Channel, START, totals).await;
+                roots.push(id);
+                follow.arrival(id, START).await;
             }
+            follow.compare(Selection::All).await;
             check(&h.peers[0].node, root, &expected);
             let earlier = AppWrite {
                 stamp: START.stamp - back,
                 ..START
             };
             let first = h.send_app(0, Channel, earlier, totals).await;
-            follow.check(root).await;
+            follow.compare(Selection::All).await;
             let due = h.peers[0].node.retry_due();
             assert_eq!(due, None);
             let answer = h.peers[0].node.app_preview(Channel.a(), root).unwrap();
             assert_eq!(answer, Preview::Incomplete, "App page budget");
             assert_eq!(h.peers[0].node.retry_due(), due, "budget scheduled a retry");
-            let pane = h.peers[0].node.app_lists(Channel.a());
-            let mut want = selection(Some(root));
-            let old = Hold::open(&pane, root, Step::Closed);
+            let pane = h.peers[0].node.app_chunks(Channel.a());
+            let stale = records(&pane, Selection::All, None)
+                .await
+                .result
+                .err()
+                .unwrap();
+            let old = Hold::open(&pane, Step::Closed);
             roots.push(h.send_app(0, Channel, START, totals).await);
-            follow.check(root).await;
-            let steps = delayed.check(root).await;
-            assert_eq!(steps.iter().filter(|s| **s == Step::Open).count(), 2);
+            follow.compare(Selection::All).await;
+            let steps = delayed.compare(Selection::All).await;
             assert!(steps.contains(&Step::Arrivals(32, 32)));
+            assert_eq!(delayed.kept, follow.kept);
+            assert_eq!(follow.kept.len(), 514);
             old.release.send(()).unwrap();
             assert!(old.answer.await.is_err(), "mixed pages after change");
             assert!(
                 old.steps.into_iter().next().is_none(),
                 "continued stale read"
             );
-            let page = lists(&pane, selection(Some(root))).await;
             assert!(
-                matches!(page.selected, Preview::Read { root: selected, overflow: true, .. } if selected.id == root)
+                pane.resume(stale).await.is_err(),
+                "resumed after an arrival"
             );
-            let stream = h.peers[0].node.app_chunks(Channel.a());
-            let read = || {
-                stream.begin(
-                    stream.revision().unwrap(),
-                    selection(Some(root)),
-                    None,
-                    Some(set_target),
-                )
-            };
-            let mut chunk = read().await.unwrap().unwrap();
-            assert!(chunk.reset);
+            let mut chunk = records(&pane, Selection::All, None).await;
+            assert!(chunk.reset && chunk.result.is_err());
             let mut delivered = BTreeSet::new();
-            let (_, applied) = loop {
+            let applied = loop {
                 for op in chunk.changes {
                     assert!(delivered.insert(op.id.hash), "duplicate across chunks");
                 }
                 match chunk.result {
-                    Ok(answer) => break answer,
+                    Ok(Update::Ready(page)) => break page,
+                    Ok(Update::Preparing | Update::Incomplete | Update::Missing) => {
+                        panic!("incomplete records history")
+                    }
                     Err(next) => {
-                        chunk = stream.resume(next).await.unwrap().unwrap();
+                        chunk = pane.resume(next).await.unwrap().unwrap();
                         assert!(!chunk.reset);
                     }
                 }
             };
-            assert_eq!(delivered, expected.iter().map(|(id, _)| id.hash).collect());
-            let at = stream.revision().unwrap();
-            let unchanged = stream
-                .begin(at, selection(Some(root)), applied, Some(set_target))
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(!unchanged.reset && unchanged.changes.is_empty());
-            let stale = read().await.unwrap().unwrap().result.err().unwrap();
-            stream.baseline().unwrap();
+            roots.extend([first, root]);
+            roots.extend(expected.iter().map(|(id, _)| *id));
+            assert_eq!(delivered, roots.iter().map(|id| id.hash).collect());
+            let unchanged = records(&pane, Selection::All, Some(applied)).await;
             assert!(
-                stream.resume(stale).await.is_err(),
+                !unchanged.reset && unchanged.changes.is_empty() && unchanged.targets.is_empty()
+            );
+            assert!(matches!(unchanged.result, Ok(Update::Ready(_))));
+            let stale = records(&pane, Selection::All, None)
+                .await
+                .result
+                .err()
+                .unwrap();
+            pane.baseline().unwrap();
+            assert!(
+                pane.resume(stale).await.is_err(),
                 "resumed after cancellation"
             );
-            roots.sort_by_key(|r| (r.device, r.event));
-            roots.insert(0, first);
-            assert_eq!(page.choices.len(), 8);
-            for (choice, id) in page.choices.iter().zip(&roots) {
-                assert_eq!(&choice.id, id);
+
+            // The first change is in the first chunk, its original beyond
+            // the first turn. Supply the exact target now and stream the
+            // original once in its own position, with no unrelated groups.
+            let start = AppWrite {
+                stamp: START.stamp + 1,
+                body: Some(AppBody::Record(70)),
+                ..START
+            };
+            let selected = h.send_app(0, Channel, start, totals).await;
+            let edit = AppWrite {
+                stamp: earlier.stamp - 1,
+                root: Some(selected),
+                body: Some(AppBody::Record(71)),
+                ..START
+            };
+            let changed = h.send_app(0, Channel, edit, totals).await;
+            for want in [Selection::Kind(70), Selection::Linked(selected)] {
+                let first = records(&pane, want, None).await;
+                assert!(first.reset);
+                assert_eq!(ids(&first.changes), [changed]);
+                assert_eq!(ids(&first.targets), [selected]);
+                assert_eq!(first.targets[0].item, start.shown(selected.device));
+                let last = pane
+                    .resume(first.result.err().unwrap())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(!last.reset);
+                assert_eq!(last.changes, first.targets);
+                assert!(last.targets.is_empty());
+                assert_eq!(ready(last).missing(), 0);
             }
-            want.after = Some(page.more.unwrap());
-            follow.compare(want.clone()).await;
-            let next = lists(&pane, want).await;
-            assert_eq!(next.choices[0].id, roots[8]);
-            let later = *roots.last().unwrap();
-            follow.check(later).await;
-            let open = lists(&pane, selection(Some(later))).await;
-            assert!(
-                matches!(open.selected, Preview::Read { root, overflow: false, .. } if root.id == later)
-            );
             for p in &h.peers {
                 p.node.shutdown().await.unwrap();
             }

@@ -9,7 +9,7 @@ use crate::api::extension_window::{
     ReaderWarningDto,
 };
 use crate::api::extensions::drawing::reduction::{self, Indices};
-use crate::api::extensions::drawing::{Preview, Request, Tree};
+use crate::api::extensions::drawing::{Preview, Request, Tree, dated, wire};
 use crate::api::runtime;
 use lalia_highlight_desktop::{Owner as WorkerOwner, Place, Preparation, Running, Startup};
 use lalia_node::sync::app_reader::ReadLane;
@@ -19,13 +19,12 @@ use lalia_node::{AudienceId, ChatAuthorId};
 mod calendar;
 mod cards;
 pub(super) mod command;
-pub(super) mod dated;
 mod dates;
 pub(super) mod directory;
 mod editor;
-mod lists;
+mod records;
 mod schedule;
-use lists::{Pane, Shared};
+use records::{Pane, Shared};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,7 +125,7 @@ enum Reply {
 }
 
 impl Question {
-    fn ask(self, worker: &mut Running, deadline: Instant) -> io::Result<Reply> {
+    fn ask(self, worker: &mut Running, deadline: Instant, run: &Runner) -> io::Result<Reply> {
         match self {
             Self::Command(window, request) => request
                 .ask(|bytes| worker.draw(bytes, deadline))
@@ -138,7 +137,12 @@ impl Question {
             },
             Self::Draw(request) => {
                 let bytes = worker.draw(request.bytes, deadline)?;
-                Ok(Reply::Drawing(Tree::read(&bytes, &request.ids)))
+                Ok(Reply::Drawing(Tree::bind(
+                    &bytes,
+                    &request.ids,
+                    &request.captions,
+                    |kind| run.copy.request.formats[&run.saved.format].contains(&kind),
+                )))
             }
             Self::Directory(request) => Ok(Reply::Directory(request.ask(worker, deadline)?)),
             Self::Calendar(request, rules) => {
@@ -189,8 +193,6 @@ pub(crate) struct Runner {
     authority: AccessWatch,
     writer: Option<Arc<Grant>>,
     shared: Option<Shared>,
-    calendar: Option<std::sync::Weak<Node>>,
-    lane: ReadLane,
     page: Mutex<Page>,
     worker_owner: WorkerOwner,
     #[cfg(windows)]
@@ -337,19 +339,16 @@ impl Owner {
         } else {
             None
         };
-        let lane = ReadLane::new(READS.clone());
-        let shared = if choices.rights.reads_records() && !choices.rights.local_date {
+        let shared = if choices.rights.reads_records() {
             Some(Shared::new(
                 node,
                 choices.chat.ok_or_else(expired)?,
-                &copy,
-                lane.clone(),
+                ReadLane::new(READS.clone()),
             ))
         } else {
             None
         };
         let authority = access;
-        let calendar = choices.rights.local_date.then(|| Arc::downgrade(node));
         let mut access = authority
             .extension_read(choices.chat)
             .map_err(io::Error::other)?;
@@ -364,8 +363,6 @@ impl Owner {
             authority,
             writer,
             shared,
-            calendar,
-            lane,
             library: dialog.library.clone(),
             worker_owner: WorkerOwner::default(),
             #[cfg(windows)]
@@ -566,10 +563,21 @@ impl Runner {
     pub(crate) fn frame(
         self: &Arc<Self>,
         previous: &BTreeMap<u64, u64>,
-        readers: Option<ReaderWarningDto>,
+        node: &Node,
     ) -> io::Result<ExtensionFrameDto> {
         let mut page = self.page.lock().unwrap();
         self.prepare_status(&mut page)?;
+        let readers = self
+            .chat
+            .filter(|_| self.copy.request.rights.read_own)
+            .and_then(|chat| {
+                let kind = if self.saved.choices.rights.local_date {
+                    lalia_node::sync::readers::ReaderKind::Dated
+                } else {
+                    lalia_node::sync::readers::ReaderKind::Records
+                };
+                ReaderWarningDto::for_channel(node, chat, kind)
+            });
         if page.readers != readers {
             page.readers = readers;
             self.revision.fetch_add(1, Ordering::Relaxed);
@@ -579,8 +587,8 @@ impl Runner {
         let run = (previous.get(&instance) != Some(&revision)).then(|| {
             let mut status = self.describe(&mut page, |row| row.item.clone());
             if let Some(drawing) = &mut status.drawing {
-                if let Some(list) = &mut drawing.list {
-                    list.readers.clone_from(&page.readers);
+                if let Some(records) = &mut drawing.records {
+                    records.readers.clone_from(&page.readers);
                 }
                 if let Some(calendar) = &mut drawing.calendar {
                     calendar.readers.clone_from(&page.readers);
@@ -656,8 +664,8 @@ impl Runner {
         if page.phase == Phase::On && answer.rights.sources.is_some() {
             answer.drawing = page.directory.status(&self.authority);
         }
-        if page.phase == Phase::On && self.calendar.is_some() {
-            answer.drawing = page.calendar.status();
+        if page.phase == Phase::On && answer.rights.local_date {
+            answer.drawing = page.calendar.status(&page.pane.preview);
         }
         answer
     }
@@ -949,7 +957,7 @@ impl Runner {
         };
         // The signed component and the empty installation question are
         // identical on restart. Never let a month redefine the editor.
-        let rules = if self.calendar.is_some() {
+        let rules = if self.saved.choices.rights.local_date {
             let deadline = Instant::now() + Duration::from_millis(50);
             match dated::Request::empty()?.ask(|bytes| worker.draw(bytes, deadline), None) {
                 Ok((rules, _)) => rules,
@@ -957,6 +965,17 @@ impl Runner {
             }
         } else {
             Vec::new()
+        };
+        let initial = if self.shared.is_some() && !self.saved.choices.rights.local_date {
+            let deadline = Instant::now() + Duration::from_millis(50);
+            let kinds = &self.copy.request.formats[&self.saved.format];
+            match wire::initial(kinds, |bytes| worker.draw(bytes, deadline)) {
+                Ok(wire::Selection::Kind(kind)) => Some(kind),
+                Ok(wire::Selection::All) => None,
+                _ => return worker.shutdown().map(|()| Reason::Crashed),
+            }
+        } else {
+            None
         };
         {
             let mut page = self.page.lock().unwrap();
@@ -967,6 +986,7 @@ impl Runner {
             page.dispatched = 0;
             self.phase(&mut page, Phase::On);
             page.calendar.rules = rules;
+            page.pane.initial(initial);
         }
         let mut slow = 0;
         loop {
@@ -974,7 +994,7 @@ impl Runner {
                 return worker.shutdown().map(|()| Reason::Unavailable);
             };
             let deadline = Instant::now() + Duration::from_millis(50);
-            let reply = question.ask(&mut worker, deadline);
+            let reply = question.ask(&mut worker, deadline, self);
             let timed_out = reply
                 .as_ref()
                 .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut);
@@ -1032,6 +1052,10 @@ impl Runner {
                         (self.wake)();
                     } else {
                         *state = State::Judged(reply.unwrap_or(Reply::Mark(false)));
+                        if let State::Judged(Reply::Drawing(Ok(tree))) = state {
+                            let next = std::mem::take(&mut tree.state);
+                            page.pane.preview.painted(next);
+                        }
                         page.pane.drawn();
                         (self.wake)();
                     }
@@ -1066,8 +1090,7 @@ impl Runner {
                     self.saved.choices.rights.submit == Some(true) && !page.revoked
                 }
                 r if r.rights.people || r.rights.channels => self.directory_current(&page),
-                r if r.rights.local_date => self.calendar_current(&page),
-                _ => self.saved.choices.rights.reads_records() && !page.revoked,
+                _ => self.records_current(&page),
             };
             if visible
                 && let Some((question, state)) = page

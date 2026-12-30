@@ -14,10 +14,20 @@ pub extern "C" fn cabi_realloc(old: usize, size: usize, align: usize, len: usize
     bytes.as_mut_ptr()
 }
 
-pub(super) fn call(ptr: *const u8, len: usize, run: fn(&[u8]) -> Vec<u8>) -> *const [usize; 2] {
+fn call(ptr: *const u8, len: usize, run: fn(&[u8]) -> Vec<u8>) -> *const [usize; 2] {
     let bytes = INPUT.lock().unwrap();
     assert_eq!((ptr, len), (bytes.as_ptr(), bytes.len()));
     // The instance owns the result until the worker drops the store.
     let answer = run(&bytes).leak();
     Box::into_raw(Box::new([answer.as_ptr().addr(), answer.len()]))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn reduce(ptr: *const u8, len: usize) -> *const [usize; 2] {
+    call(ptr, len, |data| lalia_pane::reduce(data, super::reduce))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn draw(ptr: *const u8, len: usize) -> *const [usize; 2] {
+    call(ptr, len, |data| lalia_pane::draw(data, super::draw))
 }

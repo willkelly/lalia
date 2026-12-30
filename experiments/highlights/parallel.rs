@@ -21,28 +21,22 @@ fn show(id: u64, run: &Run, exposure: u64, width: u32) {
     show_extension_pane(id, run.instance, key(&run.copy), exposure, Some(view)).unwrap();
 }
 
-fn submit(
-    id: u64,
-    run: &Run,
-    action_id: &str,
-    text: Option<&str>,
-) -> Result<(), ExtensionFailureDto> {
+fn submit(id: u64, run: &Run, action_id: &str, text: &str) -> Result<(), ExtensionFailureDto> {
     let drawing = run.drawing.as_ref().unwrap();
+    let field = &drawing.rows[0][0];
+    assert_eq!(field.label, "Add item");
+    assert_eq!(field.creates, Some(true));
     activate_extension_control(
         id,
         run.instance,
         key(&run.copy),
         ExtensionActionDto {
             action_id: action_id.into(),
-            list: text.is_none().then_some(ExtensionListActionDto::Start),
+            records: None,
             exposure: drawing.exposure,
             revision: drawing.revision,
-            control: if text.is_some() {
-                drawing.rows[0][0].key
-            } else {
-                0
-            },
-            text: text.map(str::to_owned),
+            control: field.key,
+            text: Some(text.to_owned()),
             checked: None,
         },
     )
@@ -134,9 +128,11 @@ impl Page {
         self.switch(copy, true);
         let run = self.until(&copy.name, On, None);
         show(self.id, &run, 1, 320);
-        let empty = self.until(&copy.name, On, Some(0));
-        submit(self.id, &empty, &format!("start-{}", copy.name), None).unwrap();
-        self.until(&copy.name, On, Some(1))
+        let empty = self.until(&copy.name, On, Some(1));
+        submit(self.id, &empty, &format!("add-{}", copy.name), "Milk").unwrap();
+        let saved = self.until(&copy.name, On, Some(2));
+        assert_eq!(saved.drawing.as_ref().unwrap().rows[1][0].label, "Milk");
+        saved
     }
 }
 
@@ -339,6 +335,7 @@ fn main() {
     assert_ne!(a.grant, b.grant);
     let original = page.settings(&list).own_bytes.unwrap();
     let other = page.settings(&notes).own_bytes.unwrap();
+    assert!(original > 0 && other > 0);
     let held = held_save(id, &a, "held-one", "Tea");
     // A is hidden longest, but B is the only safe victim.
     show_extension_pane(id, a.instance, key(&list), 2, None).unwrap();
@@ -359,7 +356,7 @@ fn main() {
     let restarted = page.until("notes", On, None);
     assert_ne!(restarted.instance, b.instance);
     assert_eq!(restarted.grant, b.grant);
-    assert!(submit(id, &b, "expired", Some("wrong")).is_err());
+    assert!(submit(id, &b, "expired", "wrong").is_err());
     page.until("list", WaitingOpen, None);
     page.until("errands", WaitingCapacity, None);
     drop(spare);
@@ -370,13 +367,15 @@ fn main() {
     assert_ne!(fresh.instance, a.instance);
     assert_eq!(fresh.grant, a.grant);
     show(id, &fresh, 3, 320);
-    let mut current = page.until("list", On, Some(2));
-    assert_eq!(current.drawing.as_ref().unwrap().rows[1][0].label, "Tea");
+    let mut current = page.until("list", On, Some(3));
+    let items = &current.drawing.as_ref().unwrap().rows[1..];
+    assert!(items.iter().any(|row| row[0].label == "Milk"));
+    assert!(items.iter().any(|row| row[0].label == "Tea"));
     let used = page.settings(&list).own_bytes.unwrap();
     assert!(used > original);
     // An exact replay recovers the receipt without charging a second time.
-    submit(id, &current, "held-one", Some("Tea")).unwrap();
-    current = page.until("list", On, Some(2));
+    submit(id, &current, "held-one", "Tea").unwrap();
+    current = page.until("list", On, Some(3));
     assert_eq!(page.settings(&list).own_bytes, Some(used));
     assert_eq!(page.settings(&notes).own_bytes, Some(other));
     // With neither saving, the longest hidden one must yield even
@@ -432,12 +431,18 @@ fn main() {
                 .any(|r| Some(&r.id) == post.item.as_ref())
         );
         save();
-        current = page.until("list", On, Some(3 + i));
+        current = page.until("list", On, Some(4 + i));
         assert_eq!(current.instance, fresh.instance);
         assert!(page.settings(&list).own_bytes.unwrap() > before);
         assert_eq!(page.settings(&notes).own_bytes, Some(other));
         println!("{why:?}: sibling save and chat passed");
     }
+    show(id, &resumed, 1, 320);
+    let empty = page.until("tasks", On, Some(1));
+    submit(id, &empty, "task", "Pack").unwrap();
+    let saved = page.until("tasks", On, Some(2));
+    assert_eq!(saved.drawing.as_ref().unwrap().rows[1][0].label, "Pack");
+    assert!(submit(id, &empty, "stale-task", "Twice").is_err());
     close_extension(id, panel);
     close_session(id).unwrap();
     drop(Filters::reserve(WORKER_LIMIT).unwrap());
@@ -465,7 +470,29 @@ fn main() {
     assert_eq!(dormant.choices.space_mb, 70);
     drop(Filters::reserve(WORKER_LIMIT).unwrap());
     resume_extension(id, 1, vec![key(&tasks)]);
-    assert_eq!(page.until("tasks", On, None).choices, dormant.choices);
+    let active = page.until("tasks", On, None);
+    assert_eq!(active.choices, dormant.choices);
+    show(id, &active, 1, 320);
+    let restored = page.until("tasks", On, Some(2));
+    let drawing = restored.drawing.unwrap();
+    assert_eq!(drawing.rows[1][0].label, "Pack");
+    let remove = |records| {
+        let action = ExtensionActionDto {
+            action_id: "remove-task".into(),
+            records,
+            exposure: drawing.exposure,
+            revision: drawing.revision,
+            control: drawing.rows[1][1].key,
+            text: None,
+            checked: None,
+        };
+        activate_extension_control(id, active.instance, key(&tasks), action)
+    };
+    assert!(remove(Some(ExtensionRecordsActionDto::CreateAnyway)).is_err());
+    remove(None).unwrap();
+    page.until("tasks", On, Some(1));
+    assert!(remove(None).is_err());
+    println!("Checklist: add, restart, targeted remove and stale presses passed");
     close_extension(id, panel);
     close_session(id).unwrap();
     println!("Both worker waits and a dormant restart kept the raised allowance");
@@ -884,7 +911,7 @@ fn held_save(id: u64, run: &Run, action: &str, text: &'static str) -> impl FnOnc
     let (release, held) = std::sync::mpsc::sync_channel(0);
     let thread = std::thread::spawn(move || {
         lalia_api::SUBMISSION.set(Some((submitted, held)));
-        submit(id, &run, &action, Some(text)).unwrap();
+        submit(id, &run, &action, text).unwrap();
     });
     waiting.recv().unwrap();
     move || {

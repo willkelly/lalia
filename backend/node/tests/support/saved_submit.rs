@@ -7,7 +7,7 @@ use lalia_proto::ids::{AudienceId, EventId};
 pub use profile::common;
 
 #[path = "saved_window.rs"]
-mod window;
+pub(super) mod window;
 pub fn pages(
     bound: usize,
     limit: usize,

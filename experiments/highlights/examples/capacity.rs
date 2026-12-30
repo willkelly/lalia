@@ -62,7 +62,7 @@ fn main() {
     let mut crash = place
         .prepare_for(Startup::default())
         .unwrap()
-        .drawing(include_bytes!("../list.wat"))
+        .start(include_bytes!("../reducing-list.wat"))
         .unwrap();
     assert!(place.prepare_for(Startup::default()).is_err());
     // An invalid header traps inside the worker. Its broken pipe and
@@ -77,6 +77,21 @@ fn main() {
     let answer = survivor.filter("tea".into(), false, false, deadline);
     assert_eq!(answer.unwrap(), 0);
     survivor.shutdown().unwrap();
+    // Both features are linked here. The developer comparison's diagnostic
+    // veto must never reach an installed caller.
+    let mut quiet = Installed::prepare()
+        .unwrap()
+        .start(include_bytes!("../quiet.wat"))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let request = vec![0x82, 1, 0x81, 0x84, 1, 0x41, 0xf6, 1, 0xf4];
+    let reply = quiet.reduce(request, deadline).unwrap();
+    assert_eq!(reply, [0x82, 0x80, 0x80]);
+    let other = quiet.filter("hello".into(), false, true, deadline);
+    assert_eq!(other.unwrap(), 0);
+    let veto = quiet.filter("hello".into(), true, false, deadline);
+    assert_eq!(veto.unwrap_err().kind(), ErrorKind::InvalidData);
+    quiet.shutdown().unwrap();
     drop(Filters::reserve(2).unwrap());
     drop(spare);
     cleanup().unwrap();

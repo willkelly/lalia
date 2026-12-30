@@ -17,7 +17,7 @@ def check_timed(output):
             print(sys.platform, line.decode("ascii"), flush=True)
     match = re.fullmatch(
         rb"Trial ready\.\nWorker verified\.\n"
-        rb"Startup digest_us=(\d+) spawn_to_A_us=(\d+) A_to_R_us=(\d+) total_us=(\d+)\n"
+        rb"Startup digest_us=(\d+) spawn_to_A_us=(\d+) A_to_S_us=(\d+) total_us=(\d+)\n"
         rb"Highlight received\.\nTrial finished\.\n", output)
     if not match:
         raise AssertionError(output)

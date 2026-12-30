@@ -57,7 +57,7 @@ def installed_build(worker, target):
     print(f"{sys.platform} release worker: {binary.stat().st_size} bytes, SHA-256 {pin}", flush=True)
     subprocess.run([*build, "--example", "installed"], cwd=ROOT,
                    env=dict(os.environ, LALIA_BUILD_WORKER_SHA256=pin), check=True)
-    return binary, target / "release/examples/installed"
+    return binary, target / "release/examples/installed", pin
 
 
 def main():
@@ -87,7 +87,7 @@ def main():
                    cwd=root, env=env, check=True)
     subprocess.run([*api, "--test", "alerts", "--", "--test-threads=1"], cwd=root, env=env, check=True)
     if sys.platform in ("linux", "darwin"):
-        helper, launcher = installed_build(worker, target)
+        helper, launcher, helper_pin = installed_build(worker, target)
         if sys.platform == "darwin":
             import check_macos
             check_macos.check(helper, launcher)
@@ -107,6 +107,8 @@ def main():
                 shutil.copytree(template.parent, project, ignore=shutil.ignore_patterns("target"))
                 for name in ("lib.rs", "tests.rs"):
                     shutil.copy(manifest.parent / "kit" / example / name, project / "src")
+                if example == "calendar":
+                    shutil.copy(root / "backend/proto/src/wire/value.rs", project / "src")
                 subprocess.run(["cargo", "test", *locked, "--lib", "-p", "pane"],
                                cwd=project, check=True)
         subprocess.run(["cargo", "build", *worker, "--example", "streams",
@@ -128,10 +130,11 @@ def main():
                        cwd=root, env=installed, check=True)
         subprocess.run([sys.executable, "-B", manifest.with_name("installation.py"), binary, pin],
                        cwd=root, check=True)
-        subprocess.run([sys.executable, "-B", manifest.with_name("parallel.py"), binary, pin],
-                       cwd=root, check=True)
-        subprocess.run([sys.executable, "-B", manifest.with_name("parallel.py"), binary, pin,
-                        "--commands"], cwd=root, check=True)
+        # On one CPU, copying and verifying the much larger debug image
+        # can consume the startup budget before the first question.
+        for args in ([], ["--commands"]):
+            subprocess.run([sys.executable, "-B", manifest.with_name("parallel.py"),
+                            helper, helper_pin, *args], cwd=root, check=True)
         build = ["cargo", "build", *locked, "-p", "lalia-api", "--features", "highlight-trial",
                  "--example", "highlights", "--message-format=json-render-diagnostics"]
         output = subprocess.check_output(build, cwd=root)

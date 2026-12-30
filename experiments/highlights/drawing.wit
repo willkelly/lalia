@@ -1,5 +1,0 @@
-package lalia:panes;
-
-world drawing {
-    export draw: func(request: list<u8>) -> list<u8>;
-}

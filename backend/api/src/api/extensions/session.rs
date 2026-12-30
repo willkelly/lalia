@@ -1,7 +1,7 @@
 //! One checked path from saved choices to a live grant.
 use super::super::extension_window::{
     ExtensionChoicesDto, ExtensionCopyDto, ExtensionFrameDto, ExtensionPhaseDto,
-    ExtensionSettingsDto, ReaderWarningDto,
+    ExtensionSettingsDto,
 };
 use super::super::packages::dialog::runner::{Message, Runner};
 pub use super::super::packages::dialog::runner::{Phase, Reason, Rights, Status as RunStatus};
@@ -795,34 +795,23 @@ pub(in crate::api) fn observe(
     looking: &BTreeSet<AudienceId>,
     channels: &lalia_node::sync::app::Channels,
 ) -> Vec<ExtensionFrameDto> {
-    use lalia_node::sync::readers::ReaderKind;
     let Some(controls) = &rt.extensions else {
         return vec![];
     };
     let (runs, waiting) = controls.runner.snapshot();
     let mut frames = Vec::with_capacity(runs.len() + waiting.len());
     for run in runs {
-        let warning = match run.chat {
-            None => {
-                run.offer_directory(channels);
-                None
-            }
+        match run.chat {
+            None => run.offer_directory(channels),
             Some(chat) if run.copy.request.beside => {
                 run.offer(
                     looking.contains(&chat).then_some(number),
                     messages(reader, chat),
                 );
-                None
             }
-            Some(chat) if run.copy.request.rights.local_date => {
-                ReaderWarningDto::for_channel(&rt.node, chat, ReaderKind::Dated)
-            }
-            Some(chat) if run.copy.request.rights.read_own => {
-                ReaderWarningDto::for_channel(&rt.node, chat, ReaderKind::Lists)
-            }
-            Some(_) => None,
-        };
-        if let Ok(frame) = run.frame(&reader.extension_views, warning) {
+            Some(_) => {}
+        }
+        if let Ok(frame) = run.frame(&reader.extension_views, &rt.node) {
             frames.push(frame);
         }
     }

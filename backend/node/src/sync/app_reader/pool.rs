@@ -1,33 +1,32 @@
-//! List cleanup runs only on a saving press. Keep decisions tied to the
-//! verified history from which they were made, including foreign changes.
+//! Combine the fold's exact offers with changes hidden by an applicable
+//! erase during the same read. Only a saving press can spend this evidence.
 use super::*;
-use app_writer::{AppAction, AppValue};
-use lalia_proto::ids::EntryHash;
 use lalia_proto::sync_gate::Erase;
 
-type Key = (DeviceId, EventId, EntryHash);
-
-fn key(id: Root) -> Key {
-    (id.device, id.event, id.hash)
-}
-
-fn order(op: &Operation) -> Order {
-    (op.item.stamp_ms, op.id.device, op.id.event)
-}
-
-#[derive(Default)]
-struct Evidence {
-    removed: BTreeSet<(Key, Key)>,
-    titles: BTreeMap<Key, Order>,
-}
-
-#[derive(Default)]
-struct Oldest {
+#[derive(Clone, Default)]
+pub(super) struct Oldest {
     count: usize,
     first: BTreeMap<Order, (Root, usize)>,
 }
 
+pub(in crate::sync) struct Plan {
+    at: ReadingAt,
+    pub(in crate::sync) entries: Vec<(Root, usize)>,
+}
+
+impl Plan {
+    pub(in crate::sync) fn current(&self, state: &State, chat: AudienceId) -> Result<bool> {
+        self.at.current(state, chat)
+    }
+}
+
 impl Oldest {
+    pub(super) fn consider(&mut self, local: DeviceId, entry: &Signed) {
+        if entry.op.id.device == local && !entry.protected {
+            self.offer(entry.op.item.stamp_ms, entry.op.id, entry.bytes);
+        }
+    }
+
     fn offer(&mut self, stamp: i64, id: Root, bytes: usize) {
         self.count += 1;
         self.first.insert((stamp, id.device, id.event), (id, bytes));
@@ -42,107 +41,64 @@ impl Oldest {
             .take(self.count.div_ceil(4).max(8))
             .collect()
     }
-}
 
-pub(in crate::sync) struct Plan {
-    at: ReadingAt,
-    pub(in crate::sync) entries: Vec<(Root, usize)>,
-}
-
-impl Plan {
-    pub(in crate::sync) fn current(&self, state: &State, chat: AudienceId) -> Result<bool> {
-        self.at.current(state, chat)
-    }
-}
-
-impl Node {
-    pub(in crate::sync) fn list_cleanup(
-        &self,
+    pub(super) fn plan(
+        mut self,
+        node: &Node,
         chat: AudienceId,
-        package: &[u8],
-        evidence_limit: usize,
+        want: &records::Query,
+        at: ReadingAt,
+        offers: &[Root],
         current: impl Fn() -> bool,
     ) -> Result<Plan> {
-        let at = View::<Lists>::at(self, chat, &Mutex::default(), true)?;
-        let mut evidence = Evidence::default();
-        let mut oldest = Oldest::default();
-        // A change can be signed before its target. First find all
-        // removals and winning titles; then consider local entries only.
-        for choosing in [false, true] {
-            let mut cursor = None;
-            loop {
-                let batch = self.app_snapshot(chat, None, &|_| current(), |scan, active| {
-                    let Some(mut scan) = scan else {
-                        return Ok(Batch::Incomplete);
-                    };
-                    scan.walk(chat, active, cursor, true, |scan, entry| {
+        // Even a repeated offer outside the oldest 256 must count once.
+        // Bound the snapshot lifetime just as for a normal reader turn.
+        let mut seen = BTreeSet::new();
+        for batch in offers.chunks(PAGES * PAGE) {
+            node.app_snapshot(chat, None, &|_| current(), |scan, active| {
+                let mut scan = scan.context("Incomplete cleanup history")?;
+                ensure!(want.readable(&mut scan, chat)?, "Missing cleanup selection");
+                let mut originals = BTreeSet::new();
+                for (i, page) in batch.chunks(PAGE).enumerate() {
+                    ensure!(active(Step::Page(i)), "Cleanup cancelled");
+                    for &id in page {
+                        if id.device != node.local {
+                            continue;
+                        }
+                        ensure!(id.audience == chat, "Offer outside the channel");
+                        if !seen.insert((id.event, id.hash)) {
+                            continue;
+                        }
+                        let entry = scan
+                            .exact_signed(chat, id.device, id.event)?
+                            .context("Missing cleanup offer")?;
                         let op = &entry.op;
-                        let item = &op.item;
-                        if item.format != 1
-                            || item.package.as_slice() != package
-                            || choosing && (op.id.device != self.local || entry.protected)
-                        {
-                            return Ok(true);
+                        ensure!(op.id == id && want.accepts(op), "Unrelated cleanup offer");
+                        if let Some(root) = op.item.root {
+                            if scan.erased_parent(chat, op)? {
+                                continue;
+                            }
+                            ensure!(root.audience == chat, "Original outside the channel");
+                            if originals.insert((root.device, root.event, root.hash)) {
+                                ensure!(
+                                    want.original(&mut scan, chat, root)?
+                                        .is_some_and(|op| want.includes(&op)),
+                                    "Missing or unrelated grouping original"
+                                );
+                            }
+                        } else {
+                            ensure!(want.includes(op), "Wrong selection");
                         }
-                        let Some(root) = item.root.filter(|r| r.audience == chat) else {
-                            return Ok(true);
-                        };
-                        let Some((target, value)) =
-                            item.body.as_deref().and_then(|b| AppValue::read(b))
-                        else {
-                            return Ok(true);
-                        };
-                        if target.is_some_and(|id| id.audience != chat) {
-                            return Ok(true);
-                        }
-                        let discard = match (item.kind, target, value) {
-                            (3, Some(add), AppValue::None) => {
-                                if choosing {
-                                    scan.snapshot.erased(add)?
-                                } else {
-                                    evidence.removed.insert((key(root), key(add)));
-                                    false
-                                }
-                            }
-                            (AppAction::RENAME, None, AppValue::Text(name))
-                                if AppAction::valid_title(&name) =>
-                            {
-                                let winner = evidence.titles.entry(key(root)).or_insert(order(op));
-                                *winner = (*winner).max(order(op));
-                                choosing && order(op) < *winner
-                            }
-                            (1, None, AppValue::Text(_)) if choosing => {
-                                evidence.removed.contains(&(key(root), key(op.id)))
-                            }
-                            (2, Some(add), AppValue::Checked(_))
-                            | (4, Some(add), AppValue::Text(_))
-                                if choosing =>
-                            {
-                                evidence.removed.contains(&(key(root), key(add)))
-                                    || scan.snapshot.erased(add)?
-                            }
-                            _ => false,
-                        };
-                        if discard {
-                            oldest.offer(item.stamp_ms, op.id, entry.bytes);
-                        }
-                        // Never act on partial evidence. Bound memory even
-                        // if a foreign writer invents millions of targets.
-                        Ok(evidence.removed.len() + evidence.titles.len() <= evidence_limit)
-                    })
-                })?;
-                match batch {
-                    Batch::Complete => break,
-                    Batch::Next(Walk::Signed(next)) => cursor = next,
-                    Batch::Next(Walk::Arrivals(_)) | Batch::Incomplete => {
-                        bail!("Incomplete cleanup history")
+                        self.consider(node.local, &entry);
                     }
                 }
-            }
+                ensure!(scan.suspect.is_none(), "Damaged cleanup history");
+                Ok(())
+            })?;
         }
         Ok(Plan {
             at,
-            entries: oldest.finish(),
+            entries: self.finish(),
         })
     }
 }
@@ -150,6 +106,7 @@ impl Node {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lalia_proto::ids::EntryHash;
 
     #[test]
     fn oldest_quarter_rounds_up_and_stops_at_256_names() {

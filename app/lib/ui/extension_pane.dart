@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -159,7 +160,7 @@ class ExtensionPane extends StatefulWidget {
                             : store.extensionChannels[run?.choices.channel] ??
                                   (run?.copy.requestsDate == true
                                       ? 'Shared calendar'
-                                      : 'Shared list'),
+                                      : run?.copy.name ?? 'Shared items'),
                         style: TextStyle(color: Look.of(context).dim),
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -324,17 +325,22 @@ abstract class _PaneState extends State<_Drawing> {
   bool _withdrawn = false;
 }
 
+class _PendingCreate {
+  _PendingCreate(this.key, this.field, this.checked) : text = field?.text;
+
+  final int key;
+  final DraftController? field;
+  final String? text;
+  final bool? checked;
+}
+
 class _DrawingState extends _PaneState with _Directory, _Calendar {
-  ExtensionDrawingDto? _confirm;
-  // Guest keys are unsigned. Keep native drafts out of that namespace.
-  static const _newName = -1;
-  static const _rename = -2;
-  bool _naming = false;
-  bool _renaming = false;
+  _PendingCreate? _confirm;
 
   // Controls can move between rows when an earlier change arrives.
   // Keep their native focus with the control, even across parents.
   final _controls = <int, GlobalKey>{};
+  var _leaves = <int, ExtensionLeafDto>{};
 
   @override
   void initState() {
@@ -355,6 +361,7 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
     _resetCalendar();
     _confirm = null;
     _held = null;
+    _leaves.clear();
     unawaited(_report(_exposure + BigInt.one, null));
   }
 
@@ -362,61 +369,57 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
   void didUpdateWidget(_Drawing old) {
     super.didUpdateWidget(old);
     if (_withdrawn || old.view != widget.view) {
-      // Focus is local and never part of a guest request. Keep the visible
-      // field mounted across the handoff, but its old actions stay expired.
+      // Reflow the last tree while waiting for the new view. The field
+      // keeps focus, but the old exposure can no longer submit anything.
       final before = old.view, after = widget.view;
-      if (before.width != after.width ||
-          before.height != after.height ||
-          before.scale != after.scale ||
-          before.dark != after.dark) {
+      if (_held?.rows.isEmpty == true &&
+          (before.width != after.width ||
+              before.height != after.height ||
+              before.scale != after.scale ||
+              before.dark != after.dark)) {
         _held = null;
       }
       _show();
     }
     final drawing = widget.run.drawing;
     _checkCalendar(drawing);
-    if (widget.run.choices.sources != null &&
-        (drawing == null || drawing.exposure != _exposure)) {
-      _held = null;
-    }
-    // The bridge decodes fresh lists even for an unrelated Chat frame.
-    // Keep the question only while the control and its audience agree.
-    final confirmed = _confirm;
-    if (confirmed != null) {
-      final before = confirmed.list?.readers;
-      final after = drawing?.list?.readers;
-      _confirm =
-          drawing != null &&
-              drawing.exposure == confirmed.exposure &&
-              drawing.revision == confirmed.revision &&
-              before != null &&
-              after != null &&
-              listEquals(before.old, after.old) &&
-              listEquals(before.unknown, after.unknown)
-          ? drawing
-          : null;
-    }
-    if (drawing == null || drawing.exposure != _exposure || drawing == _held) {
+    if (drawing == null || drawing.exposure != _exposure) {
+      if (widget.run.choices.sources != null) _held = null;
+      _confirm = null;
       return;
     }
+    final shown = drawing == _held
+        ? _leaves
+        : {
+            for (final row in drawing.rows)
+              for (final leaf in row)
+                if (leaf.key != 0) leaf.key: leaf,
+          };
+    // A Chat frame can decode the same control and audience into fresh lists.
+    if (_confirm case final pending?) {
+      final before = _held?.records?.readers, after = drawing.records?.readers;
+      final key = pending.key;
+      if (!widget.run.choices.writes ||
+          pending.field?.text != pending.text ||
+          _held?.revision != drawing.revision ||
+          !listEquals(before?.old, after?.old) ||
+          !listEquals(before?.unknown, after?.unknown) ||
+          drawing.error != null ||
+          _leaves[key] != shown[key]) {
+        _confirm = null;
+      }
+    }
+    if (drawing == _held) return;
     _held = drawing;
-    // Only a new drawing can retire a field. A cover or a pending
-    // reply cannot. A later control may reuse the key, never the draft.
-    final shown = {
-      for (final row in drawing.rows)
-        for (final leaf in row)
-          if (leaf.role != ExtensionRoleDto.text) leaf.key: leaf.role,
-    };
-    bool native(int key) =>
-        drawing.list?.named == true &&
-        (key == _newName || key == _rename && drawing.list?.opened != null);
-    _controls.removeWhere((key, _) => !native(key) && !shown.containsKey(key));
+    _leaves = shown;
+    // Only a new drawing can retire a field. A later control may reuse
+    // the key, never the draft.
+    _controls.removeWhere((key, _) => !shown.containsKey(key));
     widget.pane.drafts._retain(
       (pane, run, key) =>
           pane != widget.pane.id ||
           run != widget.run.grant ||
-          native(key) ||
-          shown[key] == ExtensionRoleDto.field,
+          shown[key]?.role == ExtensionRoleDto.field,
     );
   }
 
@@ -448,6 +451,8 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
       if (mounted && !_withdrawn && number == _exposure) {
         setState(() {
           _held = null;
+          _leaves.clear();
+          _confirm = null;
           _error = 'Unavailable';
         });
       }
@@ -466,11 +471,12 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
     int key, {
     DraftController? field,
     bool? checked,
-    ExtensionListActionDto? list,
+    ExtensionRecordsActionDto? records,
   }) async {
     if (!mounted) return;
     final run = widget.host.pane(widget.pane.id);
-    final sharedControl = drawing.list != null && list == null;
+    final sharedControl = drawing.records != null && records == null;
+    final paging = records == .more || records == .first;
     if (_withdrawn ||
         !widget.pane.visible ||
         ModalRoute.of(context)?.isCurrent == false ||
@@ -482,40 +488,36 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
         (sharedControl ? _held != drawing : run.drawing != drawing) ||
         drawing.exposure != _exposure ||
         _sent == drawing.revision ||
-        (drawing.error != null && list == null)) {
-      return;
-    }
-    if (field?.beforePreedit != null ||
-        field?.value.composing.isValid == true) {
-      return;
-    }
-    final text = field?.text;
-    if (key < 0 &&
-        (text == null ||
-            text.trim().isEmpty ||
-            RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]').hasMatch(text) ||
-            text.length > 256 ||
-            utf8.encode(text).length > 256)) {
-      setState(
-        () => _error = 'Enter a name on one line, up to 256 UTF-8 bytes.',
-      );
-      return;
-    }
-    if (list == ExtensionListActionDto.start &&
-        drawing.list?.readers?.ask == true) {
-      setState(() => _confirm = drawing);
-      return;
-    }
-    if (list == ExtensionListActionDto.startAnyway && _confirm != drawing) {
+        (!paging &&
+            (drawing.error != null ||
+                key <= 0 ||
+                _leaves[key]?.role != .page && !run.choices.writes))) {
       return;
     }
     final fields = widget.pane.drafts._fields;
-    final id = (widget.pane.id, widget.run.grant, key);
+    final id = _fieldId(key);
+    if (field != null &&
+        (fields[id] != field ||
+            field.beforePreedit != null ||
+            field.value.composing.isValid)) {
+      return;
+    }
+    final text = field?.text;
     if (text != null &&
         (text.length > 1024 || utf8.encode(text).length > 1024)) {
       setState(
         () => _error = 'Too long. Keep the text within 1,024 UTF-8 bytes.',
       );
+      return;
+    }
+    if (records == null &&
+        _leaves[key]?.creates == true &&
+        drawing.records?.readers?.ask == true) {
+      if (run.drawing != drawing) return;
+      setState(() {
+        _error = null;
+        _confirm = _PendingCreate(key, field, checked);
+      });
       return;
     }
     setState(() {
@@ -531,8 +533,8 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
           actionId: newActionId(),
           exposure: _exposure,
           revision: drawing.revision,
-          control: key < 0 ? 0 : key,
-          list: list,
+          control: key,
+          records: records,
           text: text,
           checked: checked,
         ),
@@ -540,40 +542,38 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
       if (field != null && fields[id] == field && field.text == text) {
         field.clear();
       }
-      if (list == ExtensionListActionDto.open || key == _newName) {
-        fields[(id.$1, id.$2, _rename)]?.clear();
-      }
-      if (mounted) {
-        setState(() {
-          _error = null;
-          if (key == _newName) _naming = false;
-          if (key < 0 || list == ExtensionListActionDto.open) _renaming = false;
-        });
-      }
     } on ExtensionFailureDto catch (reason) {
       if (!mounted || _withdrawn || _exposure != drawing.exposure) return;
-      if ((sharedControl || key < 0) && reason == ExtensionFailureDto.changed) {
+      if (drawing.records != null && reason == ExtensionFailureDto.changed) {
         setState(() => _error = 'This changed just now. Look again.');
-      } else if (drawing.list == null ||
+      } else if (drawing.records == null ||
           reason == ExtensionFailureDto.unavailable) {
         setState(() => _error = 'This control changed. Check the pane again.');
       }
     }
   }
 
-  String _start(ExtensionStartDto start, {bool opened = false}) {
-    final author = start.author.replaceAll(labelControls, '�');
-    final time = transcriptTime(
-      start.stampMs.toInt(),
-      widget.pane.store.calendarOffset,
-    );
-    final when = time == null ? '' : ', ${eventDate(time)} ${shortClock(time)}';
-    final title = start.title?.replaceAll(labelControls, '�');
-    if (title != null) return '$title · by $author$when';
-    return opened
-        ? 'List by $author$when'
-        : 'There is another list here, by $author$when';
-  }
+  Widget _question(ExtensionDrawingDto drawing, _PendingCreate pending) =>
+      ConfirmReaders(
+        warning: drawing.records!.readers!,
+        kind: ReaderKind.records,
+        channel:
+            widget.pane.store.extensionChannels[widget.run.choices.channel] ??
+            'this channel',
+        cancel: () => setState(() => _confirm = null),
+        start: () async {
+          if (_confirm != pending || pending.field?.text != pending.text) {
+            return;
+          }
+          await _activate(
+            drawing,
+            pending.key,
+            field: pending.field,
+            checked: pending.checked,
+            records: ExtensionRecordsActionDto.createAnyway,
+          );
+        },
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -581,36 +581,32 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
     if (drawing == null) {
       return Text(_error ?? 'Opening…');
     }
-    final list = drawing.list;
-    final notice = list?.notice ?? drawing.calendar?.notice;
+    final records = drawing.records;
+    final notice = records?.notice ?? drawing.calendar?.notice;
     final error = switch (drawing.error) {
       ExtensionDrawingErrorDto.newer => 'This pane needs a newer Lalia.',
       ExtensionDrawingErrorDto.invalid =>
         drawing.calendar?.notice == null
             ? 'Lalia couldn’t display this pane.'
             : null,
-      ExtensionDrawingErrorDto.tooMuch =>
-        list == null ? 'Too much to show here' : 'This list is full',
+      ExtensionDrawingErrorDto.tooMuch => 'Too much to show here',
       null =>
         notice != null || widget.run.space == ExtensionSpaceDto.full
             ? null
             : _error,
     };
-    Widget button(
-      String label,
-      ExtensionListActionDto action, [
-      int index = 0,
-    ]) => TextButton(
-      onPressed: () => _activate(drawing, index, list: action),
+    Widget button(String label, ExtensionRecordsActionDto action) => TextButton(
+      key: ValueKey(action),
+      onPressed: () => _activate(drawing, 0, records: action),
       child: Text(label),
     );
-    // Shared controls stay usable through one redraw. The host compares
-    // the pressed leaf before acting. Native choices need the exact frame.
+    // The host can recheck a pressed leaf through one redraw. Native
+    // paging and confirmation need the exact frame.
     return IgnorePointer(
       ignoring:
           _sent == drawing.revision ||
           drawing.exposure != _exposure ||
-          (list == null && widget.run.drawing != drawing),
+          (records == null && widget.run.drawing != drawing),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -620,130 +616,140 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
             ..._directory(drawing, directory),
           if (drawing.calendar case final calendar?)
             ..._calendar(drawing, calendar),
-          if (list != null &&
-              (list.selected || list.waiting || list.choices.isNotEmpty) &&
-              list.readers != null)
-            OlderReaders(list.readers!.inline),
-          if (list != null && !list.selected && drawing.error == null)
+          if (records?.readers case final readers?)
+            OlderReaders(readers.inline),
+          if (records != null && records.missing > 0)
             Text(
-              list.waiting ? 'This list is not here yet.' : 'No list here yet',
-            ),
-          if (list != null && list.missing > 0)
-            Text(
-              list.missing == 1
+              records.missing == 1
                   ? "1 change can't be shown yet."
-                  : "${list.missing} changes can't be shown yet.",
+                  : "${records.missing} changes can't be shown yet.",
             ),
-          if (list?.opened case final start?) ...[
-            Semantics(
-              header: true,
-              child: Text(
-                _start(start, opened: true),
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-            ),
-            if (widget.run.choices.writes && _renaming)
-              _input(
-                drawing,
-                _rename,
-                'Rename list',
-                true,
-                list: ExtensionListActionDto.rename,
-              )
-            else if (widget.run.choices.writes)
-              Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: TextButton(
-                  onPressed: () => setState(() => _renaming = true),
-                  child: const Text('Rename'),
-                ),
-              ),
-          ],
-          for (final row in drawing.rows)
-            if (row.length * MediaQuery.textScalerOf(context).scale(118) >
-                widget.view.width)
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [for (final leaf in row) _leaf(drawing, leaf)],
-              )
-            else
-              Row(
-                children: [
-                  for (final leaf in row)
-                    Expanded(
-                      flex: leaf.role == ExtensionRoleDto.button ? 1 : 2,
-                      child: _leaf(drawing, leaf),
-                    ),
-                ],
-              ),
-          if (list != null) ...[
-            for (final (index, start) in list.choices.indexed)
-              Row(
-                children: [
-                  Expanded(child: Text(_start(start))),
-                  button('Open', ExtensionListActionDto.open, index),
-                ],
-              ),
-            if (widget.run.choices.writes &&
-                list.named &&
-                (_naming || !list.selected))
-              _input(
-                drawing,
-                _newName,
-                'List name',
-                _confirm == null,
-                list: ExtensionListActionDto.start,
-              ),
+          if (drawing.rows.isNotEmpty) _tree(drawing),
+          if (records != null && (records.back || records.more))
             Wrap(
               children: [
-                if (list.back)
-                  button('First lists', ExtensionListActionDto.first),
-                if (list.more)
-                  button('More lists', ExtensionListActionDto.more),
-                if (_confirm == drawing && list.readers != null)
-                  ConfirmReaders(
-                    warning: list.readers!,
-                    kind: ReaderKind.lists,
-                    channel:
-                        widget.pane.store.extensionChannels[widget
-                            .run
-                            .choices
-                            .channel] ??
-                        'this channel',
-                    cancel: () => setState(() => _confirm = null),
-                    start: () => _activate(
-                      drawing,
-                      list.named ? _newName : 0,
-                      field: list.named ? _field(_newName) : null,
-                      list: ExtensionListActionDto.startAnyway,
-                    ),
-                  )
-                else if (widget.run.choices.writes && !list.named)
-                  button(
-                    list.selected || list.waiting ? 'New list' : 'Start',
-                    ExtensionListActionDto.start,
-                  )
-                else if (widget.run.choices.writes && list.selected && !_naming)
-                  TextButton(
-                    onPressed: () => setState(() => _naming = true),
-                    child: const Text('New list'),
-                  ),
+                if (records.back) button('First', .first),
+                if (records.more) button('More', .more),
               ],
             ),
-          ],
         ],
+      ),
+    );
+  }
+
+  Widget _tree(ExtensionDrawingDto drawing) {
+    // The bridge flattens columns into complete, nonempty rows.
+    final columns = SplayTreeMap<int, List<List<ExtensionLeafDto>>>();
+    for (final row in drawing.rows) {
+      (columns[row.first.column ?? 0] ??= []).add(row);
+    }
+    final gap = Look.of(context).gap;
+    final body = Theme.of(context).textTheme.bodyMedium!;
+    final em = MediaQuery.textScalerOf(context).scale(body.fontSize!);
+    final available = widget.view.width.toDouble();
+    final share = (available - (columns.length - 1) * gap) / columns.length;
+    final stack = share < 12 * em;
+    final width = stack ? available : share;
+    final cell = 2 * em + gap / 2;
+
+    Widget line(List<ExtensionLeafDto> row) {
+      final fixed = row.where((leaf) => leaf.role == .cell).length;
+      final needed = fixed * cell + (row.length - fixed) * 8 * em;
+      final wrap = fixed == row.length || needed > width;
+      final children = [
+        for (final leaf in row)
+          if (leaf.role == .cell)
+            SizedBox.square(dimension: cell, child: _leaf(drawing, leaf))
+          else if (wrap)
+            SizedBox(width: width, child: _leaf(drawing, leaf))
+          else
+            Expanded(
+              flex: leaf.role == .button || leaf.role == .page ? 1 : 2,
+              child: _leaf(drawing, leaf),
+            ),
+      ];
+      return wrap ? Wrap(children: children) : Row(children: children);
+    }
+
+    final pending = _confirm;
+    Widget column(List<List<ExtensionLeafDto>> rows) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final row in rows) ...[
+          line(row),
+          if (pending != null && row.any((leaf) => leaf.key == pending.key))
+            _question(drawing, pending),
+        ],
+      ],
+    );
+    if (columns.length == 1) return column(columns.values.single);
+    // Keep Tab and screen readers in one column at a time, even when
+    // the tops of controls in different columns happen to line up.
+    return Flex(
+      direction: stack ? Axis.vertical : Axis.horizontal,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: gap,
+      children: [
+        for (final rows in columns.values)
+          SizedBox(
+            width: width,
+            child: Semantics(
+              container: true,
+              explicitChildNodes: true,
+              child: FocusTraversalGroup(child: column(rows)),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _cell(ExtensionLeafDto leaf, String label) {
+    final look = Look.of(context);
+    final ink = switch (leaf.tone) {
+      1 => look.accent,
+      2 => look.warning,
+      3 => look.dim,
+      _ => look.text,
+    };
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      label: leaf.spoken?.replaceAll(labelControls, '�') ?? label,
+      child: Container(
+        alignment: Alignment.center,
+        margin: EdgeInsets.all(look.gap / 4),
+        decoration: BoxDecoration(
+          color: look.panelRaised,
+          border: Border.all(color: ink),
+          borderRadius: look.tileCorners,
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(label, style: Lalia.mono.copyWith(color: ink)),
+        ),
       ),
     );
   }
 
   Widget _leaf(ExtensionDrawingDto drawing, ExtensionLeafDto leaf) {
     final enabled =
-        widget.run.choices.writes && leaf.enabled && drawing.error == null;
+        (leaf.role == .page || widget.run.choices.writes) &&
+        leaf.enabled &&
+        drawing.error == null;
     final label = leaf.label.replaceAll(labelControls, '�');
     final key = leaf.key;
     switch (leaf.role) {
       case ExtensionRoleDto.text:
         return Text(label);
+      case ExtensionRoleDto.time:
+        final stamp = leaf.stampMs;
+        if (stamp == null) return const Text('Invalid time');
+        return Text(
+          eventTime(stamp.toInt(), offset: widget.pane.store.calendarOffset),
+        );
+      case ExtensionRoleDto.cell:
+        return _cell(leaf, label);
+      case ExtensionRoleDto.page:
       case ExtensionRoleDto.button:
         return TextButton(
           key: _controls.putIfAbsent(key, GlobalKey.new),
@@ -767,22 +773,21 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
     }
   }
 
-  DraftController _field(int key) => widget.pane.drafts._fields.putIfAbsent((
-    widget.pane.id,
-    widget.run.grant,
-    key,
-  ), DraftController.new);
+  (String, BigInt, int) _fieldId(int key) =>
+      (widget.pane.id, widget.run.grant, key);
 
   Widget _input(
     ExtensionDrawingDto drawing,
     int key,
     String label,
-    bool enabled, {
-    ExtensionListActionDto? list,
-  }) {
-    final field = _field(key);
+    bool enabled,
+  ) {
+    final field = widget.pane.drafts._fields.putIfAbsent(
+      _fieldId(key),
+      DraftController.new,
+    );
     void submit() {
-      if (enabled) unawaited(_activate(drawing, key, field: field, list: list));
+      if (enabled) unawaited(_activate(drawing, key, field: field));
     }
 
     return Focus(
@@ -798,13 +803,16 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
       child: TextField(
         controller: field,
         enabled: enabled,
+        onChanged: (_) {
+          if (_confirm?.field == field) setState(() => _confirm = null);
+        },
         textInputAction: TextInputAction.done,
         onEditingComplete: () {},
         onSubmitted: (_) => submit(),
         decoration: InputDecoration(
           labelText: label,
           suffixIcon: Hint.button(
-            list == ExtensionListActionDto.start ? 'Start' : label,
+            label,
             const Icon(Icons.arrow_forward),
             enabled ? submit : null,
           ),

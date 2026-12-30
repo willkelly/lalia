@@ -81,12 +81,15 @@ fn main() {
     let folder = root.join("downloads");
     fs::create_dir(&folder).unwrap();
     let mut app = App::open(id);
-    if demo || mode.as_deref() == Some("--message") {
+    let mira = || {
         let dir = root.join("mira").to_str().unwrap().to_owned();
         let offer = export_join(id).unwrap();
         let request = prepare_join(dir.clone(), "Mira".into(), None, offer).unwrap();
         let join = admit_member_device(id, request).unwrap();
-        let peer = open_joined_session(dir, join, true).unwrap();
+        open_joined_session(dir, join, true).unwrap()
+    };
+    if demo || mode.as_deref() == Some("--message") {
+        let peer = mira();
         connect_sessions(id, peer.session_id).unwrap();
         let post = do_send_post(
             peer.session_id,
@@ -117,7 +120,14 @@ fn main() {
         &["list", "notes", "tasks", "errands"]
     } else if mode.as_deref() == Some("--commands") {
         &["units", "mirror", "dice"]
-    } else if mode.as_deref() == Some("--collision") {
+    } else if matches!(
+        mode.as_deref(),
+        Some("--collision" | "--collision-with-reader")
+    ) {
+        if mode.as_deref() == Some("--collision-with-reader") {
+            // An admitted reader whose device has never sent a Hello.
+            close_session(mira().session_id).unwrap();
+        }
         &["invalid", "other", "example", "list", "collision"]
     } else if matches!(mode.as_deref(), Some("--with-list" | "--message")) {
         &["invalid", "other", "example", "list"]
@@ -393,6 +403,7 @@ fn drawing(
     mut last: u64,
     rt: &tokio::runtime::Runtime,
 ) {
+    use ExtensionRecordsActionDto::{CreateAnyway, First, More};
     use extension_window::*;
     let panel = open_extension(id).unwrap();
     let i = files
@@ -467,9 +478,9 @@ fn drawing(
     let key = copy.pane.unwrap();
     let reducing = std::env::args().nth(2).as_deref() == Some("reducing");
     let publisher = if reducing {
-        "36754accf98a3669175919b2ffef9ab6b8cd04f8b1f875e17eed5033eae02115"
+        "94f7d2a95c23fcb4da99a012baa2fcfa16f2dad58c804587fc57a8df8e0cd0e5"
     } else {
-        "482dc0177a70e50d0ebaea71ace8a38438abc775b1f82564586f4d758e73cf6a"
+        "4406ac28c6c6dd428ba377f899db5da99a6fc72dd129c6dda0452c693f4fe660"
     };
     assert_eq!(key, format!("extension:{publisher}:list:home"));
     let settings = || extension_settings(id, panel).unwrap();
@@ -513,11 +524,18 @@ fn drawing(
     let show = |n, v| show_extension_pane(id, run, key.clone(), n, v);
     assert!(show_extension_pane(id, run, "other".into(), 1, Some(view)).is_err());
     show(1, Some(view)).unwrap();
-    let initial = next(on, Some(1)).drawing.unwrap();
-    assert!(!initial.list.as_ref().unwrap().selected);
-    assert!(initial.rows.is_empty());
+    let empty = next(on, Some(1)).drawing.unwrap();
+    let records = empty.records.as_ref().unwrap();
+    assert!(!records.more && !records.back && records.notice.is_none());
+    assert_eq!(records.missing, 0);
+    assert_eq!(empty.rows.len(), 1);
+    let add = &empty.rows[0][0];
+    assert_eq!(add.role, ExtensionRoleDto::Field);
+    assert_eq!(add.label, "Add item");
+    assert!(add.enabled && add.key != 0);
+    assert_eq!(add.creates, Some(true));
     let sequence = std::cell::Cell::new(0);
-    let click = |d: &ExtensionDrawingDto, list, control, text: Option<&str>, checked| {
+    let click = |d: &ExtensionDrawingDto, records, control, text: Option<&str>, checked| {
         sequence.set(sequence.get() + 1);
         activate_extension_control(
             id,
@@ -525,7 +543,7 @@ fn drawing(
             key.clone(),
             ExtensionActionDto {
                 action_id: format!("click-{}", sequence.get()),
-                list,
+                records,
                 exposure: d.exposure,
                 revision: d.revision,
                 control,
@@ -534,33 +552,44 @@ fn drawing(
             },
         )
     };
-    let start = |d| click(d, Some(ExtensionListActionDto::Start), 0, None, None);
-    start(&initial).unwrap();
-    assert!(start(&initial).is_err());
-    let empty = next(on, Some(1)).drawing.unwrap();
-    assert!(empty.list.as_ref().unwrap().selected);
-    assert_eq!(empty.rows.len(), 1);
     let act = |d: &ExtensionDrawingDto, control, text: Option<&str>, checked| {
         click(d, None, control, text, checked)
     };
-    let field = empty.rows[0][0].key;
+    let field = add.key;
+    assert!(click(&empty, Some(CreateAnyway), 0, None, None).is_err());
     assert!(act(&empty, field, None, Some(true)).is_err());
     assert!(act(&empty, field, Some(&"é".repeat(513)), None).is_err());
-    // The text alone fits. Its CBOR header takes it over the body limit.
-    assert!(act(&empty, field, Some(&"é".repeat(511)), None).is_err());
+    if reducing {
+        let warning = records.readers.as_ref().unwrap();
+        assert_eq!(warning.unknown, ["Mira"]);
+        assert!(warning.old.is_empty() && warning.inline.is_empty());
+        assert!(act(&empty, field, Some("Tea"), None).is_err());
+    } else {
+        assert!(records.readers.is_none());
+        // The text alone fits. Its CBOR header takes it over the body limit.
+        assert!(act(&empty, field, Some(&"é".repeat(511)), None).is_err());
+    }
     let retry = next(on, Some(1)).drawing.unwrap();
     assert_eq!(retry.rows, empty.rows);
-    assert_eq!(
-        retry.list.as_ref().unwrap().notice.as_deref(),
-        Some("This change is over 1,024 bytes once encoded.")
-    );
-    act(&retry, field, Some("Tea"), None).unwrap();
+    if reducing {
+        assert_eq!(retry.records, empty.records);
+        assert!(click(&empty, Some(CreateAnyway), field, Some("Tea"), None).is_err());
+        click(&retry, Some(CreateAnyway), field, Some("Tea"), None).unwrap();
+    } else {
+        assert_eq!(
+            retry.records.as_ref().unwrap().notice.as_deref(),
+            Some("This change is over 1,024 bytes once encoded.")
+        );
+        act(&retry, field, Some("Tea"), None).unwrap();
+    }
     assert!(act(&retry, field, Some("Twice"), None).is_err());
     let added = next(on, Some(1)).drawing.unwrap();
     assert_eq!(added.rows.len(), 2);
+    assert!(added.records.as_ref().unwrap().readers.is_none());
     let check = added.rows[1][0].key;
     assert_eq!(added.rows[1][0].label, "Tea");
     assert!(!added.rows[1][0].checked);
+    assert!(added.rows[1].iter().all(|leaf| leaf.creates.is_none()));
     let review = || review_extension_settings(id, panel).unwrap().unwrap();
     let after = review();
     assert!(after.own_bytes.unwrap() > 0);
@@ -585,6 +614,7 @@ fn drawing(
     assert_eq!(raised.choices, Some(more));
     assert_eq!(raised.own_bytes, after.own_bytes);
     // This control is from before the increase, on the same live run.
+    assert!(click(&added, Some(CreateAnyway), check, None, Some(true)).is_err());
     act(&added, check, None, Some(true)).unwrap();
     show(2, None).unwrap();
     assert!(show(1, Some(view)).is_err());
@@ -602,29 +632,68 @@ fn drawing(
     assert!(act(&blurred, check, None, Some(false)).is_err());
     show(4, Some(view)).unwrap();
     let checked = next(on, Some(4)).drawing.unwrap();
-    start(&checked).unwrap();
-    let other = next(on, Some(4)).drawing.unwrap();
-    assert_eq!(other.rows, empty.rows);
-    let choices = &other.list.as_ref().unwrap().choices;
-    assert_eq!(choices.len(), 1);
-    assert_eq!(choices[0].author, "Tester");
-    assert!(act(&checked, check, None, Some(false)).is_err());
-    click(&other, Some(ExtensionListActionDto::Open), 0, None, None).unwrap();
-    let original = next(on, Some(4)).drawing.unwrap();
-    assert_eq!(original.rows, checked.rows);
-    let checked = original;
-    act(&checked, checked.rows[1][1].key, None, None).unwrap();
+    assert!(checked.rows[1][0].checked);
+    let remove = checked.rows[1][1].key;
+    assert!(click(&checked, Some(CreateAnyway), remove, None, None).is_err());
+    act(&checked, remove, None, None).unwrap();
     let removed = next(on, Some(4)).drawing.unwrap();
     assert_eq!(removed.rows, empty.rows);
+    assert!(act(&checked, check, None, Some(false)).is_err());
+
+    // The removed group stays hidden. The first 48 visible originals
+    // fit on one page, and paging must expire old controls.
+    let mut first = removed;
+    for n in 1..=49_usize {
+        act(&first, field, Some(&format!("Item {n}")), None).unwrap();
+        first = next(on, Some(4)).drawing.unwrap();
+        assert_eq!(first.rows.len(), 1 + n.min(48));
+        let records = first.records.as_ref().unwrap();
+        assert_eq!(records.more, n > 48);
+        assert!(!records.back && records.readers.is_none());
+    }
+    let navigate = |d: &ExtensionDrawingDto, button| click(d, Some(button), 0, None, None);
+    navigate(&first, More).unwrap();
+    let last = next(on, Some(4)).drawing.unwrap();
+    let records = last.records.as_ref().unwrap();
+    assert!(!records.more && records.back);
+    assert_eq!(last.rows.len(), 2);
+    let mut labels: Vec<_> = first.rows[1..]
+        .iter()
+        .chain(&last.rows[1..])
+        .map(|row| row[0].label.clone())
+        .collect();
+    let mut expected: Vec<_> = (1..=49).map(|n| format!("Item {n}")).collect();
+    labels.sort();
+    expected.sort();
+    assert_eq!(labels, expected);
+    assert!(act(&first, first.rows[1][1].key, None, None).is_err());
+    assert!(navigate(&first, More).is_err());
+    navigate(&last, First).unwrap();
+    let back = next(on, Some(4)).drawing.unwrap();
+    assert_eq!(back.rows, first.rows);
+    assert_eq!(back.records, first.records);
     switch_extension(id, panel, settings(), false).unwrap();
     assert_eq!(review().choices.unwrap().space_mb, 55);
-    assert!(act(&removed, field, Some("Off"), None).is_err());
+    assert!(act(&back, field, Some("Off"), None).is_err());
     switch_extension(id, panel, settings(), true).unwrap();
     assert!(show(5, Some(view)).is_err());
+    let restarted = next(on, None).instance;
+    assert_ne!(restarted, run);
+    show_extension_pane(id, restarted, key.clone(), 1, Some(view)).unwrap();
+    let restored = next(on, Some(1)).drawing.unwrap();
+    assert_eq!(restored.records, first.records);
+    assert!(
+        restored
+            .rows
+            .iter()
+            .map(|r| &r[0].label)
+            .eq(first.rows.iter().map(|r| &r[0].label))
+    );
+    assert!(act(&back, field, Some("Expired"), None).is_err());
     let remove = review_extension_removal(id, panel, copy.name, copy.digest).unwrap();
     confirm_extension(id, panel, remove.decision).unwrap();
     close_extension(id, panel);
-    println!("Installed list: off, grant, submit, set, hide, remove, restart and revoke passed");
+    println!("Checklist: off, grant, add, set, hide, remove, page, restart and revoke passed");
 }
 
 #[cfg(not(prepare))]

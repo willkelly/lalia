@@ -170,6 +170,9 @@ pub enum ExtensionRoleDto {
     Button,
     Checkbox,
     Field,
+    Cell,
+    Time,
+    Page,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +182,11 @@ pub struct ExtensionLeafDto {
     pub label: String,
     pub enabled: bool,
     pub checked: bool,
+    pub column: Option<u8>,
+    pub tone: Option<u8>,
+    pub spoken: Option<String>,
+    pub stamp_ms: Option<i64>,
+    pub creates: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,7 +202,7 @@ pub struct ExtensionDrawingDto {
     pub revision: u64,
     pub rows: Vec<Vec<ExtensionLeafDto>>,
     pub error: Option<ExtensionDrawingErrorDto>,
-    pub list: Option<ExtensionListDto>,
+    pub records: Option<ExtensionRecordsDto>,
     pub directory: Option<ExtensionDirectoryDto>,
     pub calendar: Option<ExtensionCalendarDto>,
 }
@@ -310,17 +318,11 @@ pub struct ExtensionDirectoryPressDto {
     pub index: u32,
 }
 
-/// Native choices belong to the current drawing. The guest never supplies
-/// an author's name, an original reference or a button that starts a list.
+/// Navigation and warnings belong to the host, even on an unavailable page.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExtensionListDto {
+pub struct ExtensionRecordsDto {
     pub readers: Option<ReaderWarningDto>,
-    pub named: bool,
-    pub opened: Option<ExtensionStartDto>,
-    pub selected: bool,
-    pub waiting: bool,
     pub missing: u32,
-    pub choices: Vec<ExtensionStartDto>,
     pub more: bool,
     pub back: bool,
     pub notice: Option<String>,
@@ -360,21 +362,11 @@ impl ReaderWarningDto {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExtensionStartDto {
-    pub author: String,
-    pub stamp_ms: i64,
-    pub title: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ExtensionListActionDto {
-    Start,
-    Open,
+pub enum ExtensionRecordsActionDto {
     More,
     First,
-    StartAnyway,
-    Rename,
+    CreateAnyway,
 }
 
 /// The host recovers the operation from the displayed control.
@@ -382,10 +374,9 @@ pub struct ExtensionActionDto {
     pub action_id: String,
     pub exposure: u64,
     pub revision: u64,
-    /// Open uses the zero-based index in choices. Other native buttons
-    /// use zero. Without a native action this is a guest control key.
+    /// Zero for host navigation. A confirmation names the exact guest key.
     pub control: u32,
-    pub list: Option<ExtensionListActionDto>,
+    pub records: Option<ExtensionRecordsActionDto>,
     pub text: Option<String>,
     pub checked: Option<bool>,
 }

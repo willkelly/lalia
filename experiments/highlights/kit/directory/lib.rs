@@ -4,12 +4,16 @@ mod abi;
 #[cfg(test)]
 mod tests;
 
-use lalia_pane::directory::{Access, Page, Source};
+use lalia_pane::{Access, Change, Drawing, Reduction, Source, View};
 
-pub fn arrange(page: &Page<'_>) -> Vec<usize> {
-    let mut order: Vec<_> = (0..page.entries.len()).collect();
-    order.sort_by_cached_key(|&i| {
-        let row = page.entries[i];
+// This package declares no record format.
+pub fn reduce(_: u32, _: &[Change<'_>]) -> Reduction {
+    Reduction::default()
+}
+
+pub fn draw(view: &View<'_>) -> Drawing {
+    let mut rows = view.directory.clone();
+    rows.sort_by_cached_key(|row| {
         let priority = match row.source {
             Source::Person {
                 online: Access::Known(true),
@@ -24,11 +28,5 @@ pub fn arrange(page: &Page<'_>) -> Vec<usize> {
         };
         (priority, row.name.to_lowercase())
     });
-    order
-}
-
-#[cfg(target_arch = "wasm32")]
-#[unsafe(no_mangle)]
-pub extern "C" fn draw(ptr: *const u8, len: usize) -> *const [usize; 2] {
-    abi::call(ptr, len, |data| lalia_pane::directory::draw(data, arrange))
+    Drawing::rows(rows.into_iter().map(|row| vec![row.leaf()]).collect())
 }

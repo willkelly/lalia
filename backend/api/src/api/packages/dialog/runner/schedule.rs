@@ -198,7 +198,6 @@ impl Page {
             && !self.revoked
             && matches!(self.phase, Phase::Starting | Phase::On)
             && !self.pane.saving
-            && !self.calendar.saving
     }
 }
 
