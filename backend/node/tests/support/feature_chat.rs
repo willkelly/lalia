@@ -96,6 +96,7 @@ impl Request {
     /// The same post, for somebody outside. Any other request stays as it is.
     fn mirrored(mut self, how: How) -> Self {
         if let ChatPayload::Post {
+            label,
             posted_time_ms,
             sent_ms,
             origin,
@@ -113,6 +114,7 @@ impl Request {
                 give_files(&mut origin.fixed, &mut origin.now.copies, &files);
             }
             (*link_preview, *mentioned_member_ids) = (None, None);
+            *label = Default::default();
             *poll = None;
             self.how = how;
         }
@@ -331,6 +333,13 @@ fn changed(req: &Request, field: &str) -> Option<Request> {
         return Some(changed);
     }
     match (field, &mut changed.payload) {
+        ("label", ChatPayload::Post { label, .. }) => {
+            *label = if label.package().is_some() {
+                Default::default()
+            } else {
+                lalia_node::PostLabel::from_package(&[b'x'; 36]).unwrap()
+            };
+        }
         ("attachments", ChatPayload::Post { attachments, .. }) => {
             *attachments = Some(vec![attachment(FILES[0])]);
         }
@@ -424,6 +433,7 @@ impl Exchange for ChatFeature {
                 Reply,
                 &[
                     "text",
+                    "label",
                     "attachments",
                     "preview",
                     "mentions",
@@ -611,6 +621,7 @@ impl Exchange for ChatFeature {
                 seen: None,
             },
             (_, reply_to) => Post {
+                label: Default::default(),
                 posted_time_ms: by.now.saturating_sub(age),
                 sent_ms: None,
                 count: None,
@@ -652,7 +663,7 @@ impl Exchange for ChatFeature {
             "edit preview",
             "edit origin",
             "mirror",
-            "",
+            "label",
         ];
         let field = fields[extra.next(fields.len())];
         let mut request = changed(&request, field).unwrap_or(request);
@@ -979,6 +990,7 @@ impl Exchange for ChatFeature {
                     reactions.entry(emoji.clone()).or_default().push(*author);
                 }
                 let data = encode(&lalia_node::ChatItemData {
+                    label: m.label.clone(),
                     author: m.author,
                     edited: m.edited,
                     reactions,

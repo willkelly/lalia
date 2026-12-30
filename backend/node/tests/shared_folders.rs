@@ -1613,6 +1613,7 @@ async fn post_with_files(peer: &Device, frames: usize) -> Vec<AttachmentRef> {
         base_fingerprint: None,
         explicit_event_id: None,
         command: ChatCommand::Post {
+            label: Default::default(),
             text: "two files".into(),
             reply_to: None,
             requested_ms: None,
@@ -3020,6 +3021,138 @@ fn each_screen_gets_the_film_name_from_its_own_list() {
     });
 }
 
+/// An old menu can still be open while the next list is being read.
+#[test]
+fn separate_subtitles_wait_for_the_new_list_and_keep_the_chosen_content() {
+    use lalia_node::film::subtitles::{Format, read_text};
+    use n0_future::future::poll_once;
+
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        let owner = world.sharer.node.clone();
+        let path = base.join("Films/film.en.srt");
+        let caption = b"1\n00:00:02,000 --> 00:00:03,500\nFirst\n";
+        world.write("film.mkv", 37);
+        fs::write(&path, caption).unwrap();
+        world.disk.insert("film.en.srt".into(), on_disk(&path));
+        world.step(Op::Show).await;
+        owner.lists_read().await.unwrap();
+        let hash = BlobHash::from_bytes(world.listed["film.mkv"].2);
+        let key = folder_film(seed_aud(1), &world.share, hash);
+        let choices = owner.subtitle_files(&key).await.unwrap();
+        let [sub] = &choices[..] else {
+            panic!("{choices:?}")
+        };
+        let original = read_text(Format::Srt, caption).unwrap();
+        let own = unread_film(seed_aud(1), &world.share, "film.mkv");
+        let nearby = owner.subtitle_files(&own).await.unwrap();
+        let [local] = &nearby[..] else {
+            panic!("{nearby:?}")
+        };
+        assert_eq!(
+            owner.read_subtitles(local, |_| {}).await.unwrap().as_ref(),
+            Some(&original)
+        );
+        for changed in [false, true] {
+            let release = owner.hold_lists().await;
+            if changed {
+                // Same name and length, different content and timestamp.
+                let next = b"1\n00:00:02,000 --> 00:00:03,500\nLater\n";
+                fs::write(&path, next).unwrap();
+                let file = fs::File::options().write(true).open(&path).unwrap();
+                file.set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_100))
+                    .unwrap();
+                world.disk.insert("film.en.srt".into(), on_disk(&path));
+                world.looked = false;
+            } else {
+                world.write("extra.txt", 73);
+            }
+            world.step(Op::Show).await;
+            let mut reading = Box::pin(owner.read_subtitles(sub, |_| {}));
+            assert!(poll_once(&mut reading).await.is_none());
+            // Let the writer finish the request while the list is held.
+            assert!(owner.may_play(&key).await.unwrap());
+            assert!(poll_once(&mut reading).await.is_none());
+            release.send(()).unwrap();
+            let result = worker::waits("subtitles after a new list", reading)
+                .await
+                .unwrap();
+            assert_eq!(result.as_ref(), (!changed).then_some(&original));
+            owner.lists_read().await.unwrap();
+        }
+        assert!(owner.read_subtitles(local, |_| {}).await.unwrap().is_none());
+        worker::shutdown(&owner, "sharer").await;
+        worker::shutdown(&world.viewer.node, "viewer").await;
+    });
+}
+
+#[test]
+fn separate_subtitles_reject_a_replacement_of_either_half_of_a_dvd_pair() {
+    for changed in ["film.idx", "film.sub"] {
+        let (base, profiles) = (place(), place());
+        fs::create_dir(profiles.path().join("other")).unwrap();
+        let base = fs::canonicalize(base.path()).unwrap();
+        worker::run(async {
+            let mut world = World::new(&base, profiles.path(), 1).await;
+            let owner = world.sharer.node.clone();
+            world.write("film.mkv", 37);
+            let index = b"size: 720x480\npalette: 000000,111111,222222,333333,444444,555555,666666,777777,888888,999999,aaaaaa,bbbbbb,cccccc,dddddd,eeeeee,ffffff\nid: en, index: 0\ntimestamp: 00:00:00:000, filepos: 0\n";
+            let data = [
+                0, 0, 1, 0xbd, 0, 14, 0x80, 0, 0, 0x20, 0, 10, 0, 5, 1, 0, 0, 0, 5, 255,
+            ];
+            for (name, bytes) in [("film.idx", &index[..]), ("film.sub", &data[..])] {
+                let path = base.join("Films").join(name);
+                fs::write(&path, bytes).unwrap();
+                world.disk.insert(name.into(), on_disk(&path));
+            }
+            world.step(Op::Show).await;
+            owner.lists_read().await.unwrap();
+            let hash = BlobHash::from_bytes(world.listed["film.mkv"].2);
+            let key = folder_film(seed_aud(1), &world.share, hash);
+            let mut choices = owner.subtitle_files(&key).await.unwrap();
+            assert_eq!(choices.len(), 1);
+            let pair = owner
+                .subtitle_index(choices.remove(0), |_| {})
+                .await
+                .unwrap()
+                .unwrap();
+            let ready = owner
+                .subtitle_pictures(&pair, |_| {})
+                .await
+                .unwrap()
+                .unwrap();
+            let path = base.join("Films").join(changed);
+            let mut bytes = fs::read(&path).unwrap();
+            bytes[0] ^= 1;
+            fs::write(&path, bytes).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_100))
+                .unwrap();
+            world.disk.insert(changed.into(), on_disk(&path));
+            world.looked = false;
+            world.step(Op::Show).await;
+            owner.lists_read().await.unwrap();
+            assert!(
+                owner
+                    .subtitle_pictures(&pair, |_| {})
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{changed}"
+            );
+            assert_eq!(ready.at(0, 0).unwrap().packet, data[10..]);
+            worker::shutdown(&owner, "sharer").await;
+            worker::shutdown(&world.viewer.node, "viewer").await;
+        });
+    }
+}
+
 /// Stop following cancels only the files the follow itself asked for.
 #[test]
 fn a_click_before_the_follow_asks_survives_stop_following() {
@@ -4088,6 +4221,131 @@ fn what_somebody_asks_for_is_read_first() {
             worker::shutdown(&world.viewer.node, "viewer").await;
         });
     }
+}
+
+#[test]
+fn a_saved_get_returns_for_a_file_in_the_unsaved_batch() {
+    unsaved_batch(true);
+}
+
+#[test]
+fn a_new_click_finds_a_file_in_the_unsaved_batch() {
+    unsaved_batch(false);
+}
+
+/// last.txt has been read, but no one was asking for it when the read
+/// ended. The next read of 1.txt need never end.
+fn unsaved_batch(restart: bool) {
+    let (base, profiles) = (place(), place());
+    fs::create_dir(profiles.path().join("other")).unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    worker::run(async {
+        let mut world = World::new(&base, profiles.path(), 1).await;
+        world.meet().await;
+        world.write("1.txt", 3);
+        world.write("last.txt", if restart { 4 } else { 2 });
+        let key = (seed_aud(1), world.share.clone());
+        let path = "last.txt".to_owned();
+        let hash = BlobHash::from_bytes(on_disk(&base.join("Films/last.txt")).2);
+        let owner = world.sharer.node.clone();
+        let held = hold_disks(owner.disk_holds());
+        // The first path also gives the disk's name.
+        let hung = owner.only_hung(base.join("Films/1.txt"), usize::from(restart));
+        let begins = |hung: mpsc::Receiver<()>| {
+            tokio::task::spawn_blocking(move || {
+                hung.recv().unwrap();
+                hung
+            })
+        };
+        let listed = |device: &Device| {
+            let known = device.node.known_shares()?;
+            let file = known
+                .first()?
+                .1
+                .files
+                .iter()
+                .find(|f| f.file.path == path)?;
+            Some(file.file.hash)
+        };
+        owner.look_again(key.clone());
+        owner.looks_end().await.unwrap();
+        goes_on(&world.sharer);
+        let names = passes(&mut world, |w| listed(&w.viewer) == Some(None));
+        worker::waits("the names", names).await;
+        let hung = if restart {
+            let hung = worker::waits("the first read", begins(hung)).await.unwrap();
+            let finished = owner.hold_finished_read();
+            world
+                .viewer
+                .node
+                .get_when_ready(key.clone(), path.clone(), true)
+                .await
+                .unwrap();
+            let (read, resume) = worker::waits("the requested read", finished).await.unwrap();
+            assert_eq!(read, path);
+            world.viewer.restart().await;
+            worker::waits("the old wish ends", owner.files_unlinked(world.viewer.id))
+                .await
+                .unwrap();
+            resume.send(()).unwrap();
+            hung
+        } else {
+            hung
+        };
+        let hung = worker::waits("1.txt after last.txt", begins(hung))
+            .await
+            .unwrap();
+        assert_eq!(
+            owner
+                .folder_reading(&world.own().share)
+                .await
+                .unwrap()
+                .ready,
+            1
+        );
+        let mut click = std::pin::pin!(owner.wait_for_file(key.clone(), path.clone()));
+        if restart {
+            // The next list may go out as soon as the wish returns.
+            world.sharer.wall_goes_on(120_000);
+            world.sharer.advance(world.sharer.now() + MINUTE);
+            world.start_viewer().await;
+            world.viewer.knows(&world.sharer);
+        } else {
+            assert!(n0_future::future::poll_once(&mut click).await.is_none());
+        }
+        let saved = passes(&mut world, |w| listed(&w.sharer) == Some(Some(hash)));
+        worker::waits("the finished file before 1.txt", saved).await;
+        if !restart {
+            assert_eq!(click.await.unwrap(), Waited::Ready(hash));
+        }
+        let told = passes(&mut world, |w| listed(&w.viewer) == Some(Some(hash)));
+        worker::waits("the list with last.txt", told).await;
+        if restart {
+            let wish = (key.clone(), path.clone());
+            let got = passes(&mut world, |w| {
+                w.viewer
+                    .node
+                    .folder_uses()
+                    .get(&wish)
+                    .is_some_and(|(row, _)| is_saved(row))
+            });
+            worker::waits("the saved Get", got).await;
+        }
+        assert_eq!(world.own().published.unwrap().ready, 2);
+        drop(held);
+        settled(&world.sharer).await;
+        assert_eq!(
+            hung.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "1.txt restarted"
+        );
+        assert_eq!(
+            world.own().published.unwrap().read_bytes,
+            if restart { 8 } else { 6 }
+        );
+        worker::shutdown(&owner, "sharer").await;
+        worker::shutdown(&world.viewer.node, "viewer").await;
+    });
 }
 
 /// Only the owner knows that the read of this particular file failed.

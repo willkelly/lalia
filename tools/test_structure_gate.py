@@ -1,9 +1,26 @@
-"""Checks for test hooks and app hints."""
+"""Checks for API snapshots, test hooks and app hints."""
 import tempfile
 import unittest
 from pathlib import Path
 
-from structure_gate import CrateInfo, check_d_test_hooks, check_j_hints, lex_rust
+from structure_gate import CrateInfo, check_d_test_hooks, check_j_hints, lex_rust, snapshot_problems
+
+
+class Snapshots(unittest.TestCase):
+    def test_missing_and_unexpected_snapshots_even_when_the_count_matches(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            normal = root / "screen.normal.api.txt"
+            support = root / "screen.test-support.api.txt"
+            expected = {normal.name, support.name}
+            normal.touch()
+            support.touch()
+            self.assertEqual(snapshot_problems(root, expected), [])
+            retired = support.rename(root / "retired.normal.api.txt")
+            self.assertEqual(snapshot_problems(root, expected), [
+                f"  FAIL missing snapshot: {support}",
+                f"  FAIL unexpected snapshot: {retired}",
+            ])
 
 
 class Hints(unittest.TestCase):

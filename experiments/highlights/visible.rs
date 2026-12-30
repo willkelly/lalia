@@ -2,7 +2,7 @@
 //! This caller owns both ends and is the only writer of its temporary library.
 use lalia_api::api::extensions::{Panel, Permission, Phase, Reason, Rights, Slot};
 use lalia_api::api::*;
-use lalia_highlight_desktop::Filters;
+use lalia_highlight_desktop::{Filters, WORKER_LIMIT};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -13,6 +13,8 @@ const BOTH: Rights = Rights {
     mark: true,
     pane: false,
     dated: None,
+    submit: None,
+    post_answer: false,
     sources: None,
 };
 
@@ -117,7 +119,12 @@ impl Page {
                 .unwrap();
             assert_eq!(frame.show_number, self.show);
             self.number = frame.number;
-            self.extension = frame.extension_run;
+            assert!(frame.extension_runs.len() <= 1);
+            self.extension = frame.extension_runs.into_iter().next().map(|delta| {
+                let run = delta.run.or_else(|| self.extension.take()).unwrap();
+                assert_eq!(run.instance, delta.instance);
+                run
+            });
             self.channels = Some(frame.channels);
             let window = frame.windows.into_iter().next().unwrap();
             assert_eq!(window.chat_id_hex, self.chat);
@@ -196,7 +203,8 @@ impl Page {
         run.turn_on().unwrap();
         self.until(|_| run.status().unwrap().phase != Phase::Starting);
         assert_eq!(run.status().unwrap().phase, Phase::On);
-        assert!(Filters::reserve(1).is_err());
+        assert!(Filters::reserve(WORKER_LIMIT).is_err());
+        drop(Filters::reserve(WORKER_LIMIT - 1).unwrap());
         // The status can change just after the Starting frame was built.
         self.show(true);
     }
@@ -205,7 +213,7 @@ impl Page {
         run.turn_on().unwrap();
         self.until(|_| run.status().unwrap().phase != Phase::Starting);
         assert_eq!(run.status().unwrap().phase, Phase::Failed(reason));
-        assert!(Filters::reserve(1).is_ok());
+        assert!(Filters::reserve(WORKER_LIMIT).is_ok());
     }
 
     fn install(&self, panel: &Panel) -> Permission {
@@ -219,7 +227,7 @@ impl Page {
         let offer = panel.inspect_saved(index, file, post.changed).unwrap();
         let run = panel.install(&offer, &self.chat, BOTH).unwrap();
         assert_eq!(run.status().unwrap().phase, Phase::Off);
-        assert!(Filters::reserve(1).is_ok());
+        assert!(Filters::reserve(WORKER_LIMIT).is_ok());
         let copy = offer.incoming.unwrap();
         let bytes = std::fs::read("profile/extensions/filter-friends.lalia").unwrap();
         let package = lalia_release::package::open(&bytes).unwrap();
@@ -295,10 +303,10 @@ fn restart(mode: &str) {
         let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
         last = frame.number;
         if !saved.on {
-            assert!(frame.extension_run.is_none());
+            assert!(frame.extension_runs.is_empty());
             break;
         }
-        if let Some(run) = frame.extension_run {
+        if let Some(run) = frame.extension_runs.into_iter().next().and_then(|f| f.run) {
             assert_eq!(run.phase, ExtensionPhaseDto::WaitingOpen);
             assert_eq!(run.choices, saved);
             assert!(run.drawing.is_none() && run.marked.is_empty());
@@ -312,11 +320,20 @@ fn restart(mode: &str) {
         // must not consult the changed file or lose the waiting state.
         std::fs::copy("other.lalia", slot).unwrap();
         for number in 2..=5 {
-            show_windows(id, number, vec![], vec![session.default_chat_id_hex.clone()]).unwrap();
+            show_windows(
+                id,
+                number,
+                vec![],
+                vec![session.default_chat_id_hex.clone()],
+            )
+            .unwrap();
             loop {
                 let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
                 last = frame.number;
-                assert_eq!(frame.extension_run.unwrap().phase, ExtensionPhaseDto::WaitingOpen);
+                let [waiting] = frame.extension_runs.as_slice() else {
+                    panic!("lost waiting copy");
+                };
+                assert!(waiting.run.is_none(), "resent an unchanged waiting view");
                 if frame.show_number == number {
                     break;
                 }
@@ -328,8 +345,10 @@ fn restart(mode: &str) {
         let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
         last = frame.number;
         if mode == "changed" {
-            if let Some(run) = frame.extension_run {
-                assert_eq!(run.phase, ExtensionPhaseDto::WaitingOpen);
+            if let Some(delta) = frame.extension_runs.first() {
+                if let Some(run) = &delta.run {
+                    assert_eq!(run.phase, ExtensionPhaseDto::WaitingOpen);
+                }
                 continue;
             }
             assert!(panel.permission().unwrap().is_none());
@@ -340,20 +359,24 @@ fn restart(mode: &str) {
             return;
         }
         if mode == "restart" {
-            assert!(frame.extension_run.is_none());
+            assert!(frame.extension_runs.is_empty());
             break;
         }
-        if let Some(run) = frame.extension_run {
+        if let Some(run) = frame.extension_runs.into_iter().next().and_then(|f| f.run) {
             assert_eq!(run.choices.channel, saved.channel);
             match run.phase {
-                ExtensionPhaseDto::Starting | ExtensionPhaseDto::Off
-                | ExtensionPhaseDto::WaitingOpen | ExtensionPhaseDto::WaitingHistory => continue,
+                ExtensionPhaseDto::Starting
+                | ExtensionPhaseDto::Off
+                | ExtensionPhaseDto::WaitingOpen
+                | ExtensionPhaseDto::WaitingHistory => continue,
                 ExtensionPhaseDto::On => assert_eq!(mode, "resume"),
                 ExtensionPhaseDto::Failed => {
                     assert_eq!(mode, "missing");
                     assert_eq!(run.reason, Some(ExtensionStopDto::MissingWorker));
                 }
-                ExtensionPhaseDto::Stopping => panic!("unexpected stop"),
+                ExtensionPhaseDto::Stopping | ExtensionPhaseDto::WaitingCapacity => {
+                    panic!("unexpected stop or wait")
+                }
             }
             drop(panel);
             close_session(id).unwrap();
@@ -426,7 +449,7 @@ fn exercise() {
     assert!(panel.change_rights(fresh, &page.chat, BOTH).is_err());
     assert!(!read_only.status().unwrap().rights.mark);
     assert!(read_only.turn_on().is_err());
-    assert!(Filters::reserve(1).is_ok());
+    assert!(Filters::reserve(WORKER_LIMIT).is_ok());
     let mark_only = panel
         .change_rights(
             panel.settings().unwrap(),
@@ -469,7 +492,7 @@ fn exercise() {
     let starting = Instant::now();
     run.turn_off().unwrap();
     println!("Off during startup: {:?}", starting.elapsed());
-    assert!(Filters::reserve(1).is_ok());
+    assert!(Filters::reserve(WORKER_LIMIT).is_ok());
 
     let mut child = Command::new(std::env::current_exe().unwrap())
         .arg("mira")
@@ -566,7 +589,7 @@ fn exercise() {
     println!("Off while running: {:?}", stopping.elapsed());
     assert!(run.status().unwrap().marks.is_empty());
     assert_eq!(run.status().unwrap().phase, Phase::Off);
-    assert!(Filters::reserve(1).is_ok());
+    assert!(Filters::reserve(WORKER_LIMIT).is_ok());
     send("film while off");
     page.until(|p| p.has("film while off"));
     page.start(&button);
@@ -625,7 +648,7 @@ fn exercise() {
     std::fs::copy("other.lalia", slot).unwrap();
     assert!(panel.confirm(&removal).is_err());
     assert!(run.status().is_err(), "failed removal kept permission");
-    assert!(Filters::reserve(1).is_ok());
+    assert!(Filters::reserve(WORKER_LIMIT).is_ok());
     std::fs::copy("example.lalia", slot).unwrap();
     let replacement = page.install(&panel);
     page.start(&replacement);
@@ -636,7 +659,7 @@ fn exercise() {
     assert!(button.turn_on().is_err());
     assert!(run.status().is_err());
     assert!(panel.permission().unwrap().is_none());
-    assert!(Filters::reserve(1).is_ok());
+    assert!(Filters::reserve(WORKER_LIMIT).is_ok());
     assert!(!slot.exists());
     assert!(child.wait().unwrap().success());
     let authority = page.install(&panel);
@@ -657,7 +680,7 @@ fn exercise() {
     assert!(last.status().is_err());
     assert_eq!(moved.status().unwrap().phase, Phase::Off);
     assert_eq!(moved.status().unwrap().channel, second);
-    assert!(Filters::reserve(1).is_ok());
+    assert!(Filters::reserve(WORKER_LIMIT).is_ok());
     page.start(&moved);
     page.check(&moved, 0, 0);
     drop(panel);
@@ -665,11 +688,11 @@ fn exercise() {
     stop_session(id).unwrap();
     println!("Stop session while running: {:?}", stopping.elapsed());
     assert!(moved.status().is_err());
-    assert!(Filters::reserve(1).is_ok());
+    assert!(Filters::reserve(WORKER_LIMIT).is_ok());
     let closing = Instant::now();
     close_session(id).unwrap();
     println!("Remaining session close: {:?}", closing.elapsed());
-    assert!(Filters::reserve(1).is_ok());
+    assert!(Filters::reserve(WORKER_LIMIT).is_ok());
     println!(
         "Live frames: history, own, spoiler, focus, reaction, edit, edit back, delete, stop and remove"
     );

@@ -39,8 +39,13 @@ class NickCommand extends ComposerCommand {
 class HelpCommand extends ComposerCommand {
   const HelpCommand(this.command);
 
-  /// A key in [commandUsage], or null for the whole list.
+  /// A native or enabled extension word, or null for the whole list.
   final String? command;
+}
+
+class PrivateCommand extends ComposerCommand {
+  const PrivateCommand(this.word, this.argument);
+  final String word, argument;
 }
 
 class MeCommand extends ComposerCommand {
@@ -88,7 +93,8 @@ const _quotes = {'"': '"', "'": "'", '“': '”', '‘': '’'};
 /// For `/msg`, quote a name containing spaces: `/msg "Sam Lee" hello`.
 /// Single and typographic quotes work too. Inside quotes a backslash
 /// escapes the closing quote or another backslash.
-ComposerCommand parseCommand(String draft) => _parse(draft, editing: false);
+ComposerCommand parseCommand(String draft, {Iterable<String>? extensions}) =>
+    _parse(draft, editing: false, extensions: extensions);
 
 /// Bind a destination as soon as the name is typed. The directory can
 /// change even between `/msg NAME` and the space introducing its body.
@@ -102,7 +108,11 @@ ComposerCommand parseCommand(String draft) => _parse(draft, editing: false);
   };
 }
 
-ComposerCommand _parse(String draft, {required bool editing}) {
+ComposerCommand _parse(
+  String draft, {
+  required bool editing,
+  Iterable<String>? extensions,
+}) {
   if (!draft.startsWith('/')) return PlainText(draft);
   if (draft.startsWith('//')) return PlainText(draft.substring(1));
   if (!editing && _lineBreak.hasMatch(draft)) {
@@ -114,17 +124,25 @@ ComposerCommand _parse(String draft, {required bool editing}) {
   final split = draft.indexOf(_separator);
   final word = draft.substring(1, split < 0 ? null : split).toLowerCase();
   final usage = commandUsage[word];
+  final args = split < 0 ? '' : draft.substring(split + 1);
   if (usage == null) {
+    if (extensions != null) {
+      return extensions.contains(word)
+          ? PrivateCommand(word, args)
+          : const InvalidCommand('No such command.');
+    }
     return const InvalidCommand(
       'Unknown command. Try /help or start with // to send a literal slash.',
     );
   }
-  final args = split < 0 ? '' : draft.substring(split + 1);
   if (word == 'help') {
     final topic = args.trim().toLowerCase();
     if (topic.isEmpty) return const HelpCommand(null);
     final key = topic.startsWith('/') ? topic.substring(1) : topic;
-    if (commandUsage.containsKey(key)) return HelpCommand(key);
+    if (commandUsage.containsKey(key) || extensions?.contains(key) == true) {
+      return HelpCommand(key);
+    }
+    if (extensions != null) return const InvalidCommand('No such command.');
     return const InvalidCommand('Unknown command. Try /help for the list.');
   }
   if (word == 'poll') return PollCommand(args.trim());

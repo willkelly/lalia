@@ -170,6 +170,7 @@ pub struct Item {
 // Validate local metadata before discarding it.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Visible {
+    pub label: lalia_proto::chat::PostLabel,
     pub author: AuthorId,
     pub stamp: i64,
     pub place: i64,
@@ -286,6 +287,7 @@ impl Item {
             }
         }
         Visible {
+            label: data.label,
             author: data.author,
             stamp: self.stamp,
             place: self.place,

@@ -22,7 +22,20 @@ struct FilmFrames;
 class FilmStream {
  public:
   virtual ~FilmStream() = default;
-  guint8 header[12];
+  // Three transport headers, each after a four-byte arrival timestamp.
+  static constexpr guint packet = 192;
+  guint8 header[2 * packet + 8]{};
+  guint32 header_size = sizeof(header);
+
+  // Blu-ray transport packets have a four-byte arrival timestamp before
+  // each sync byte. Require a valid adaptation-field control at every sync.
+  static bool m2ts(const guint8* bytes, size_t size) {
+    if (size < sizeof(header)) return false;
+    for (size_t i = 4; i < sizeof(header); i += packet)
+      if (bytes[i] != 0x47 || !(bytes[i + 3] & 0x30)) return false;
+    return true;
+  }
+
   // Read the header asynchronously. Return the source attached to the
   // player's context (owned by that context), or null on failure. Destroying
   // the source before completion cancels the callback.

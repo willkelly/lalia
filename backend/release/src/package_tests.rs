@@ -117,6 +117,46 @@ fn the_signed_interface_selects_exactly_one_request() {
 }
 
 #[test]
+fn the_command_word_is_signed_and_independent_of_the_package_name() {
+    use super::package::{CommandWord, inspect};
+    let key = author();
+    let command = Interface::Command(CommandWord::new("units").unwrap());
+    let text = command.header(&key.publisher(), "metric", BODY).unwrap();
+    assert!(text.contains("\nlalia:chat/command\nsubmit:units\n"));
+    let package = signed(&key, &text, BODY);
+    assert_eq!(inspect(&package).unwrap().interface, command);
+    assert_eq!(command.open(&package).unwrap().name, "metric");
+    assert!(Interface::Drawing.open(&package).is_err());
+    assert!(open(&package).is_err());
+    let mut changed = text.replace("submit:units", "submit:roll").into_bytes();
+    changed.extend_from_slice(&package[text.len()..]);
+    assert!(matches!(inspect(&changed), Err(Invalid::Signature(_))));
+    let dice = text.replace("submit:units", "submit:roll+random+post");
+    let mut roll = CommandWord::new("roll").unwrap();
+    roll.random_post = true;
+    let posting = Interface::Command(roll);
+    assert_eq!(
+        posting.header(&key.publisher(), "metric", BODY).unwrap(),
+        dice
+    );
+    assert_eq!(
+        inspect(&signed(&key, &dice, BODY)).unwrap().interface,
+        posting
+    );
+    assert!(posting.open(&package).is_err());
+    for bad in ["", "A", "/units", "x y", "x+post", "x+random", "a:b"] {
+        let wrong = text.replace("submit:units", &format!("submit:{bad}"));
+        assert_eq!(
+            inspect(&signed(&key, &wrong, BODY)).unwrap_err(),
+            Invalid::Header
+        );
+    }
+    let longest = "x".repeat(32);
+    assert_eq!(CommandWord::new(&longest).unwrap().as_str(), longest);
+    assert!(CommandWord::new(&"x".repeat(33)).is_err());
+}
+
+#[test]
 fn dated_saving_requires_a_separately_signed_request() {
     let key = author();
     let reader = Interface::Dated { save: false };

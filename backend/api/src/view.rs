@@ -73,6 +73,7 @@ impl View for ChatFeature {
         });
         Ok(BodyDto {
             chat: Some(ChatBodyDto {
+                command_package: data.label.package().map(<[u8]>::to_vec),
                 can_erase: false,
                 channels: channel_signs(network, &text),
                 text,

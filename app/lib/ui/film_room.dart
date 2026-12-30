@@ -21,6 +21,7 @@ class RoomFilm extends MyFilm {
     super.language,
     super.remember,
     super.subtitleChoices,
+    super.subtitleFiles,
     super.rememberSubtitles,
     required this.join,
     required MyFilmDto film,

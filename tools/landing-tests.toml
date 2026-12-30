@@ -25,6 +25,9 @@ features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/window
 [suite.highlights]
 command = "python3 -B experiments/highlights/check.py"
 files = ["experiments/highlights/src/linux.rs", "experiments/highlights/pipe.rs", "experiments/highlights/tests/guest.rs", "experiments/highlights/tests/marks.rs", "experiments/highlights/tests/session.rs", "experiments/highlights/tests/stopping.rs", "experiments/highlights/review.rs", "experiments/highlights/consent.rs", "experiments/highlights/test_kit.py", "experiments/highlights/test_linux.py",
+         "experiments/highlights/src/budget.rs",
+         "experiments/highlights/desktop/src/installed.rs",
+         "experiments/highlights/src/macos.rs", # GitHub Mac overflow case only
          "experiments/highlights/kit/template/guest/tests/wire.rs",
          "experiments/highlights/kit/template/src/lib.rs",
          "experiments/highlights/kit/template/src/tests.rs",
@@ -32,13 +35,13 @@ files = ["experiments/highlights/src/linux.rs", "experiments/highlights/pipe.rs"
          "experiments/highlights/kit/directory/tests.rs",
          "experiments/highlights/kit/calendar/lib.rs",
          "experiments/highlights/kit/calendar/tests.rs"]
-passed = 125
+passed = 134
 skipped = 0
 
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 464
+passed = 467
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
@@ -50,7 +53,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 295
+passed = 329
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -63,7 +66,7 @@ skipped = 0
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 336
+passed = 339
 skipped = 0
 
 # Run separately with the Windows GNU target and MinGW. LALIA_WINDOWS_CARGO
@@ -119,7 +122,7 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded --file-reporter json:build/landing-tests.json test
 """
 files = ["app/test/*_test.dart"]
-passed = 1898
+passed = 1921
 skipped = 3
 
 # The opt-in extension bridge adapter is outside Flutter's *_test.dart
@@ -127,7 +130,7 @@ skipped = 3
 [suite.adapter]
 command = "cd app && flutter test --no-pub --reporter expanded test/extension_adapter.dart"
 reject = ["INVALID"]
-passed = 10
+passed = 13
 skipped = 0
 
 # PYTHON has bridge/requirements-test.txt.
@@ -141,7 +144,7 @@ skipped = 4
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py tools/test_structure_gate.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py", "tools/test_structure_gate.py"]
-passed = 69
+passed = 70
 skipped = 2
 
 # LALIA_OLD_PROGRAMS holds one folder per kept version (doc/design/two-versions.md).
@@ -152,7 +155,7 @@ cargo build --offline --locked --release -p lalia-api --features convert --examp
 cargo build --offline --locked --release -p lalia-screen --bin lalia-share --features drawn &&
 python3 -B tool/two-computer-trial.py --kept "${LALIA_OLD_PROGRAMS:?folder of kept programs}" "${CARGO_TARGET_DIR:-$PWD/target}/release" --seed 145
 """
-passed = 138
+passed = 168
 skipped = 6
 
 # After `npm ci` and `../tool/service-rules --test` in cloudflare.
@@ -188,7 +191,7 @@ export CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"
 flags=$(pkg-config --cflags --libs gstreamer-video-1.0 gstreamer-pbutils-1.0 gstreamer-tag-1.0 libass libunibreak libavcodec libavutil fontconfig freetype2 fribidi harfbuzz)
 export GST_PLUGIN_SYSTEM_PATH_1_0= GST_PLUGIN_PATH_1_0= GST_REGISTRY_1_0="$t/registry"
 for name in subtitle_text subtitles; do
-    g++ -std=c++17 -O2 -Wall -Werror -pthread app/player/subtitle_text.cc app/player/subtitles.cc "app/player/${name}_test.cc" $flags -o "$t/$name"
+    g++ -std=c++17 -O2 -Wall -Werror -pthread app/player/subtitle_text.cc app/player/subtitle_bitmaps.cc app/player/subtitles.cc "app/player/${name}_test.cc" $flags -o "$t/$name"
     "$t/$name" app/fonts
     echo '# pass 1'
 done

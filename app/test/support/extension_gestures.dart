@@ -33,8 +33,9 @@ class _Host extends ExtensionWindow {
   @override
   Future<bool> available() async => true;
   @override
-  void resume(String key) => expect(key, _key);
+  void visible(String key, Object owner, bool shown) => expect(key, _key);
   @override
+  Iterable<ExtensionRunDto> get runs => [?run];
   ExtensionRunDto? run;
 
   var instance = BigInt.zero, exposure = BigInt.zero, revision = BigInt.zero;
@@ -74,8 +75,10 @@ class _Host extends ExtensionWindow {
     run = phase == null
         ? null
         : ExtensionRunDto(
+            grant: instance,
             instance: instance,
             copy: const ExtensionCopyDto(
+              requestsPost: false,
               name: 'sample',
               publisher: 'Ada',
               pane: _key,
@@ -83,6 +86,7 @@ class _Host extends ExtensionWindow {
               bytes: 1,
             ),
             choices: ExtensionChoicesDto(
+              postAnswer: false,
               channel: d.chat,
               pane: allowed,
               spaceMb: 50,

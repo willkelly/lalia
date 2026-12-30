@@ -56,6 +56,7 @@ fn every_command_keeps_its_event_id_across_releases() {
         summary: Some("Summary".into()),
     });
     let post = |reply_to| ChatCommand::Post {
+        label: Default::default(),
         text: "Grüße 👋".into(),
         reply_to,
         requested_ms: None,

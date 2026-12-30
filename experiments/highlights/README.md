@@ -52,12 +52,23 @@ The disposable tests select both `developer` and `installed`. The
 `highlight-trial` API selects only `developer`. Building the desktop
 crate with `installed` alone gives callers no choice of worker path.
 
-`examples/capacity.rs` reserves a set of up to four filters and one
-separate installation check. It cancels three preparations and starts
-one filter alongside the check. A caller must use `Running::shutdown`
+On Mac `check_macos.py` runs the installed stand-in in a disposable
+`Trial.app/Contents/MacOS` with the pinned worker in `Contents/Helpers`.
+It checks missing, redirected, changed and substituted helpers, a real
+highlight and removal of the temporary files. The unconfined control
+must succeed at the same four operations that Seatbelt must deny. The
+lifetime tests keep stdin open while closing the last lifetime writer,
+including a deliberately duplicated writer. See desktop startup.
+This does not enable the Mac backend or change the app bundle.
+
+`examples/capacity.rs` reserves the process limit of workers and one
+separate installation check. It releases cancelled preparations and
+times out a worker while a second continues to answer. A caller must use
+`Running::shutdown`
 and confirm success before publishing. Failed cleanup retains the
-reservation. `cleanup()` makes one explicit pass over retained workers;
-run it outside the frame lock. A later cleanup never changes the outcome
+reservation. `Owner::cleanup()` collects just that runner’s workers.
+`cleanup()` collects installation checks and workers whose owner is gone.
+Run both outside the frame lock. A later cleanup never changes the outcome
 of a failed check.
 A separate test checks that Linux terminates a child with `SIGSYS` when
 it calls `getpid` after installing the worker's filter.
@@ -101,23 +112,35 @@ start and result screens using the signed `friends` fixture. These are
 text tests with synthetic posts. The app displays no marks.
 
 The separate Linux `installed-extensions` build selects only the
-desktop crate's sealed launcher. Its panel can install or replace one of
-the two pinned examples from a saved post: `friends` or `list`. Remove
-one before installing the other. Both start off. Check this
+desktop crate's sealed launcher. Its panel can install `friends` and
+`list` from saved posts and run them together. The two `list` examples
+have different publishers. Remove one before installing the other.
+Extensions start off unless you select **Install and turn on**. Check this
 build with `cargo build -p lalia-api --lib --features
 installed-extensions`. API tests enable `test-support`, which this
 build rejects. The ordinary build selects neither extension feature.
 
-`installation.py` links two callers with `rustc`. The first saves four
+`installation.py` links two callers with `rustc`. The first saves five
 invented attachments and closes the profile. The second reopens offline
 with the installed API. A different signature on the same component
 cannot authorize installation or replacement. A missing worker leaves
 the same panel usable for another inspection. The check restores the
 worker, installs the example, replaces it after reopening, then removes
 it after another restart with the worker absent. With the worker back,
+it checks both `list` collisions, runs a list alongside `friends`,
+and checks that a drawing leaves the highlight view out of the next
+frame. After removing the two extensions independently,
 it exercises the list drawing
 through the session, including a withheld permission, stale input,
 off-screen changes and a fresh run.
+
+`parallel.py` signs three siblings of `list` with a disposable key. It
+links a temporary copy of the API against the installed build's libraries.
+Only this copy recognizes the three extra pins, can hold a submitted save
+before the writer, and can expire the next two drawing deadlines. It fills
+the worker limit with panes and reservations. The caller checks admission
+order, displacement, stale input, receipts, usage, and chat and a sibling
+save across both a timeout and a trap inside the signed guest.
 
 ### Linux window exercise
 

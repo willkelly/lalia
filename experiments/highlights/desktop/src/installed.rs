@@ -1,15 +1,21 @@
-//! Use only the worker shipped beside the running Linux executable.
+//! Only launch the worker shipped with this executable.
 use super::{Connection, Worker};
-use rustix::fs::{self, Access, AtFlags, MemfdFlags, Mode, OFlags, SealFlags};
+use rustix::fs::{self, Mode, OFlags};
+#[cfg(target_os = "linux")]
+use rustix::fs::{Access, AtFlags, MemfdFlags, SealFlags};
 use sha2::{Digest, Sha256};
 use std::fs::{File, Metadata};
-use std::io::{self, Read, Seek};
+#[cfg(target_os = "linux")]
+use std::io::Seek;
+use std::io::{self, Read};
+#[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Instant;
 
 type Answer = Sender<io::Result<Vec<u8>>>;
 
@@ -54,26 +60,66 @@ impl Startup {
     }
 }
 
-struct Reading<'a, R>(&'a Startup, R);
+struct Reading<'a, R>(&'a Startup, Instant, R);
 
 impl<R: Read> Read for Reading<'_, R> {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         // io::copy retries Interrupted, so use a terminal error here.
         self.0.check().map_err(|_| io::Error::other("cancelled"))?;
-        self.1.read(bytes)
+        if Instant::now() >= self.1 {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.2.read(bytes)
+    }
+}
+
+impl<R: Read> Reading<'_, R> {
+    fn copy(
+        mut self,
+        target: &mut impl io::Write,
+        failure: &'static str,
+    ) -> Result<u64, Preparation> {
+        let copied = io::copy(&mut self, target);
+        if self.0.check().is_err() {
+            return Err(Preparation::Cancelled);
+        }
+        if Instant::now() >= self.1
+            || copied
+                .as_ref()
+                .is_err_and(|e| e.kind() == io::ErrorKind::TimedOut)
+        {
+            return Err(Preparation::Late);
+        }
+        copied.map_err(|_| Preparation::Refused(failure))
     }
 }
 
 #[derive(Debug)]
 pub enum Preparation {
     Missing,
+    Late,
+    Cancelled,
     Refused(&'static str),
+}
+
+#[test]
+fn a_late_or_cancelled_image_is_not_damaged() {
+    let startup = Startup::default();
+    let read = |deadline| Reading(&startup, deadline, &b"image"[..]).copy(&mut io::sink(), DAMAGED);
+    assert!(matches!(read(Instant::now()), Err(Preparation::Late)));
+    startup.cancel();
+    assert!(matches!(
+        read(Instant::now() + super::STARTUP),
+        Err(Preparation::Cancelled)
+    ));
 }
 
 impl Preparation {
     pub fn message(self) -> &'static str {
         match self {
             Self::Missing => "The worker is missing or unreadable.",
+            Self::Late => "The worker startup deadline expired.",
+            Self::Cancelled => "Start cancelled.",
             Self::Refused(why) => why,
         }
     }
@@ -81,46 +127,63 @@ impl Preparation {
 
 const DAMAGED: &str = "The worker does not match this build.";
 const CHANGED: &str = "The worker changed before startup.";
+#[cfg(target_os = "linux")]
 const BLOCKED: &str = "Linux could not prepare a sealed executable.";
 const LIMIT: u64 = 128 << 20;
 
 static CHECK: AtomicBool = AtomicBool::new(false);
-static FILTERS: AtomicBool = AtomicBool::new(false);
+/// Across all installed sessions, from preparation through confirmed cleanup.
+/// See the four-core Linux measurement in doc/design/extension-kit.md.
+pub const WORKER_LIMIT: usize = 16;
+static WORKERS: AtomicUsize = AtomicUsize::new(0);
+static AVAILABLE: Mutex<Option<fn()>> = Mutex::new(None);
 static PENDING: Mutex<Vec<Connection>> = Mutex::new(Vec::new());
 static CLEANING: Mutex<()> = Mutex::new(());
 
-pub(super) struct Reservation(&'static AtomicBool);
-
-impl Reservation {
-    fn take(slot: &'static AtomicBool) -> Result<Arc<Self>, &'static str> {
-        if slot.swap(true, Ordering::AcqRel) {
-            return Err("The worker is busy.");
-        }
-        Ok(Arc::new(Self(slot)))
-    }
+pub(super) enum Reservation {
+    Check,
+    Worker(Weak<Mutex<()>>),
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        match self {
+            Self::Check => CHECK.store(false, Ordering::Release),
+            Self::Worker(_) => {
+                WORKERS.fetch_sub(1, Ordering::AcqRel);
+                let wake = AVAILABLE.lock().unwrap().take();
+                if let Some(wake) = wake {
+                    wake();
+                }
+            }
+        }
     }
 }
 
-/// One set across the process. Each preparation uses up one place.
-/// The last image, worker or pending cleanup keeps the reservation.
+/// Reserve all requested places together. Each preparation consumes one
+/// and transfers it to its own image, worker and any pending cleanup.
 pub struct Filters {
-    reservation: Arc<Reservation>,
-    remaining: usize,
+    remaining: Vec<Reservation>,
 }
 
 impl Filters {
     pub fn reserve(count: usize) -> Result<Self, &'static str> {
-        if !(1..=4).contains(&count) {
-            return Err("Choose one to four filters.");
+        Self::take(count, Weak::new())
+    }
+
+    fn take(count: usize, owner: Weak<Mutex<()>>) -> Result<Self, &'static str> {
+        if !(1..=WORKER_LIMIT).contains(&count) {
+            return Err("Invalid worker count.");
         }
+        WORKERS
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                (used + count <= WORKER_LIMIT).then_some(used + count)
+            })
+            .map_err(|_| "Other extensions are busy.")?;
         Ok(Self {
-            reservation: Reservation::take(&FILTERS)?,
-            remaining: count,
+            remaining: (0..count)
+                .map(|_| Reservation::Worker(owner.clone()))
+                .collect(),
         })
     }
 
@@ -130,20 +193,76 @@ impl Filters {
     }
 
     pub fn prepare_for(&mut self, startup: Startup) -> Result<Installed, Preparation> {
-        if self.remaining == 0 {
-            return Err(Preparation::Refused("No filter reserved."));
+        let place = self
+            .remaining
+            .pop()
+            .ok_or(Preparation::Refused("No filter reserved."))?;
+        Installed::open(Arc::new(place), startup, Instant::now())
+    }
+}
+
+/// Keep one owner across restarts of a runner. Waiting for its failed
+/// shutdown must never wait for an unrelated installation or worker.
+#[derive(Default)]
+pub struct Owner(Arc<Mutex<()>>);
+
+/// Keep one place through a pure-question restart. A pending connection
+/// owns a reference until cleanup, so it cannot be reused prematurely.
+pub struct Place(Arc<Reservation>);
+
+impl Place {
+    pub fn prepare_for(&mut self, startup: Startup) -> Result<Installed, Preparation> {
+        self.prepare_since(startup, Instant::now())
+    }
+
+    /// The scheduler's turn includes the time taken to wake this thread.
+    pub fn prepare_since(
+        &mut self,
+        startup: Startup,
+        began: Instant,
+    ) -> Result<Installed, Preparation> {
+        if Arc::strong_count(&self.0) != 1 {
+            return Err(Preparation::Refused("The worker is busy."));
         }
-        self.remaining -= 1;
-        Installed::open(self.reservation.clone(), startup)
+        Installed::open(self.0.clone(), startup, began)
+    }
+}
+
+impl Owner {
+    pub fn reserve(&self) -> Result<Filters, &'static str> {
+        Filters::take(1, Arc::downgrade(&self.0))
+    }
+
+    /// The process has one scheduler. Register its next wake atomically
+    /// with finding no room, including when a different session exits.
+    pub fn place(&self, wake: fn()) -> Option<Place> {
+        let mut available = AVAILABLE.lock().unwrap();
+        match self.reserve() {
+            Ok(mut set) => Some(Place(Arc::new(set.remaining.pop().unwrap()))),
+            Err(_) => {
+                *available = Some(wake);
+                None
+            }
+        }
+    }
+
+    pub fn cleanup(&self) -> io::Result<()> {
+        let owner = Arc::downgrade(&self.0);
+        collect(
+            &self.0,
+            |r| matches!(r, Reservation::Worker(who) if who.ptr_eq(&owner)),
+        )
     }
 }
 
 /// A single launch. Keep the original open to prevent inode reuse.
 pub struct Installed {
     startup: Startup,
+    deadline: Instant,
     path: PathBuf,
     _original: File,
     before: Metadata,
+    #[cfg(target_os = "linux")]
     image: File,
     reservation: Arc<Reservation>,
 }
@@ -151,23 +270,42 @@ pub struct Installed {
 impl Installed {
     /// Reserve the single synthetic installation check before opening a file.
     pub fn prepare() -> Result<Self, Preparation> {
+        if CHECK.swap(true, Ordering::AcqRel) {
+            return Err(Preparation::Refused("The worker is busy."));
+        }
         Self::open(
-            Reservation::take(&CHECK).map_err(Preparation::Refused)?,
+            Arc::new(Reservation::Check),
             Startup::default(),
+            Instant::now(),
         )
     }
 
-    fn open(reservation: Arc<Reservation>, startup: Startup) -> Result<Self, Preparation> {
-        let path = std::env::current_exe()
-            .map_err(|_| Preparation::Missing)?
-            .with_file_name("lalia-highlight-worker");
+    fn open(
+        reservation: Arc<Reservation>,
+        startup: Startup,
+        began: Instant,
+    ) -> Result<Self, Preparation> {
+        let deadline = began + super::STARTUP;
+        if Instant::now() >= deadline {
+            return Err(Preparation::Late);
+        }
+        let host = std::env::current_exe().map_err(|_| Preparation::Missing)?;
+        #[cfg(target_os = "linux")]
+        let path = host.with_file_name("lalia-highlight-worker");
+        #[cfg(target_os = "macos")]
+        let path = helper(&host)?;
         let (original, before) = source(&path)?;
-        let image = verified(&original, &startup).map_err(Preparation::Refused)?;
+        #[cfg(target_os = "linux")]
+        let image = verified(&original, &startup, deadline)?;
+        #[cfg(target_os = "macos")]
+        verify_hash(&original, &startup, deadline)?;
         Ok(Self {
             startup,
+            deadline,
             path,
             _original: original,
             before,
+            #[cfg(target_os = "linux")]
             image,
             reservation,
         })
@@ -186,18 +324,29 @@ impl Installed {
     }
 
     fn launch(self, component: &[u8], mode: super::Mode) -> Result<Running, &'static str> {
+        if Instant::now() >= self.deadline {
+            return Err(Preparation::Late.message());
+        }
+        #[cfg(target_os = "macos")]
+        if self.path.canonicalize().map_err(|_| CHANGED)? != self.path {
+            return Err(CHANGED);
+        }
         let now = self.path.symlink_metadata().map_err(|_| CHANGED)?;
         if identity(&now) != identity(&self.before) {
             return Err(CHANGED);
         }
-        // A rename after that check cannot change the image we execute.
         let mut worker = Worker::empty();
         self.startup.check().map_err(|_| "Start cancelled.")?;
         worker.startup = Some(self.startup.clone());
+        // Linux launches only the sealed image. On Mac the application
+        // bundle is trusted; require the same fixed, link-free path.
+        #[cfg(target_os = "linux")]
         let path = descriptor(&self.image);
-        let permit = self.reservation.clone();
+        #[cfg(target_os = "macos")]
+        let path = self.path;
+        let permit = self.reservation;
         if worker
-            .connect(&path, component, mode, Some(permit))
+            .connect(&path, component, mode, self.deadline, Some(permit))
             .is_err()
         {
             worker.stop();
@@ -264,8 +413,19 @@ pub(super) fn finish(mut connection: Connection) -> io::Result<()> {
 /// One explicit cleanup pass outside the frame lock. A joined thread
 /// that panicked has already exited. Its original check stays failed.
 pub fn cleanup() -> io::Result<()> {
-    let _guard = CLEANING.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
-    let pending = std::mem::take(&mut *PENDING.lock().unwrap());
+    collect(&CLEANING, |r| match r {
+        Reservation::Check => true,
+        Reservation::Worker(owner) => owner.strong_count() == 0,
+    })
+}
+
+fn collect(lock: &Mutex<()>, belongs: impl Fn(&Reservation) -> bool) -> io::Result<()> {
+    let _guard = lock.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+    let pending: Vec<_> = PENDING
+        .lock()
+        .unwrap()
+        .extract_if(.., |c| c.reservation.as_deref().is_some_and(&belongs))
+        .collect();
     let mut result = Ok(());
     for connection in pending {
         result = result.and(finish(connection));
@@ -277,6 +437,22 @@ fn identity(meta: &Metadata) -> (u64, u64, i64, i64) {
     (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
 }
 
+#[cfg(target_os = "macos")]
+fn helper(host: &Path) -> Result<PathBuf, Preparation> {
+    let host = host.canonicalize().map_err(|_| Preparation::Missing)?;
+    let dir = host.parent().ok_or(Preparation::Missing)?;
+    let contents = dir.parent().ok_or(Preparation::Missing)?;
+    if !dir.ends_with("MacOS") || !contents.ends_with("Contents") {
+        return Err(Preparation::Missing);
+    }
+    let path = contents.join("Helpers/lalia-highlight-worker");
+    if path.canonicalize().map_err(|_| Preparation::Missing)? != path {
+        return Err(Preparation::Refused(CHANGED));
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "linux")]
 fn descriptor(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
@@ -290,6 +466,7 @@ fn source(path: &Path) -> Result<(File, Metadata), Preparation> {
         return Err(Preparation::Refused(DAMAGED));
     }
     // Check the open file itself. rustix accessat rejects AT_EMPTY_PATH.
+    #[cfg(target_os = "linux")]
     fs::accessat(
         fs::CWD,
         descriptor(&file),
@@ -300,24 +477,32 @@ fn source(path: &Path) -> Result<(File, Metadata), Preparation> {
     Ok((file, meta))
 }
 
-fn verified(file: &File, startup: &Startup) -> Result<File, &'static str> {
-    let pin = option_env!("LALIA_BUILD_WORKER_SHA256").ok_or("This build has no worker pin.")?;
+#[cfg(target_os = "linux")]
+fn verified(file: &File, startup: &Startup, deadline: Instant) -> Result<File, Preparation> {
     let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING | MemfdFlags::EXEC;
-    let mut image =
-        File::from(fs::memfd_create("lalia-highlight-worker", flags).map_err(|_| BLOCKED)?);
-    let mut input = Reading(startup, file.take(LIMIT + 1));
-    let length = io::copy(&mut input, &mut image).map_err(|_| BLOCKED)?;
+    let mut image = File::from(
+        fs::memfd_create("lalia-highlight-worker", flags)
+            .map_err(|_| Preparation::Refused(BLOCKED))?,
+    );
+    let length = Reading(startup, deadline, file.take(LIMIT + 1)).copy(&mut image, BLOCKED)?;
     if length > LIMIT {
-        return Err(DAMAGED);
+        return Err(Preparation::Refused(DAMAGED));
     }
     let seals =
         SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::EXEC | SealFlags::SEAL;
-    fs::fcntl_add_seals(&image, seals).map_err(|_| BLOCKED)?;
-    image.rewind().map_err(|_| BLOCKED)?;
-    let mut hash = Sha256::new();
-    io::copy(&mut Reading(startup, &mut image), &mut hash).map_err(|_| BLOCKED)?;
-    if format!("{:x}", hash.finalize()) != pin {
-        return Err(DAMAGED);
-    }
+    fs::fcntl_add_seals(&image, seals).map_err(|_| Preparation::Refused(BLOCKED))?;
+    image.rewind().map_err(|_| Preparation::Refused(BLOCKED))?;
+    verify_hash(&image, startup, deadline)?;
     Ok(image)
+}
+
+fn verify_hash(file: &File, startup: &Startup, deadline: Instant) -> Result<(), Preparation> {
+    let pin = option_env!("LALIA_BUILD_WORKER_SHA256")
+        .ok_or(Preparation::Refused("This build has no worker pin."))?;
+    let mut hash = Sha256::new();
+    let n = Reading(startup, deadline, file.take(LIMIT + 1)).copy(&mut hash, DAMAGED)?;
+    if n > LIMIT || format!("{:x}", hash.finalize()) != pin {
+        return Err(Preparation::Refused(DAMAGED));
+    }
+    Ok(())
 }

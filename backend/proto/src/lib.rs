@@ -37,3 +37,15 @@ pub mod sync_gate;
 #[cfg(feature = "keys")]
 pub mod trust;
 pub mod wire;
+
+/// Both App operations and Chat attribution use the same package identity.
+fn valid_package(bytes: &[u8]) -> bool {
+    let Some(name) = bytes.get(32..) else {
+        return false;
+    };
+    (1..=32).contains(&name.len())
+        && name[0].is_ascii_lowercase()
+        && name
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}

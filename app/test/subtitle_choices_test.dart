@@ -16,6 +16,35 @@ void main() {
   const ordinary = [english, signs, other, hearing, french];
   const empty = SubtitleChoices();
 
+  test('only a saved language can start a separate file', () {
+    const us = SubtitleTrack(101, file: 'One.en-US.srt', language: 'en-US');
+    const plain = SubtitleTrack(102, file: 'One.eng.ass', language: 'en');
+    const forced = SubtitleTrack(
+      103,
+      file: 'One.ja.forced.srt',
+      language: 'ja',
+      forced: true,
+    );
+    const local = SubtitleTrack(
+      151,
+      file: 'Local.srt',
+      language: 'en',
+      local: true,
+    );
+    const files = [us, plain, forced, local];
+    final saved = SubtitleChoices.remember(ja, us)!;
+    expect(empty.start(ja, files), 0);
+    expect(SubtitleChoices.remember(ja, null)!.start(ja, files), 0);
+    expect(saved.start(ja, [hearing, ...files]), hearing.number);
+    expect(saved.start(ja, [plain, us]), us.number);
+    expect(saved.start(ja, [local]), 0);
+    expect(SubtitleChoices.remember(ja, local), isNull);
+    expect(
+      SubtitleChoices.remember(ja, forced)!.start(ja, files),
+      forced.number,
+    );
+  });
+
   test('foreign parts and Off never turn into a full track next time', () {
     expect(empty.start(ja, ordinary), 1);
     expect(empty.start(en, ordinary), 0);

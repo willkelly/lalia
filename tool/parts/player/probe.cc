@@ -40,12 +40,13 @@ std::string file_name(std::string plugin) {
 #endif
 }
 
-void load(const char* list, const std::string& folder) {
+void load(const char* list, const std::string& folder, const std::string& rebuilt) {
   std::ifstream names(list);
   std::string name;
   int count = 0;
   while (names >> name) {
-    const auto path = folder + "/" + file_name(name);
+    const bool transport = name == "libgstmpegtsdemux.so" || name == "libgstvideoparsersbad.so";
+    const auto path = (transport ? rebuilt : folder) + "/" + file_name(name);
     g_autoptr(GError) error = nullptr;
     g_autoptr(GstPlugin) plugin = gst_plugin_load_file(path.c_str(), &error);
     check(plugin, path, error ? error->message : "not loaded");
@@ -197,8 +198,8 @@ void play(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 4) {
-    std::fprintf(stderr, "player_probe GST-PLUGINS.TXT PLUGIN-FOLDER FILM...\n");
+  if (argc < 5) {
+    std::fprintf(stderr, "player_probe GST-PLUGINS.TXT PLUGIN-FOLDER REBUILT-FOLDER FILM...\n");
     return 2;
   }
   std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -210,8 +211,8 @@ int main(int argc, char** argv) {
   gst_init(nullptr, nullptr);
   g_autofree char* version = gst_version_string();
   std::printf("%s\n", version);
-  load(argv[1], argv[2]);
-  for (int i = 3; i < argc; ++i) play(argv[i]);
+  load(argv[1], argv[2], argv[3]);
+  for (int i = 4; i < argc; ++i) play(argv[i]);
   std::printf(ok ? "ALL PLAYED\n" : "NOT ALL PLAYED\n");
   return ok ? 0 : 1;
 }

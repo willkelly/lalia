@@ -274,6 +274,17 @@ Future<T> _whileChoosing<T>(
   }
 }
 
+Future<List<String>?> chooseSubtitles(BuildContext context, Store store) async {
+  if (_choosing(context, store.state)) return null;
+  return _whileChoosing(store.dispatch, () async {
+    if (!onDesktop || usesGtk) {
+      return desktopPaths.invokeListMethod<String>('openSubtitles');
+    }
+    final files = await FileSelectorPlatform.instance.openFiles();
+    return [for (final file in files) file.path];
+  });
+}
+
 Future<void> chooseFiles(BuildContext context, Store store, String chat) async {
   if (!store.state.canCompose(chat) || !store.state.canAttachIn(chat)) return;
   if (_choosing(context, store.state)) return;

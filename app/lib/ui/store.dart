@@ -13,7 +13,7 @@ import '../core/frb/api/extension_window.dart'
         ExtensionFailureDto,
         ExtensionRunDto,
         ExtensionStopDto,
-        ExtensionPhaseDto;
+        ExtensionSubmissionDto;
 import '../core/frb/api/folders.dart' show FileChangeDto, FolderFileDto;
 import '../core/line_core.dart';
 import '../core/links.dart' show mentionedWriters;
@@ -23,6 +23,7 @@ import '../core/player_device.dart';
 import '../core/protocol.dart';
 import '../core/search.dart';
 import '../core/shared_folders.dart';
+import '../core/subtitle_files.dart';
 import '../core/talk_portal.dart';
 import '../core/voice.dart';
 import 'account.dart';
@@ -259,6 +260,8 @@ class Store extends ChangeNotifier {
 
   final Core core;
   ExtensionHost? _extensionHost;
+  late final String _commandWindow = newActionId();
+  BigInt _submission = BigInt.zero;
   bool _checkingExtensions = false;
   _SavedReview? _review;
 
@@ -454,6 +457,7 @@ class Store extends ChangeNotifier {
   }
 
   void _channelPreferences(UiState previous, UiEvent event) {
+    final chat = _state.keptChat;
     if (_state.core.recoveryHold) {
       // The recovery reader permits draft checkpoints only. In particular,
       // browsing a restored chat must not persist a new channel selection.
@@ -515,16 +519,15 @@ class Store extends ChangeNotifier {
       _channelHistory?.pending[(event.chat, event.option)] = _state.channelPrefs
           .enabled(event.chat, event.option);
     } else if (_state.core.networkId != null &&
-        previous.activeChat != _state.activeChat &&
-        _state.activeChat != null &&
-        (_state.composes(_state.activeChat!) ||
-            extensionsAvailable &&
-                extensionPublisher(_state.activeChat!) != null)) {
+        previous.keptChat != chat &&
+        chat != null &&
+        (_state.composes(chat) ||
+            extensionsAvailable && extensionPublisher(chat) != null)) {
       // Saved at once, for an app that is never closed in order. During a
       // read or a write only the last of several changes waits.
       final history = _channelHistory;
-      if (history == null || history.saved(_state.activeChat!)) return;
-      history.pendingChat = _state.activeChat;
+      if (history == null || history.saved(chat)) return;
+      history.pendingChat = chat;
     } else {
       return;
     }
@@ -776,6 +779,13 @@ class Store extends ChangeNotifier {
   void _rememberLanguage(String code) =>
       dispatch(SetFilmSound(_state.channelScope, code));
   SubtitleChoices _subtitles() => _state.channelPrefs.filmSubtitles;
+  SubtitleFiles? _subtitleFiles() {
+    final store = core, film = _filmOf;
+    return store is SubtitleStore && film != null
+        ? store.subtitlesFor(film)
+        : null;
+  }
+
   void _rememberSubtitles(SubtitleChoices changes) =>
       dispatch(SetFilmSubtitles(_state.channelScope, changes));
 
@@ -797,6 +807,7 @@ class Store extends ChangeNotifier {
         language: _filmLanguage,
         remember: _rememberLanguage,
         subtitleChoices: _subtitles,
+        subtitleFiles: _subtitleFiles,
         rememberSubtitles: _rememberSubtitles,
         now: now,
         startMs: startMs,
@@ -893,6 +904,7 @@ class Store extends ChangeNotifier {
         language: _filmLanguage,
         remember: _rememberLanguage,
         subtitleChoices: _subtitles,
+        subtitleFiles: _subtitleFiles,
         rememberSubtitles: _rememberSubtitles,
         now: () => (core as VoiceCore).filmClock() ~/ 1000,
         log: filmLog,
@@ -1054,7 +1066,7 @@ class Store extends ChangeNotifier {
   }
 
   static final _filmName = RegExp(
-    r'\.(avi|m4v|mkv|mov|mp4|ogv|webm)$',
+    r'\.(avi|m2ts|m4v|mkv|mov|mp4|mts|ogv|webm)$',
     caseSensitive: false,
   );
 
@@ -1482,6 +1494,7 @@ class Store extends ChangeNotifier {
     final result = step(
       _state,
       event,
+      recipients: _commandRecipients(),
       calendarTime: _state.dialog is CalendarDialog ? calendarTime : null,
     );
     _state = result.state;
@@ -1489,6 +1502,7 @@ class Store extends ChangeNotifier {
       _visibleEdits.clear();
     }
     _extensionStep(previous.dialog, _state.dialog, event);
+    _commandStep(previous.privateCard?.question, _state.privateCard?.question);
     if (_talk != null || _state.channelPrefs.talk.trigger != null) {
       talk._follow(event, previous);
     }
@@ -1509,7 +1523,7 @@ class Store extends ChangeNotifier {
     if (_state.baseline &&
         (event is CoreSnapshot ||
             event is ChannelInput ||
-            previous.activeChat != _state.activeChat)) {
+            previous.keptChat != _state.keptChat)) {
       _channelPreferences(previous, event);
       _rememberAdmin();
     }
@@ -1525,11 +1539,15 @@ class Store extends ChangeNotifier {
         history.restoreWindow = false;
       }
       final explicit =
-          event is ResetLayout ||
-          event is UseLayout &&
-              _state.activeSpace.layout == event.preview.layout &&
-              _state.dialog == null &&
-              event.preview.current(previous);
+          _state.trial == null &&
+          (event is ResetLayout ||
+              event is EndLayoutTrial &&
+                  event.keep &&
+                  event.trial == previous.trial ||
+              event is UseLayout &&
+                  _state.activeSpace.layout == event.preview.layout &&
+                  _state.dialog == null &&
+                  event.preview.current(previous));
       if (explicit ||
           event is! RestorePanes &&
               event is! RestoreWindow &&
@@ -1857,6 +1875,7 @@ class Store extends ChangeNotifier {
 
   @override
   void dispose() {
+    _commandStep(_state.privateCard?.question, null);
     _dismissExtension();
     _clearOpening();
     unawaited(_opening?.cancel());

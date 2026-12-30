@@ -335,7 +335,8 @@ async fn list_cleanup_and_save_need_two_places_in_the_minute() {
     use crate::CommandOutcome::{Done, Refused};
 
     let dir = tempfile::tempdir().unwrap();
-    let node = open(&dir.path().join("store.db")).await;
+    let path = dir.path().join("store.db");
+    let node = open(&path).await;
     node.apply_roster(peers::roster(1, &[(1, true)], &[1]))
         .await
         .unwrap();
@@ -348,13 +349,13 @@ async fn list_cleanup_and_save_need_two_places_in_the_minute() {
         .find(|a| a.is_channel_id())
         .unwrap();
     let package = [[7; 32].as_slice(), b"list"].concat();
-    let install = |limits| {
+    let install = |node: &Arc<Node>, limits| {
         node.watch_access()
             .unwrap()
             .grant_limited(chat, package.clone(), 1, limits)
             .unwrap()
     };
-    let initial = install(Limits::DEFAULT);
+    let initial = install(&node, Limits::DEFAULT);
     let (_, root) = initial
         .click_at(initial.reading().unwrap(), "start".into(), AppAction::Start)
         .await
@@ -383,30 +384,37 @@ async fn list_cleanup_and_save_need_two_places_in_the_minute() {
         ));
     }
     initial.revoke().unwrap();
-    let used = || node.app_space(chat, &package, false).unwrap().0;
-    let ids = || {
-        node.observe_snapshot()
-            .unwrap()
-            .accepted_ids(chat, 300)
-            .unwrap()
-    };
+    node.shutdown().await.unwrap();
     let limited = Refused(CommandRefusal::Feature(AppRefuse::Limited));
     for filled in [119, 118] {
+        // Reopen the same history with a fresh in-memory minute. The four
+        // setup saves and the first round would otherwise count too.
+        let node = open(&path).await;
+        let used = || node.app_space(chat, &package, false).unwrap().0;
+        let ids = || {
+            node.observe_snapshot()
+                .unwrap()
+                .accepted_ids(chat, 300)
+                .unwrap()
+        };
         // Enter the cleanup band with room in bytes for both commands.
         let limit = used() + 130 * unit;
-        let grant = install(Limits { bytes: limit });
+        let grant = install(&node, Limits { bytes: limit });
         for i in 0..filled {
             let result = grant
                 .click(format!("start-{filled}-{i}"), AppAction::Start)
                 .await
                 .unwrap();
-            assert!(matches!(
-                result,
-                Done {
-                    replayed: false,
-                    ..
-                }
-            ));
+            assert!(
+                matches!(
+                    result,
+                    Done {
+                        replayed: false,
+                        ..
+                    }
+                ),
+                "filled={filled}, i={i}: {result:?}"
+            );
         }
         let before = ids();
         let bytes = used();
@@ -445,8 +453,16 @@ async fn list_cleanup_and_save_need_two_places_in_the_minute() {
         );
         assert_eq!(grant.used_bytes(), used());
         grant.revoke().unwrap();
+        drop(grant);
+        let again = install(&node, Limits::DEFAULT);
+        assert_eq!(
+            again.click("again".into(), AppAction::Start).await.unwrap(),
+            limited
+        );
+        assert_eq!(ids(), after);
+        again.revoke().unwrap();
+        node.shutdown().await.unwrap();
     }
-    node.shutdown().await.unwrap();
 }
 
 #[tokio::test]

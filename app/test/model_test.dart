@@ -2902,10 +2902,10 @@ void main() {
 
   property('a stack shares its lines by weight: all of them, six at least '
       'each, and never fewer to a bigger share', (tc) {
-    final column = Col(Item('a'));
+    final column = Col(LayoutItem('a'));
     final n = tc.draw(integers(min: 2, max: maxStack));
     for (var i = 1; i < n; i++) {
-      column.items.add(Item('$i'));
+      column.items.add(LayoutItem('$i'));
     }
     for (final item in column.items) {
       item.weight = tc.draw(integers(min: 1, max: 60));

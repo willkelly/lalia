@@ -1005,6 +1005,7 @@ impl Profile {
             mention_call: AtomicU64::default(),
             mentions: Mutex::default(),
             badge: Mutex::default(),
+            subtitles: Mutex::default(),
             #[cfg(any(unix, all(windows, feature = "windows-films")))]
             films: Default::default(),
         });

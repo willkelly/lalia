@@ -28,7 +28,7 @@ pub(super) struct Pane {
     order: Option<Vec<usize>>,
     error: Option<Error>,
     notice: Option<String>,
-    saving: bool,
+    pub(super) saving: bool,
 }
 
 impl Drop for Pane {
@@ -38,6 +38,14 @@ impl Drop for Pane {
 }
 
 impl Pane {
+    pub(super) fn reset(&mut self, keep: bool) {
+        let period = self.period;
+        *self = Self::default();
+        if keep {
+            self.period = period;
+        }
+    }
+
     fn clear(&mut self) {
         if let Some(task) = self.read.take() {
             task.abort();
@@ -202,10 +210,13 @@ impl Runner {
             pane.source = None;
         } else if pane.source.is_none() {
             let node = self.calendar_node().ok_or(Failure::Changed)?;
-            pane.source = Some(node.dated_entries(
-                self.chat.ok_or(Failure::Changed)?,
-                self.copy.package.clone(),
-            ));
+            pane.source = Some(
+                node.dated_entries(
+                    self.chat.ok_or(Failure::Changed)?,
+                    self.copy.package.clone(),
+                )
+                .in_lane(self.lane.clone()),
+            );
         }
         pane.clear();
         pane.exposure = exposure;
@@ -399,6 +410,8 @@ impl Runner {
             return Err(Failure::Changed);
         }
         page.calendar.saving = false;
+        super::schedule::wake();
+        (self.wake)();
         let result = match answer {
             Ok(CommandOutcome::Done { .. }) => Ok(()),
             Ok(CommandOutcome::Refused(reason)) => {

@@ -243,13 +243,17 @@ impl Node {
         disk: &str,
         file: &SharedFile,
         left: &[SharedFile],
+        waits: &Waits,
+        has_turn: bool,
     ) -> (bool, Option<u64>) {
-        let waits = self.who_waits(key);
         let now = self.driver.clock.now();
         let view = self.folders.view();
         let Some(own) = view.own.get(key) else {
             return (false, None);
         };
+        if !has_turn {
+            return (false, own.list_due());
+        }
         let (due, next) = own.asked_by(now);
         let paths = left.iter().map(|file| &file.path).chain(due);
         let mut others = view.own.iter().filter(|(other, _)| *other != key);

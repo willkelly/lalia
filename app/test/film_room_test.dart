@@ -191,7 +191,6 @@ const _rows = {
   'went on alone',
   'the button in the pane of my own film',
   'took my place along',
-  'my picture stood, and it was said',
   'my place stayed out of theirs',
   'stopped its download',
   'could not play',
@@ -248,13 +247,12 @@ class _History {
   /// of the film. It is too little at every speed.
   (int, int)? dry;
 
-  /// My picture stands for that. The others do not wait for me.
+  /// My player can wait for bytes even after the others reach the end.
+  bool get waitsForData => deck != null && dry?.$1 == deck!.film.id;
+
+  /// The others see the sign only while their film runs.
   bool get starved =>
-      core.isIn &&
-      isOpen &&
-      dry?.$1 == deck!.film.id &&
-      pausedAt == null &&
-      runs;
+      core.isIn && isOpen && waitsForData && pausedAt == null && runs;
 
   void _enough() {
     final deck = this.deck!;
@@ -291,9 +289,120 @@ class _History {
   int startDelay = 0;
   int? pendingDelay;
 
-  void _started() {
-    startDelay = pendingDelay ?? startDelay;
+  // Count misses from the clock and reports, independently of the moves
+  // the app chooses to make. A single step can have several bad starts.
+  (_Step, bool)? _following;
+  bool _plays = false;
+  int _misses = 0;
+  bool _slow = false;
+  bool get _warned => _slow || _misses == 4;
+  int? _nearSince;
+  (int, int)? _lastPlaying;
+  PlayerTarget? _waited;
+
+  void _follow() {
+    final following = (core.step, pausedAt != null);
+    if (following == _following) return;
+    _following = following;
+    // A jump can go straight to the end. A move to a running line, on
+    // the other hand, can still be late if the line ends during the move.
+    _plays = pausedAt == null && runs;
+    _misses = 0;
+    _slow = false;
+    _nearSince = null;
     pendingDelay = null;
+  }
+
+  void _checkWarning() {
+    expect(
+      store.film!.tooMuch,
+      _warned ? core.step.speed : null,
+      reason: '$_misses misses, player slow: $_slow at ${runner.now}',
+    );
+  }
+
+  void _say(
+    FilmDeck deck,
+    PlayerReport Function(
+      int,
+      int, {
+      required int positionMs,
+      required int atMs,
+      int rateMilli,
+      bool playing,
+    })
+    what,
+  ) {
+    if (!core.isIn) return runner.say(deck, what);
+    _follow();
+    final target = deck.target!, now = runner.now, position = deck.positionMs;
+    final speed = core.step.speed;
+    final half = speed ~/ 2;
+    final standsAtEnd = !target.playing && position == lengthMs;
+    var miss = false;
+    if (what == PlayerSlow.new) {
+      _slow = true;
+    } else if (what == PlayerStalled.new) {
+      pendingDelay = _nearSince = null;
+    } else if (standsAtEnd) {
+      _plays = false;
+    } else if (what == PlayerEnded.new && _plays) {
+      // Use the last playing report. Even a truncated film says its full
+      // length when it ends.
+      if (_lastPlaying case (final at, final place)?) {
+        final left = lengthMs - place - (now - at) * speed ~/ 1000;
+        miss = left <= half && lineAt(now + 500) < lengthMs;
+      }
+    } else if (deck.moves) {
+      expect(_plays, isTrue, reason: 'playing without a running step');
+      _lastPlaying = (now, position);
+      final behind = line - position;
+      // A held picture ahead of the line is not yet an early start.
+      if (pendingDelay != null &&
+          (position != target.positionMs || behind > half)) {
+        final played = (position - target.positionMs) * 1000 ~/ speed;
+        if (played >= 0) {
+          startDelay = (now - deck.askedAt - played).clamp(0, 30000);
+        }
+        pendingDelay = null;
+      }
+      if (behind.abs() <= half) {
+        _nearSince ??= now;
+        if (!_warned && now - _nearSince! >= 60000) _misses = 0;
+      } else {
+        _nearSince = null;
+        miss = pendingDelay == null;
+      }
+    } else if (what == PlayerAligned.new && _plays) {
+      _nearSince = null;
+      if (target != _waited && !waitsForData) {
+        // The seek has to finish in time to ask for Play. Near the end
+        // there may be no room for a lead at all.
+        final lead = min(30000, max(500, 2 * moved) + startDelay);
+        final due = lineAt(deck.askedAt + lead) == lengthMs
+            ? deck.askedAt
+            : deck.askedAt + lead - startDelay;
+        miss = now > max(core.step.atMs, due) + 500;
+        waitsTill = now + 2 * moved;
+        moved = now - deck.askedAt;
+      }
+    }
+    if (miss && !_warned) {
+      _nearSince = null;
+      _misses++;
+    }
+    if (what == PlayerEnded.new && (!miss || _warned)) _plays = false;
+    runner.say(deck, what);
+    _checkWarning();
+    if (standsAtEnd) {
+      expect(deck.target, target, reason: 'stand at the end');
+      expect(store.film!.phase, FilmPhase.end);
+    } else if (_warned) {
+      expect(deck.target, target, reason: 'no timing move after the warning');
+    } else if (miss) {
+      expect(deck.target, isNot(target), reason: 'correct miss $_misses');
+      expect(deck.target!.playing, isFalse);
+    }
   }
 
   /// Until then it can wait for them after the last move, which went ahead by
@@ -315,6 +424,8 @@ class _History {
 
   /// The clock and the player go on together.
   Future<void> pass(int ms) async {
+    // Take a new step or opening before advancing the clock even 1 ms.
+    if (core.isIn && isOpen) _follow();
     for (var left = ms; left > 0; left -= 50) {
       final now = min(50, left);
       lag = lags ? lag + now : 0;
@@ -536,24 +647,14 @@ class _History {
   void _arrive() {
     final deck = this.deck, target = deck?.target;
     if (deck == null || target == null || deck.there) return;
-    // A pause of my own can be quick even after a long wait for data.
-    // Returning to the room still uses the lead from before the pause.
-    if (pausedAt == null && runs && !target.playing) {
-      waitsTill = runner.now + 2 * moved;
-      moved = runner.now - deck.askedAt;
-    }
+    _follow();
     pendingDelay = target.playing ? runner.now - deck.askedAt : null;
-    // Already more than half a second late: this report itself can
-    // cause a correction before the first advance.
-    if (target.playing && line - target.positionMs > target.rateMilli ~/ 2) {
-      _started();
-    }
     deck
       ..there = true
       ..positionMs = target.positionMs;
-    runner
-      ..say(deck, PlayerAligned.new)
-      ..say(deck, PlayerPosition.new);
+    _say(deck, PlayerAligned.new);
+    // The alignment itself may have caused a new seek.
+    if (deck.target == target) _say(deck, PlayerPosition.new);
   }
 
   void _report() {
@@ -561,10 +662,9 @@ class _History {
     if (deck == null || !deck.moves || deck.stalled) return;
     if (deck.positionMs >= lengthMs) {
       deck.ended = true;
-      runner.say(deck, PlayerEnded.new);
+      _say(deck, PlayerEnded.new);
     } else {
-      if (deck.positionMs > deck.target!.positionMs) _started();
-      runner.say(deck, PlayerPosition.new);
+      _say(deck, PlayerPosition.new);
     }
   }
 
@@ -615,9 +715,102 @@ class _History {
     'all goes well',
   ]);
 
+  /// Two drifts, then a late start and a quick one in the same step.
+  Future<void> fourthMiss() async {
+    core
+      ..waits = null
+      ..step = (
+        count: core.step.count + 1,
+        by: 'Bo',
+        playing: true,
+        positionMs: 10000,
+        atMs: runner.now,
+        speed: 500,
+      )
+      ..tell();
+    await tester.pump();
+    await _steps(['the core gives the film', 'opened', 'in place']);
+    final player = deck!;
+    for (final drift in [9000, -9000]) {
+      await pass(500);
+      _arrive();
+      expect(player.moves, isTrue);
+      player.positionMs += drift;
+      _report();
+      _arrive();
+    }
+    expect(_misses, 2);
+    // The room goes on while the player has yet to answer Play. A stall
+    // or a wait for bytes would show a different message.
+    await pass(1501);
+    expect(runner.now - player.askedAt, 1001);
+    await check('waiting for Play');
+    expect(reached, contains('my picture stood, and it was said'));
+    await _allGoesWell();
+    await check('playing again');
+    expect(_misses, 4);
+    expect(player.positionMs - line, 500);
+    final playing = player.target;
+    await pass(500);
+    _report();
+    expect(player.target, playing);
+    expect(player.moves, isTrue);
+    expect(player.positionMs - line, 500);
+
+    // A new step at my current position needs no seek of its own. The
+    // first drift after that step must get a correction again.
+    core
+      ..step = (
+        count: core.step.count + 1,
+        by: 'Bo',
+        playing: true,
+        positionMs: player.positionMs,
+        atMs: runner.now,
+        speed: 500,
+      )
+      ..tell();
+    await tester.pump();
+    _follow();
+    _checkWarning();
+    expect(_misses, 0);
+    expect(player.target, playing);
+    player.positionMs += 9000;
+    _report();
+    expect(_misses, 1);
+    expect(player.target, isNot(playing));
+  }
+
   Future<void> endsEarly() async {
     await _steps(['the core gives the film', 'opened']);
     final deck = this.deck!;
+
+    // The others reach the end before my picture arrives. By then it
+    // needs more data. The wait is no miss, even without a sign.
+    turned = null;
+    core
+      ..waits = null
+      ..step = (
+        count: max(2, core.step.count + 1),
+        by: 'me',
+        playing: true,
+        positionMs: lengthMs - 1000,
+        atMs: runner.now - 400,
+        speed: 1000,
+      )
+      ..tell();
+    await tester.pump();
+    final held = deck.target!;
+    expect((held.positionMs, held.playing), (lengthMs - 100, false));
+    await pass(1500);
+    expect(atEnd, isTrue);
+    await _steps(['the film runs dry', 'in place']);
+    expect((waitsForData, starved), (true, false));
+    expect((deck.target, _misses), (held, 0));
+    await step('enough is here');
+    expect(deck.target!.positionMs, lengthMs);
+    await step('in place');
+    expect(store.film!.phase, FilmPhase.end);
+    expect(store.film!.tooMuch, isNull);
 
     // Leave this much film after the half second it takes to start.
     Future<void> play(int left, int speed) async {
@@ -679,7 +872,7 @@ class _History {
 
     // Once warned, it stays where it ended.
     await play(11450, 1750);
-    runner.say(deck, PlayerSlow.new);
+    _say(deck, PlayerSlow.new);
     deck.positionMs += 9000;
     _report();
     await pass(1000);
@@ -733,7 +926,7 @@ class _History {
           // Say where it drifted before saying it ended. Otherwise a jump
           // over the end looks exactly like a film that was cut short.
           if (inRoom && runs && deck.positionMs == lengthMs) {
-            runner.say(deck, PlayerPosition.new);
+            _say(deck, PlayerPosition.new);
           }
           _report();
           if (inRoom && before != deck.target) {
@@ -741,13 +934,12 @@ class _History {
           }
         },
         'data is missing': () {
-          pendingDelay = null;
           deck.stalled = true;
-          runner.say(deck, PlayerStalled.new);
+          _say(deck, PlayerStalled.new);
         },
         'the computer is too slow': () {
           core.presses.clear();
-          runner.say(deck, PlayerSlow.new);
+          _say(deck, PlayerSlow.new);
           expect(core.presses, isEmpty, reason: 'the speed belongs to all');
         },
       },
@@ -772,7 +964,7 @@ class _History {
       if (deck != null && deck.moves && deck.stalled)
         'data comes': () {
           deck.stalled = false;
-          runner.say(deck, PlayerResumed.new);
+          _say(deck, PlayerResumed.new);
         },
       if (inRoom) ...{
         if (core.there.isEmpty && core.step.count == 0)
@@ -1057,6 +1249,9 @@ class _History {
   }
 
   void _opened() {
+    _following = null;
+    _lastPlaying = null;
+    moved = 0;
     startDelay = 0;
     pendingDelay = null;
     knowsLength = true;
@@ -1091,13 +1286,14 @@ class _History {
 
   /// A player whose moves succeed is where the room is, or where I paused.
   Future<void> _allGoesWell() async {
-    final slow = store.film!.tooMuch != null;
+    _follow();
+    _checkWarning();
     final before = deck!;
     _enough();
     await tester.pump();
     if (before.stalled) {
       before.stalled = false;
-      runner.say(before, PlayerResumed.new);
+      _say(before, PlayerResumed.new);
     }
     _arrive();
     final until = max(waitsTill, runner.now + 2 * moved) + 5000;
@@ -1109,11 +1305,15 @@ class _History {
     _arrive();
     await tester.pump();
     final now = deck!, s = core.step;
-    if (slow) return;
+    _checkWarning();
     if (pausedAt case final at?) {
       expect((now.positionMs, now.moves), (at, false), reason: 'my pause');
     } else if (!s.playing) {
       expect((now.positionMs, now.moves), (line, false), reason: 'it stands');
+    } else if (_warned) {
+      // After the warning the player can also reach the end at its own time.
+      expect(now.moves || now.ended, isTrue, reason: 'plays on until its end');
+      if (now.moves) expect(core.sign, (null, 0));
     } else if (lineAt(runner.now - 1000) == lengthMs) {
       expect((now.positionMs, now.moves), (lengthMs, false), reason: 'the end');
       reached.add('the end for all');
@@ -1125,8 +1325,7 @@ class _History {
       final before = now.target;
       now.positionMs += line > lengthMs ~/ 2 ? -9000 : 9000;
       _report();
-      if (store.film!.tooMuch case final speed?) {
-        expect(speed, s.speed);
+      if (_warned) {
         expect(now.target, before, reason: 'no more moves after the warning');
         expect(now.moves, isTrue);
         expect(core.sign, (null, 0));
@@ -1192,6 +1391,14 @@ class _History {
       }
     }
     film as RoomFilm;
+    if (isOpen) {
+      _follow();
+      _checkWarning();
+      if (waitsForData) {
+        _nearSince = pendingDelay = null;
+        _waited = deck!.target;
+      }
+    }
     if (!lags) lag = 0;
     // It is said after a second. Just then nothing is asked.
     final catching = lag > 1100 ? true : (lag < 900 ? false : null);
@@ -2107,6 +2314,33 @@ void main() {
           await tester.pumpWidget(const SizedBox());
           h.store.dispose();
           await h.end();
+        }
+      });
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'a fourth miss while starting again at half speed warns and plays on',
+    (tester) async {
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await loadFontsForPictures();
+      await checkProperty(testCases: 1, (tc) async {
+        final history = await _join(
+          tester,
+          tc,
+          {},
+          key: 'fourth miss',
+          lengthMs: 60000,
+          size: const Size(1280, 800),
+          scale: 1,
+        );
+        try {
+          await history.fourthMiss();
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          history.store.dispose();
+          await history.end();
         }
       });
     },

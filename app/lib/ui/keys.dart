@@ -208,12 +208,17 @@ final _chatKeys = <_ChatKey>[
   ),
 ];
 
-String chatKeyHelp(TargetPlatform platform) {
+String chatKeyHelp(TargetPlatform platform, {SharedLayout? layout}) {
   final mac = platform == TargetPlatform.macOS;
   return [
     'Chat shortcuts',
     for (final key in _chatKeys) '${mac ? key.mac : key.alt} — ${key.name}',
     'Hold Shift on the second jump digit to open beside.',
+    if (layout != null && layout.fixed.isNotEmpty) ...[
+      'Side columns (Tab to the button, then Enter)',
+      for (final column in layout.fixed)
+        'Fold or show ${sideName(column.items.single.key)}',
+    ],
   ].join('\n');
 }
 

@@ -174,6 +174,317 @@ class _Copy {
 }
 
 void main() {
+  CommandRecipient recipient(
+    int id, {
+    String word = 'units',
+    bool post = false,
+  }) => (
+    session: BigInt.one,
+    chat: _general,
+    channel: '00' * 32,
+    grant: BigInt.from(id),
+    post: post,
+    copy: ExtensionCopy(
+      requestsPost: post,
+      name: 'metric-$id',
+      publisher: 'publisher-$id',
+      digest: '$id' * 64,
+      bytes: 100,
+      command: word,
+    ),
+  );
+  final a = recipient(1), b = recipient(2);
+  UiState openCommands(List<CommandRecipient> choices) => step(
+    _open(_pair),
+    const WindowFocusChanged(true),
+    recipients: choices,
+  ).state;
+  Step submit(UiState s) =>
+      step(s, Submit(_general, offer: s.offerFor(_general), nowMs: 123));
+  UiState answer(UiState s) => step(
+    s,
+    CardAnswered(s.privateCard!.question, (
+      title: 'Result',
+      lines: ['/msg Sam private', 'line 2'],
+    )),
+  ).state;
+
+  test('retry a refused answer once and leave a newer draft alone', () {
+    final dice = recipient(3, word: 'roll', post: true);
+    final initial = _type(openCommands([dice]), '/roll 4d6');
+    final sent = submit(initial).state;
+    final question = sent.privateCard!.question;
+    expect(question.retry, isFalse);
+    expect(submit(sent).state.privateCard!.question, same(question));
+    final moved = step(sent, const DraftChanged(_general, '/roll 4d6', 2, 2));
+    expect(submit(moved.state).state.privateCard!.question, same(question));
+    final posted = CardAnswered(question, null, posted: true);
+    expect(step(moved.state, posted).state.conv(_general).draft, isEmpty);
+    final retyped = _type(_type(sent, ''), '/roll 4d6');
+    expect(step(retyped, posted).state.conv(_general).draft, '/roll 4d6');
+    final refused = step(
+      sent,
+      CardAnswered(question, (
+        title: 'Dice',
+        lines: ['4d6: 14'],
+      ), posted: false),
+    ).state;
+    final typed = _type(refused, 'new text');
+    final press = CloseCommand(
+      typed.privateCard!,
+      typed.commandEpoch,
+      use: true,
+    );
+    final retry = step(typed, press).state;
+    final q = retry.privateCard!.question;
+    expect(q.retry, isTrue);
+    expect(q.argument, '4d6');
+    expect(step(retry, press).state.privateCard!.question, same(q));
+    final done = step(retry, CardAnswered(q, null, posted: true)).state;
+    expect(done.conv(_general).draft, 'new text');
+    expect(done.privateCard, isNull);
+    expect(done.commandHistory, isEmpty);
+    final success = step(
+      sent,
+      CardAnswered(question, null, posted: true),
+    ).state;
+    expect(success.conv(_general).draft, isEmpty);
+  });
+
+  test(
+    'private results stay with the submitting window until ordinary Send',
+    () {
+      final first = _type(openCommands([a]), '/units  3 km');
+      final sent = submit(first);
+      expect(sent.effects.whereType<SendCommand>(), isEmpty);
+      expect(sent.state.commandHistory, isEmpty);
+      expect(sent.state.privateCard!.question.argument, ' 3 km');
+      final other = submit(_type(openCommands([a]), '/units 7 km')).state;
+      final blurred = step(sent.state, const WindowFocusChanged(false)).state;
+      final second = answer(other);
+      final typed = _type(second, 'other text');
+      expect(typed.canUseCard(typed.privateCard!), isFalse);
+      final ready = answer(blurred);
+      final card = ready.privateCard!;
+      expect(ready.canUseCard(card), isFalse);
+      final back = step(ready, const WindowFocusChanged(true)).state;
+      expect(back.canUseCard(card), isTrue);
+      final copy = CloseCommand(card, back.commandEpoch, use: true);
+      final used = step(back, copy);
+      expect(used.effects.whereType<SendCommand>(), isEmpty);
+      expect(used.state.privateCard, isNull);
+      expect(used.state.conv(_general).draft, '//msg Sam private\nline 2');
+      final again = step(used.state, copy).state;
+      _post(submit(again), _general, '/msg Sam private\nline 2');
+      expect(typed.conv(_general).draft, 'other text');
+      expect(typed.commandHistory, isEmpty);
+    },
+  );
+
+  test(
+    'commands require the displayed recipient, current grant and active channel',
+    () {
+      final start = openCommands([a, b, recipient(3, word: 'msg')]);
+      expect(
+        _help(_submit(start, '/help units').state),
+        contains('publisher-2'),
+      );
+      expect(
+        _help(_submit(start, '/help').state),
+        isNot(contains('publisher-3')),
+      );
+      final typed = _type(start, '/units x');
+      expect(typed.commandChoice, isNull);
+      expect(submit(typed).state.privateCard, isNull);
+      final only = _type(openCommands([a]), '/units x');
+      final added = step(
+        only,
+        Submit(_general, offer: only.offerFor(_general)),
+        recipients: [a, b],
+      ).state;
+      expect(added.privateCard, isNull);
+      expect(added.commandChoice, isNull);
+      expect(_error(added), 'This changed just now. Look again.');
+      expect(added.conv(_general).composer, only.conv(_general).composer);
+      final choice = step(
+        typed,
+        ChooseCommand((
+          recipient: b,
+          text: '/units x',
+          epoch: typed.commandEpoch,
+        )),
+      ).state;
+      final press = Submit(_general, offer: choice.offerFor(_general));
+      final stale = step(choice, press, recipients: [a]).state;
+      expect(stale.privateCard, isNull);
+      expect(stale.conv(_general).draft, '/units x');
+      expect(_type(stale, '/units xy').commandChoice, isNull);
+      final sent = step(choice, press).state;
+      final q = sent.privateCard!.question;
+      expect(q.recipient, b);
+      expect(step(sent, press).state.privateCard!.question, same(q));
+      for (final expired in [
+        step(sent, CloseCommand(sent.privateCard!, sent.commandEpoch)).state,
+        step(sent, const SelectChat('#dev')).state,
+        step(sent, const WindowFocusChanged(true), recipients: [a]).state,
+      ]) {
+        expect(expired.privateCard, isNull);
+        expect(
+          step(
+            expired,
+            CardAnswered(q, (title: 'late', lines: ['late'])),
+          ).state.privateCard,
+          isNull,
+        );
+      }
+    },
+  );
+
+  property('only a fresh focused submission releases bounded argument bytes', (
+    tc,
+  ) {
+    final count = tc.draw(integers(min: 509, max: 515));
+    final focused = tc.draw(booleans());
+    final selected = tc.draw(booleans());
+    final draft = '/units ${'é' * count}';
+    var s = _type(openCommands([a]), draft);
+    if (selected) s = step(s, const Reply(_general, 'q')).state;
+    if (!focused) s = step(s, const WindowFocusChanged(false)).state;
+    final result = submit(s);
+    expect(
+      result.state.privateCard != null,
+      focused && !selected && count <= 512,
+    );
+    expect(result.state.conv(_general).composer, s.conv(_general).composer);
+    expect(result.state.commandHistory, isEmpty);
+    expect(result.effects.whereType<SendCommand>(), isEmpty);
+  });
+
+  property('replacement during a word and restart require a new choice', (tc) {
+    final split = tc.draw(integers(min: 1, max: 6));
+    const text = '/units "Sam Lee" /msg';
+    final partial = _type(openCommands([a]), text.substring(0, split));
+    final replaced = step(
+      partial,
+      const WindowFocusChanged(true),
+      recipients: [b],
+    ).state;
+    final restored = step(
+      openCommands([b]),
+      const DraftChanged(_general, text, 1, 4, replaying: true),
+    ).state;
+    for (final typed in [_type(replaced, text), restored]) {
+      final refused = submit(typed);
+      expect(refused.effects.whereType<SendCommand>(), isEmpty);
+      expect(refused.state.privateCard, isNull);
+      expect(refused.state.conv(_general).box, typed.conv(_general).box);
+      expect(refused.state.commandChoice, isNull);
+      final chosen = step(
+        typed,
+        ChooseCommand((recipient: b, text: text, epoch: typed.commandEpoch)),
+      ).state;
+      final q = submit(chosen).state.privateCard!.question;
+      expect(q.recipient, b);
+      expect(q.argument, '"Sam Lee" /msg');
+    }
+  });
+
+  property(
+    'two command publishers never intercept a native send or its receipt',
+    (tc) {
+      final enabled = tc.draw(booleans());
+      final words = [a, b, recipient(3, word: 'msg')];
+      UiState start() => enabled ? openCommands(words) : _open(_pair);
+      var s = start();
+      for (final action in tc.draw(
+        lists(
+          sampled([
+            'choose',
+            'blur',
+            'change',
+            'restart',
+            'switch',
+            'copy',
+            'dismiss',
+          ]),
+          minSize: 1,
+          maxSize: 24,
+        ),
+      )) {
+        final draft = '/units $action';
+        s = _type(s, draft);
+        final chosen = tc.draw(booleans()) ? a : b;
+        final offered = ChooseCommand((
+          recipient: chosen,
+          text: draft,
+          epoch: s.commandEpoch,
+        ));
+        s = step(s, offered).state;
+        final attempt = submit(s);
+        expect(attempt.effects.whereType<SendCommand>(), isEmpty);
+        s = attempt.state;
+        expect(s.conv(_general).draft, draft);
+        expect(s.commandHistory, isEmpty);
+        expect(s.pending, isEmpty);
+        if (!enabled) {
+          expect(s.privateCard, isNull);
+          expect(_error(s), contains('Unknown command'));
+          continue;
+        }
+        final question = s.privateCard!.question;
+        expect(question.recipient, chosen);
+        expect(question.argument, action);
+        switch (action) {
+          case 'blur':
+            s = step(s, const WindowFocusChanged(false, hidden: true)).state;
+            s = answer(s);
+            final card = s.privateCard!;
+            final press = CloseCommand(card, s.commandEpoch, use: true);
+            s = step(s, const WindowFocusChanged(true)).state;
+            s = step(s, press).state;
+            expect(s.privateCard, same(card));
+            expect(s.conv(_general).draft, draft);
+          case 'change':
+            s = answer(_type(s, 'newer'));
+            expect(s.canUseCard(s.privateCard!), isFalse);
+          case 'restart':
+            s = start();
+            expect(s.privateCard, isNull);
+          case 'switch':
+            s = step(s, const SelectChat('#dev')).state;
+            s = step(s, const SelectChat(_general)).state;
+            expect(s.privateCard, isNull);
+          case 'copy':
+            s = answer(s);
+            s = step(
+              s,
+              CloseCommand(s.privateCard!, s.commandEpoch, use: true),
+            ).state;
+            expect(s.conv(_general).draft, '//msg Sam private\nline 2');
+            expect(s.privateCard, isNull);
+          case 'dismiss':
+            s = step(s, CloseCommand(s.privateCard!, s.commandEpoch)).state;
+            expect(s.privateCard, isNull);
+        }
+        expect(s.windowFocused, isTrue);
+      }
+      final direct = tc.draw(booleans());
+      final text = direct ? '/msg "Sam Lee" hi' : '//roll 1d6';
+      final sent = submit(_type(s, text));
+      final target = direct ? _dm : _general;
+      final body = direct ? 'hi' : '/roll 1d6';
+      final post = _post(sent, target, body);
+      expect(
+        sent.state.commandHistory.map((c) => c.text),
+        direct ? [text] : <String>[],
+      );
+      final refused = _refuse(sent);
+      expect(refused.pending, isEmpty);
+      expect(refused.conv(target).composer, post.copy);
+      expect(refused.conv(target).draft, direct ? 'hi' : '//roll 1d6');
+    },
+  );
+
   const up = RecallCommand(_general, older: true);
   const down = RecallCommand(_general, older: false);
 

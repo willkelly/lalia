@@ -354,8 +354,9 @@ class RecallCommand extends ComposerEvent {
 }
 
 class Submit extends ComposerEvent {
-  const Submit(this.chat, {this.nowMs, this.warned});
+  const Submit(this.chat, {this.nowMs, this.warned, this.offer});
   final String chat;
+  final CommandOffer? offer;
 
   /// The composer frame at the click. A headless sender sees the current state.
   final Set<int>? warned;
@@ -477,10 +478,21 @@ void _composerEvent(UiState s, ComposerEvent event, List<Effect> effects) {
       c.composer = c.copies.removeAt(0);
       _focus(s, chat);
     case Submit(:final chat, :final nowMs, :final warned):
+      if (event.offer != null && event.offer != s.offerFor(chat)) {
+        s.convs[chat]?.commandError = _changedCommand;
+        return;
+      }
       if (s.convs[chat]?.editing != null) {
         return _saveEdit(s, effects, chat);
       }
-      _submitChat(s, effects, chat, nowMs, warned ?? s.placeWarnings(chat));
+      _submitChat(
+        s,
+        effects,
+        chat,
+        nowMs,
+        warned ?? s.placeWarnings(chat),
+        offer: event.offer,
+      );
     case ChangeSent(:final chat):
       final c = s.convs[chat];
       final sent = c?.sentAs;

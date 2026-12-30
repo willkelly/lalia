@@ -346,11 +346,22 @@ def skewed_fixture(path, fps):
     return str(path)
 
 
-def codec_fixtures(root):
+def codec_fixtures(root, transport):
     for name, *kind in (*player_films.FORMATS, *player_films.LINUX):
         path = root / name
         generate(path, player_films.command(path, *kind, "anullsrc=r=48000:cl=stereo"))
         yield path
+    if not transport:
+        return
+    for name, sounds in (("AC3", ["ac3"]), ("EAC3", ["eac3"]), ("DTS", ["dca"]),
+                         ("AC3-DTS", ["ac3", "dca"])):
+        path = root / f"H264-{name}.m2ts"
+        generate(path, player_films.bluray(path, *sounds))
+        yield path
+        if name == "AC3":
+            tagged = root / "H264-AC3-tagged.m2ts"
+            player_films.with_descriptor(path, tagged)
+            yield tagged
 
 
 def sound_fixture(root, *codecs):
@@ -879,12 +890,15 @@ def main(bundle, watch, *, media=(), stream=False):
                                 env, LALIA_PLAYER_FIXTURE=str(path), LALIA_CHECK_RECORDING="1"),
                                 "watch_check", "paused")
                     return
-                if (bundle / "lib/gstreamer-1.0").is_dir():
+                beside_app = (bundle / "lib/gstreamer-1.0").is_dir()
+                if beside_app:
                     bundle = beside(bundle, Path(scratch), env)
                 check_primary(bundle / "lalia", env)
+                for args in player_films.dolby(Path(scratch)):
+                    generate(Path(args[-1]), args)
                 video = dict(env, LALIA_EXPECT_AUDIO="none",
                              LALIA_CODECS="\n".join([
-                                 *(p.name for p in codec_fixtures(Path(scratch))),
+                                 *(p.name for p in codec_fixtures(Path(scratch), beside_app)),
                                  sound_fixture(Path(scratch), "alac", "aac")]),
                              LALIA_REFUSED_SOUND=sound_fixture(Path(scratch), "alac"),
                              LALIA_TRACKS="\n".join([
@@ -894,6 +908,14 @@ def main(bundle, watch, *, media=(), stream=False):
                              LALIA_REFUSED=refused_fixture(Path(scratch)),
                              LALIA_LATE_SOUND=skewed_fixture(Path(scratch) / "late", 25),
                              LALIA_SKEW_FIXTURE=skewed_fixture(Path(scratch) / "skew", 100))
+                path = Path(scratch) / "H264-AC3.m2ts"
+                if beside_app:
+                    refused = Path(scratch) / "VC1-AC3.m2ts"
+                    player_films.announce_vc1(path, refused)
+                    video["LALIA_REFUSED_VC1"] = refused.name
+                else:
+                    generate(path, player_films.bluray(path, "ac3"))
+                    video["LALIA_REFUSED_TRANSPORT"] = path.name
                 silent = dict(env, LALIA_EXPECT_AUDIO="silent")
                 unclear = []
                 for name, audio, frames, run_env in (

@@ -392,7 +392,7 @@
   variant lalia_proto::chat::AuthorId::Member(crate::ids::MemberId)
   variant lalia_proto::chat::ChatPayload::Close { posted_time_ms: i64, target: MessageRef, closed: bool, seen: Option<Vec<u32>> }
   variant lalia_proto::chat::ChatPayload::Edit { posted_time_ms: i64, target: MessageRef, text: String, link_preview: Option<LinkPreview>, origin: Option<Box<crate::origin::Changing>>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>> }
-  variant lalia_proto::chat::ChatPayload::Post { posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, origin: Option<Box<crate::origin::Origin>>, sent_ms: Option<i64>, count: Option<Count>, poll: Option<Poll> }
+  variant lalia_proto::chat::ChatPayload::Post { label: PostLabel, posted_time_ms: i64, text: String, reply_to: Option<MessageRef>, attachments: Option<Vec<AttachmentRef>>, link_preview: Option<LinkPreview>, mentioned_member_ids: Option<Vec<crate::ids::MemberId>>, origin: Option<Box<crate::origin::Origin>>, sent_ms: Option<i64>, count: Option<Count>, poll: Option<Poll> }
   variant lalia_proto::chat::ChatPayload::Reaction { posted_time_ms: i64, target: MessageRef, emoji: String, desired: ReactionState }
   variant lalia_proto::chat::ChatPayload::Unknown(UnknownPayload)
   variant lalia_proto::chat::ChatPayload::Vote { posted_time_ms: i64, target: MessageRef, choices: u32 }
@@ -886,6 +886,7 @@ impl Clone for lalia_proto::chat::LinkPreview
 impl Clone for lalia_proto::chat::MessageRef
 impl Clone for lalia_proto::chat::Poll
 impl Clone for lalia_proto::chat::PollChoice
+impl Clone for lalia_proto::chat::PostLabel
 impl Clone for lalia_proto::chat::RawOrderKey
 impl Clone for lalia_proto::chat::ReactionState
 impl Clone for lalia_proto::chat::TimelineOrderKey
@@ -1200,6 +1201,7 @@ impl Debug for lalia_proto::chat::LinkPreview
 impl Debug for lalia_proto::chat::MessageRef
 impl Debug for lalia_proto::chat::Poll
 impl Debug for lalia_proto::chat::PollChoice
+impl Debug for lalia_proto::chat::PostLabel
 impl Debug for lalia_proto::chat::RawOrderKey
 impl Debug for lalia_proto::chat::ReactionState
 impl Debug for lalia_proto::chat::TimelineOrderKey
@@ -1414,6 +1416,7 @@ impl Debug for lalia_proto::wire::RecordTooLarge
 impl Debug for lalia_proto::wire::Signatures
 impl Debug for lalia_proto::wire::SignedEnvelope
 impl Debug for lalia_proto::wire::WireError
+impl Decode<'a, C> for lalia_proto::chat::PostLabel
 impl Decode<'a, C> for lalia_proto::sync_gate::Erase
 impl Decode<'a, C> for lalia_proto::wire::SignedEnvelope
 impl Decode<'b, C> for lalia_proto::chat::ChatPayload
@@ -1497,6 +1500,7 @@ impl Decode<'bytes, Ctx> for lalia_proto::sync_gate::EncryptedEntryBody
 impl Decode<'bytes, Ctx> for lalia_proto::trust::Left
 impl Decode<'bytes, Ctx> for lalia_proto::wire::EnvelopeFields
 impl Decode<'bytes, Ctx> for lalia_proto::wire::RecordTooLarge
+impl Default for lalia_proto::chat::PostLabel
 impl Default for lalia_proto::files::Outbox
 impl Default for lalia_proto::link::Backoff
 impl Default for lalia_proto::link::Path
@@ -1526,6 +1530,7 @@ impl Display for lalia_proto::wire::WireError
 impl Drop for lalia_proto::sender_keys::SymmetricKey
 impl Drop for lalia_proto::sender_keys::X25519Secret
 impl Encode<C> for lalia_proto::chat::ChatPayload
+impl Encode<C> for lalia_proto::chat::PostLabel
 impl Encode<C> for lalia_proto::live::What
 impl Encode<C> for lalia_proto::notes::NotePayload
 impl Encode<C> for lalia_proto::notes::Put
@@ -1623,6 +1628,7 @@ impl Eq for lalia_proto::chat::LinkPreview
 impl Eq for lalia_proto::chat::MessageRef
 impl Eq for lalia_proto::chat::Poll
 impl Eq for lalia_proto::chat::PollChoice
+impl Eq for lalia_proto::chat::PostLabel
 impl Eq for lalia_proto::chat::RawOrderKey
 impl Eq for lalia_proto::chat::ReactionState
 impl Eq for lalia_proto::chat::TimelineOrderKey
@@ -1910,6 +1916,7 @@ impl PartialEq for lalia_proto::chat::LinkPreview
 impl PartialEq for lalia_proto::chat::MessageRef
 impl PartialEq for lalia_proto::chat::Poll
 impl PartialEq for lalia_proto::chat::PollChoice
+impl PartialEq for lalia_proto::chat::PostLabel
 impl PartialEq for lalia_proto::chat::RawOrderKey
 impl PartialEq for lalia_proto::chat::ReactionState
 impl PartialEq for lalia_proto::chat::TimelineOrderKey
@@ -2148,6 +2155,7 @@ impl StructuralPartialEq for lalia_proto::chat::LinkPreview
 impl StructuralPartialEq for lalia_proto::chat::MessageRef
 impl StructuralPartialEq for lalia_proto::chat::Poll
 impl StructuralPartialEq for lalia_proto::chat::PollChoice
+impl StructuralPartialEq for lalia_proto::chat::PostLabel
 impl StructuralPartialEq for lalia_proto::chat::RawOrderKey
 impl StructuralPartialEq for lalia_proto::chat::ReactionState
 impl StructuralPartialEq for lalia_proto::chat::TimelineOrderKey
@@ -2346,6 +2354,7 @@ pub const lalia_proto::app::dated::FORMAT: u32
 pub const lalia_proto::app::dated::REMOVE: u32
 pub const lalia_proto::chat::MAX_ORDER_TIMESTAMP_MS: i64
 pub const lalia_proto::chat::MAX_POLL_CHOICES: usize
+pub const lalia_proto::chat::PostLabel::NONE: Self
 pub const lalia_proto::chat::RETIRED_KINDS: [u32; 1]
 pub const lalia_proto::dm::DEFAULT_FIDO2_RP_ID: &str
 pub const lalia_proto::files::MAX_FOLDER_FILES: usize
@@ -2579,6 +2588,8 @@ pub fn lalia_proto::wire::verify_domain(signer: &crate::ids::DeviceId, domain: &
 pub lalia_proto::app::dated::Entry::fn read(bytes: &'a [u8], known: usize) -> Option<Self>
 pub lalia_proto::app::dated::Interval::fn overlaps(self: Self, other: Self) -> bool
 pub lalia_proto::app::dated::Interval::fn valid(self: Self) -> bool
+pub lalia_proto::chat::PostLabel::fn from_package(bytes: &[u8]) -> Option<Self>
+pub lalia_proto::chat::PostLabel::fn package(self: &Self) -> Option<&[u8]>
 pub lalia_proto::chat::UnknownPayload::fn raw_body(self: &Self) -> &[u8]
 pub lalia_proto::chat::UnknownPayload::fn stamp(self: &Self) -> Option<i64>
 pub lalia_proto::chat::UnknownPayload::fn tag(self: &Self) -> u32
@@ -2993,6 +3004,7 @@ pub struct lalia_proto::chat::LinkPreview
 pub struct lalia_proto::chat::MessageRef
 pub struct lalia_proto::chat::Poll
 pub struct lalia_proto::chat::PollChoice
+pub struct lalia_proto::chat::PostLabel
 pub struct lalia_proto::chat::RawOrderKey
 pub struct lalia_proto::chat::TimelineOrderKey
 pub struct lalia_proto::chat::UnknownPayload

@@ -70,6 +70,7 @@ async fn copy_begins(node: &Node, dir: &Path) -> Sender<()> {
         base_fingerprint: None,
         explicit_event_id: None,
         command: ChatCommand::Post {
+            label: Default::default(),
             text: String::new(),
             reply_to: None,
             requested_ms: None,

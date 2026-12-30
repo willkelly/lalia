@@ -75,6 +75,7 @@ fn fixed(writer: u64, name: &str) -> Fixed {
 
 fn message(stamp: i64, fixed: Fixed) -> ChatPayload {
     ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: stamp,
         text: "outside".into(),
         reply_to: None,

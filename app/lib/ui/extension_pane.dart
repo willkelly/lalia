@@ -29,17 +29,19 @@ class PaneDrafts {
   final _events = <(String, BigInt), _EventDraft>{};
 
   void follow(Store store) {
-    ExtensionChoicesDto? live(String pane, BigInt instance) {
+    ExtensionChoicesDto? live(String pane, BigInt grant) {
       final run = store.paneHost?.pane(pane);
       return run != null &&
-              run.instance == instance &&
-              run.phase == ExtensionPhaseDto.on_ &&
+              run.grant == grant &&
+              (run.phase == ExtensionPhaseDto.on_ ||
+                  run.phase == ExtensionPhaseDto.starting ||
+                  run.phase.waitingReason != null) &&
               store.state.isOpen(pane)
           ? run.choices
           : null;
     }
 
-    _retain((pane, instance, _) => live(pane, instance)?.pane == true);
+    _retain((pane, grant, _) => live(pane, grant)?.pane == true);
     for (final id in _events.keys.toList()) {
       if (live(id.$1, id.$2)?.dated?.save != true) _forgetEvent(id);
     }
@@ -73,7 +75,7 @@ class PaneDrafts {
   }
 }
 
-class ExtensionPane extends StatelessWidget {
+class ExtensionPane extends StatefulWidget {
   const ExtensionPane(
     this.store,
     this.id,
@@ -98,18 +100,14 @@ class ExtensionPane extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final host = store.paneHost;
-    final run = host?.pane(id);
-    if (!visible || ModalRoute.isCurrentOf(context) == false) {
-      return const SizedBox.shrink();
-    }
-    if (run == null || run.phase == ExtensionPhaseDto.waitingOpen) {
-      host?.resume(id);
-    }
+  State<ExtensionPane> createState() => _ExtensionPaneState();
+
+  Widget _content(ExtensionWindow? host, ExtensionRunDto? run) {
     final status = switch (run?.phase) {
       null => 'Unavailable',
-      ExtensionPhaseDto.waitingHistory || ExtensionPhaseDto.waitingOpen =>
+      ExtensionPhaseDto.waitingHistory ||
+      ExtensionPhaseDto.waitingOpen ||
+      ExtensionPhaseDto.waitingCapacity =>
         'On · Waiting\n${run!.phase.waitingReason}',
       ExtensionPhaseDto.starting => 'Starting…',
       ExtensionPhaseDto.stopping || ExtensionPhaseDto.off => 'Off',
@@ -127,7 +125,7 @@ class ExtensionPane extends StatelessWidget {
     };
     void settings() {
       store.dispatch(const OpenSettings());
-      store.dispatch(const OpenExtensionSettings());
+      store.dispatch(OpenExtensionSettings(run?.copy));
     }
 
     void activate() {
@@ -215,6 +213,90 @@ class ExtensionPane extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _ExtensionPaneState extends State<ExtensionPane> {
+  ExtensionWindow? _shown;
+  Widget? _child;
+  Record? _inputs;
+  List<_Place?>? _places;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.store.addListener(_check);
+  }
+
+  void _hide() {
+    _shown?.visible(widget.id, this, false);
+    _shown = null;
+    _child = null;
+  }
+
+  void _check() {
+    // Minimize can suspend builds, and a temporary cover expires actions
+    // even if the next frame shows this pane in the same position.
+    if (!widget.visible || _shown != widget.store.paneHost) _hide();
+  }
+
+  @override
+  void didUpdateWidget(ExtensionPane old) {
+    super.didUpdateWidget(old);
+    if (old.store != widget.store || old.id != widget.id) {
+      old.store.removeListener(_check);
+      _shown?.visible(old.id, this, false);
+      _shown = null;
+      _child = null;
+      widget.store.addListener(_check);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_check);
+    _hide();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final store = widget.store;
+    final host = store.paneHost;
+    if (!widget.visible || ModalRoute.isCurrentOf(context) == false) {
+      _hide();
+      return const SizedBox.shrink();
+    }
+    if (_shown != host) {
+      _hide();
+      _shown = host;
+      host?.visible(widget.id, this, true);
+    }
+    final run = host?.pane(widget.id);
+    final inputs = (
+      host,
+      widget.focus,
+      widget.focused,
+      widget.drafts,
+      run,
+      store.extensionChannels[run?.choices.channel],
+      store.calendarOffset,
+    );
+    final directory = run?.drawing?.directory;
+    final places = directory == null
+        ? null
+        : [
+            for (final entry in directory.entries)
+              _destination(store, host!, run!, entry),
+          ];
+    // Preserve the identical subtree for an acknowledged, unchanged view.
+    // Native directory labels can change independently of a guest drawing.
+    if (_child == null || inputs != _inputs || !listEquals(places, _places)) {
+      _inputs = inputs;
+      _places = places;
+      _child = widget._content(host, run);
+    }
+    return _child!;
   }
 }
 
@@ -333,7 +415,7 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
     widget.pane.drafts._retain(
       (pane, run, key) =>
           pane != widget.pane.id ||
-          run != widget.run.instance ||
+          run != widget.run.grant ||
           native(key) ||
           shown[key] == ExtensionRoleDto.field,
     );
@@ -429,7 +511,7 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
       return;
     }
     final fields = widget.pane.drafts._fields;
-    final id = (widget.pane.id, widget.run.instance, key);
+    final id = (widget.pane.id, widget.run.grant, key);
     if (text != null &&
         (text.length > 1024 || utf8.encode(text).length > 1024)) {
       setState(
@@ -685,7 +767,7 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
 
   DraftController _field(int key) => widget.pane.drafts._fields.putIfAbsent((
     widget.pane.id,
-    widget.run.instance,
+    widget.run.grant,
     key,
   ), DraftController.new);
 

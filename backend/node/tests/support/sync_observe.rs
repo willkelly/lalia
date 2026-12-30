@@ -70,6 +70,7 @@ fn item(d: DeviceId, e: EventId) -> Vec<u8> {
 
 fn post_view(r: &model::Saved, nr: i64) -> ItemRowView {
     let ChatPayload::Post {
+        label,
         posted_time_ms,
         text,
         count,
@@ -94,6 +95,7 @@ fn post_view(r: &model::Saved, nr: i64) -> ItemRowView {
         changed: nr,
         text: Some(text),
         data: encode(&ChatItemData {
+            label,
             author,
             edited: false,
             reactions: BTreeMap::new(),

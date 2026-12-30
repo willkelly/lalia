@@ -1,7 +1,8 @@
 364f2e7b3ed56208141b40753a2e3ab4716b1b19f140077c8b7726fba5a62a09 DeepFilterNet3-model MIT
 b338f22875235c958194d659710f11a222aab461ccb2f249c05245bb1f876658 pipewire-0.3.65 MIT (headers)
-40a89cebf997c30eb406efe183966b19799b7c774d4e4cd5be72ccf3cc67db3a ffmpeg-8.1.2 LGPL-2.1-or-later. Decoders: h264, hevc, mpeg4, mpeg2video, aac, ac3, eac3, flac, mp2float, mp3, dca, truehd, subrip, ass, ssa, webvtt, movtext, pgssub, dvdsub
+40a89cebf997c30eb406efe183966b19799b7c774d4e4cd5be72ccf3cc67db3a ffmpeg-8.1.2 LGPL-2.1-or-later. Decoders: h264, hevc, vc1, mpeg4, mpeg2video, aac, ac3, eac3, flac, mp2float, mp3, dca, truehd, subrip, ass, ssa, webvtt, movtext, pgssub, dvdsub
 62b7971534b4621987df5480ee17f32e36859365e4630e27efc1adc5b75e92e6 gst-libav-1.28.9 LGPL, used under version 2.1
+cad93d44c33fe73bf4c430feabe52119cbbcf8fe7a743e097623a3454dbe4746 gst-plugins-bad-1.28.9 LGPL, used under version 2.1. The codec parsers include WebM code under BSD-3-Clause; see the license and patent grant below.
 62b7971534b4621987df5480ee17f32e36859365e4630e27efc1adc5b75e92e6 gst-plugins-base-1.28.9 LGPL, used under version 2.1
 62b7971534b4621987df5480ee17f32e36859365e4630e27efc1adc5b75e92e6 gst-plugins-good-1.28.9 LGPL, used under version 2.1
 62b7971534b4621987df5480ee17f32e36859365e4630e27efc1adc5b75e92e6 gstreamer-1.28.9 LGPL, used under version 2.1

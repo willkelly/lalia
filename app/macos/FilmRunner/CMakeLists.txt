@@ -12,6 +12,15 @@ lalia_add_films(film_channel)
 target_compile_options(film_channel PRIVATE "-F${frameworks}")
 target_link_libraries(film_channel PRIVATE lalia_pictures)
 
+# Link the same player as the window. The synthetic film uses the in-memory
+# mix and no device; packaging checks both slices after relocation.
+add_executable(film_check ../FilmChecks/FilmCheck.mm "${runner}/media_bus.cc")
+set_target_properties(film_check PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
+target_compile_definitions(film_check PRIVATE LALIA_PACKED_CHECK)
+target_compile_options(film_check PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
+target_link_options(film_check PRIVATE -Wl,-headerpad_max_install_names)
+target_link_libraries(film_check PRIVATE film_player)
+
 # Xcode owns the executable and its one media_bus.cc. Give its link step
 # the same libraries as the native checks and its copy step the same modules
 # as the player. All intermediate files belong to this invocation.

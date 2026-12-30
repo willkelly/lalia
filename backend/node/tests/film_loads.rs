@@ -216,6 +216,7 @@ impl World {
                     .add_draft_file(number, chat, FeatureLabel::Chat, path.clone(), false);
             let (file, _) = added.await.unwrap().unwrap();
             let command = ChatCommand::Post {
+                label: Default::default(),
                 text: String::new(),
                 reply_to: None,
                 requested_ms: None,
@@ -837,6 +838,290 @@ impl World {
             }
         }
     }
+}
+
+const CAPTION: &[u8] = b"1\n00:00:02,000 --> 00:00:03,500\nThe bridge\n";
+
+async fn post_file(device: &Device, dir: &Path, name: &str, bytes: &[u8]) -> FileRow {
+    let chat = chats()[0];
+    let sender = &device.node;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let number = sender.next_draft_file().await.unwrap();
+    let (file, _) = sender
+        .add_draft_file(number, chat, FeatureLabel::Chat, path, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let request = CommandRequest {
+        chat,
+        action_id: name.into(),
+        base_nr: None,
+        base_fingerprint: None,
+        explicit_event_id: None,
+        command: ChatCommand::Post {
+            label: Default::default(),
+            text: name.into(),
+            reply_to: None,
+            requested_ms: None,
+            attachments: Some(vec![AttachmentRef {
+                blob_hash: file.hash,
+                size: file.size,
+                name: file.name,
+                mime: None,
+                blind_ref: None,
+                width: None,
+                height: None,
+            }]),
+            link_preview: None,
+            mentioned_member_ids: None,
+            poll: None,
+        },
+    };
+    let sent = sender
+        .command_with::<ChatFeature>(request, vec![number])
+        .await
+        .unwrap();
+    assert!(matches!(sent, CommandOutcome::Done { .. }));
+    sender
+        .file_table()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.file.name == name && r.file.hash == file.hash)
+        .unwrap()
+}
+
+async fn post_subtitles(world: &mut World, dir: &Path, bytes: &[u8]) -> FileRow {
+    let row = post_file(&world.givers[0], dir, "film.en.srt", bytes).await;
+    world
+        .until("the subtitle message", |w| {
+            w.watcher.shown(row.key.chat).contains(&row.file.name)
+        })
+        .await;
+    row
+}
+
+#[test]
+fn separate_subtitles_reach_a_hundred_messages_each_way() {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let sender = Device::open(1, dir.path()).await;
+        sender.apply(&roster(1, true)).await;
+        sender.node.set_files_stay(true);
+        let chat = chats()[0];
+        post_file(&sender, dir.path(), "film.de.srt", CAPTION).await;
+        post_file(&sender, dir.path(), "film.en.srt", CAPTION).await;
+        for n in 1..100 {
+            sender.post(chat, &format!("Before {n}")).await;
+        }
+        let film = post_file(&sender, dir.path(), "film.mkv", b"film")
+            .await
+            .key;
+        for n in 1..100 {
+            sender.post(chat, &format!("After {n}")).await;
+        }
+        post_file(&sender, dir.path(), "film.fr.srt", CAPTION).await;
+        post_file(&sender, dir.path(), "film.it.srt", CAPTION).await;
+        let mut reading = Box::pin(sender.node.subtitle_files(&film));
+        assert!(n0_future::future::poll_once(&mut reading).await.is_none());
+        sender.post(chat, "One more").await;
+        let choices = reading.await.unwrap();
+        let names: Vec<_> = choices.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["film.en.srt", "film.fr.srt"]);
+        worker::shutdown(&sender.node, "sender").await;
+    });
+}
+
+#[test]
+fn separate_subtitles_are_read_in_place_and_cannot_outlive_access() {
+    use lalia_node::film::subtitles::{Format, Text, read_text};
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut world = World::new(dir.path(), false, 0).await;
+        let film = world.film_key(0);
+        let row = post_subtitles(&mut world, dir.path(), CAPTION).await;
+        assert!(!row.stored && row.lies.is_some());
+        // Neither file is on the first page any more.
+        for n in 0..lalia_core::MAX_WINDOW_PAGE_SIZE {
+            world.givers[0].post(film.chat, &format!("Later {n}")).await;
+        }
+        let sender = &world.givers[0].node;
+        let choices = sender.subtitle_files(&film).await.unwrap();
+        let [sub] = &choices[..] else {
+            panic!("{choices:?}")
+        };
+        assert_eq!(sub.label, "en");
+        let text = sender.read_subtitles(sub, |_| {}).await.unwrap().unwrap();
+        assert_eq!(text, read_text(Format::Srt, CAPTION).unwrap());
+        let Text::Lines(lines) = text else {
+            panic!("SRT")
+        };
+        assert_eq!(lines[0].bytes, b"The bridge");
+        let watcher = world.watcher.node.clone();
+        let choices = watcher.subtitle_files(&film).await.unwrap();
+        let [sub] = &choices[..] else {
+            panic!("{choices:?}")
+        };
+        assert!(watcher.file_table().unwrap().is_empty());
+        let mut reading = Box::pin(watcher.read_subtitles(sub, |_| {}));
+        let mut requests = watcher.file_requests();
+        world.during("the first subtitle request", async {
+            tokio::select! {
+                answer = &mut reading => panic!("no bytes yet: {answer:?}"),
+                r = requests.wait_for(Option::is_some) => assert_eq!(r.unwrap().unwrap().1, row.file.hash),
+            }
+        }).await;
+        world.watcher.apply(&roster(2, false)).await;
+        watcher.let_come(None);
+        assert_eq!(reading.await.unwrap(), None);
+        assert_eq!(watcher.read_subtitles(sub, |_| {}).await.unwrap(), None);
+        assert!(watcher.subtitle_files(&film).await.unwrap().is_empty());
+        for device in world.givers.iter().chain([&world.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
+}
+
+#[test]
+fn separate_subtitles_only_ask_for_dvd_pictures_after_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut world = World::new(dir.path(), false, 0).await;
+        let film = world.film_key(0);
+        let index = b"size: 720x480\npalette: 000000,111111,222222,333333,444444,555555,666666,777777,888888,999999,aaaaaa,bbbbbb,cccccc,dddddd,eeeeee,ffffff\nid: en, index: 2\ntimestamp: 00:00:00:000, filepos: 0\n";
+        let giver = &world.givers[0];
+        let idx = post_file(giver, dir.path(), "film.en.idx", index).await;
+        let data = [
+            0, 0, 1, 0xbd, 0, 14, 0x80, 0, 0, 0x22, 0, 10, 0, 5, 1, 0, 0, 0, 5, 255,
+        ];
+        let sub = post_file(giver, dir.path(), "film.en.sub", &data).await;
+        world
+            .until("both halves of the DVD pair", |w| {
+                let names = w.watcher.shown(film.chat);
+                names.contains(&idx.file.name) && names.contains(&sub.file.name)
+            })
+            .await;
+        let node = world.watcher.node.clone();
+        let mut choices = node.subtitle_files(&film).await.unwrap();
+        assert_eq!(choices.len(), 1);
+        assert!(node.file_table().unwrap().is_empty());
+        node.let_come(None);
+        let pair = world
+            .during(
+                "only the index",
+                node.subtitle_index(choices.remove(0), |_| {}),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pair.streams().collect::<Vec<_>>(), [(2, "en")]);
+        let rows = node.file_table().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].file.hash, idx.file.hash);
+        node.let_come(Some(0));
+        let mut reading = Box::pin(node.subtitle_pictures(&pair, |_| {}));
+        let mut requests = node.file_requests();
+        world.during("the separate picture request", async {
+            tokio::select! {
+                _ = &mut reading => panic!("no pictures yet"),
+                r = requests.wait_for(|v| v.as_ref().is_some_and(|(_,hash,_)| *hash == sub.file.hash)) => drop(r.unwrap()),
+            }
+        }).await;
+        assert!(node.waiting_films().is_empty());
+        world.watcher.apply(&roster(2, false)).await;
+        node.let_come(None);
+        assert!(reading.await.unwrap().is_none());
+        assert!(
+            node.subtitle_pictures(&pair, |_| {})
+                .await
+                .unwrap()
+                .is_none()
+        );
+        for device in world.givers.iter().chain([&world.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
+}
+
+#[test]
+fn dropping_separate_subtitles_releases_their_unfinished_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut world = World::new(dir.path(), false, 0).await;
+        let film = world.film_key(0);
+        let row = post_subtitles(&mut world, dir.path(), &vec![b' '; 256 * 1024]).await;
+        let node = world.watcher.node.clone();
+        let choices = node.subtitle_files(&film).await.unwrap();
+        let [sub] = &choices[..] else {
+            panic!("{choices:?}")
+        };
+        let mut reading = Box::pin(node.read_subtitles(sub, |_| {}));
+        node.let_come(Some(3));
+        tokio::select! {
+            answer = &mut reading => panic!("only a part: {answer:?}"),
+            () = world.until("a subtitle piece", |w| w.giving().is_some_and(|(_, done)| done >= PIECE)) => {}
+        }
+        let hash = row.file.hash;
+        assert!(node.stored_files().await.unwrap().unwrap().contains(&hash));
+        drop(reading);
+        world
+            .until("the subtitle request ends", |w| !w.is_wanted(0))
+            .await;
+        node.files_rest().await.unwrap();
+        assert!(node.file_table().unwrap().is_empty());
+        assert!(!node.stored_files().await.unwrap().unwrap().contains(&hash));
+        for device in world.givers.iter().chain([&world.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
+}
+
+#[test]
+fn dropping_separate_subtitles_leaves_other_readers_and_get_alone() {
+    use lalia_node::film::subtitles::{Format, read_text};
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut world = World::new(dir.path(), false, 0).await;
+        let film = world.film_key(0);
+        let row = post_subtitles(&mut world, dir.path(), CAPTION).await;
+        let node = world.watcher.node.clone();
+        let choices = node.subtitle_files(&film).await.unwrap();
+        let [sub] = &choices[..] else {
+            panic!("{choices:?}")
+        };
+        let start = || Box::pin(node.read_subtitles(sub, |_| {}));
+        let mut first = start();
+        let mut requests = node.file_requests();
+        world.during("the first subtitle request", async {
+            tokio::select! {
+                answer = &mut first => panic!("no bytes yet: {answer:?}"),
+                r = requests.wait_for(Option::is_some) => assert_eq!(r.unwrap().unwrap().1, row.file.hash),
+            }
+        }).await;
+        assert!(node.waiting_films().is_empty());
+        let (started, mut wait) = watch::channel(false);
+        let mut other = Box::pin(node.read_subtitles(sub, |_| {
+            started.send_replace(true);
+        }));
+        tokio::select! {
+            answer = &mut other => panic!("no bytes yet: {answer:?}"),
+            r = wait.changed() => r.unwrap(),
+        }
+        drop(first);
+        node.files_loaded().await.unwrap();
+        assert_eq!(node.file_table().unwrap()[0].bytes, Bytes::Wanted);
+        assert_eq!(node.want_file(row.key, None).await.unwrap(), Asked::Done);
+        drop(other);
+        node.let_come(None);
+        world
+            .until("Get finishes after both close", |w| w.is_here())
+            .await;
+        let text = node.read_subtitles(sub, |_| {}).await.unwrap();
+        assert_eq!(text, Some(read_text(Format::Srt, CAPTION).unwrap()));
+        for device in world.givers.iter().chain([&world.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
 }
 
 /// A cancelled click in the other chat, before even the first piece,

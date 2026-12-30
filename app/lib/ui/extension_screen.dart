@@ -9,6 +9,7 @@ import 'store.dart';
 import 'theme.dart';
 
 String extensionTitle(ExtensionPage page, Store store) => switch (page) {
+  ExtensionLibrary() => 'Extensions',
   LookingForExtension() ||
   CheckingExtension() ||
   ChangingExtension() => 'Extension',
@@ -19,8 +20,10 @@ String extensionTitle(ExtensionPage page, Store store) => switch (page) {
   InstalledExtension(:final copy) => switch (store.runFor(copy)?.phase) {
     ExtensionPhaseDto.starting => 'Installed · Starting',
     ExtensionPhaseDto.on_ => 'Installed · On',
+    ExtensionPhaseDto.waitingOpen when copy.command != null => 'Installed · On',
     ExtensionPhaseDto.stopping => 'Installed · Stopping',
     ExtensionPhaseDto.waitingHistory ||
+    ExtensionPhaseDto.waitingCapacity ||
     ExtensionPhaseDto.waitingOpen => 'On · Waiting',
     null when store.savedChoices?.on_ == true => 'On · Waiting',
     null when store.savedChoices == null => 'Off · Review permissions',
@@ -120,7 +123,29 @@ class ExtensionScreen extends StatelessWidget {
           if (v != null) change(c.chooseChannel(v));
         },
       ),
-      if (dialog.copy?.dated case final request?) ...[
+      if (dialog.copy?.command case final word?) ...[
+        right(
+          'Use the text I submit to /$word in ${selected ? _quoted(channels[c.channel]!) : 'this channel'} and show me the result.',
+          c.submit == true,
+          c.edit(submit: c.submit != true),
+        ),
+        if (dialog.copy!.requestsPost) ...[
+          right(
+            'May post the answer as my message',
+            c.postAnswer,
+            c.edit(postAnswer: !c.postAnswer),
+            enabled: c.submit == true,
+          ),
+          Text(
+            c.postAnswer
+                ? 'When you submit /$word, the extension can post one answer in the chosen channel without asking again.'
+                : 'Only you see the result when you submit /$word.',
+          ),
+        ] else
+          const Text(
+            'Only you see the result. The extension cannot read Chat or post messages.',
+          ),
+      ] else if (dialog.copy?.dated case final request?) ...[
         right(
           'Read this extension’s calendar in this channel',
           c.dated?.read == true,
@@ -185,7 +210,7 @@ class ExtensionScreen extends StatelessWidget {
               'Space used is unavailable while this channel catches up.',
             ),
         ],
-      ] else if (!hasPane) ...[
+      ] else if (!hasPane && dialog.copy?.command == null) ...[
         right(
           'Read messages shown to you in this channel',
           c.read,
@@ -224,13 +249,14 @@ class ExtensionScreen extends StatelessWidget {
     final saved = store.savedChoices;
     final channels = store.extensionChannels;
     final waiting =
-        run?.phase.waitingReason ??
-        (run == null && saved?.on_ == true
-            ? ExtensionPhaseDto.waitingOpen.waitingReason
-            : null);
+        run?.phase == ExtensionPhaseDto.waitingOpen && run?.copy.command != null
+        ? 'Submit /${run!.copy.command} in the chosen channel to start it.'
+        : run?.phase.waitingReason ??
+              (run == null && saved?.on_ == true
+                  ? ExtensionPhaseDto.waitingOpen.waitingReason
+                  : null);
     final raising =
         page is InstalledExtension &&
-        run?.phase == ExtensionPhaseDto.on_ &&
         run?.choices == saved &&
         page.edit?.increasesSpaceOnly(saved) == true;
     final running = run == null
@@ -239,6 +265,8 @@ class ExtensionScreen extends StatelessWidget {
               run.phase == ExtensionPhaseDto.on_ ||
               run.phase == ExtensionPhaseDto.starting;
     switch (page) {
+      case ExtensionLibrary():
+        summary = 'Choose an extension to review its permissions.';
       case LookingForExtension():
         summary = 'Reading the extension…';
       case IncomingExtension(:final copy, :final poster, :final installed):
@@ -251,17 +279,19 @@ class ExtensionScreen extends StatelessWidget {
           choices = page.choices;
         }
         note = [
-          if (installed != null) ...[
+          if (installed != null && installed.name == copy.name && !page.matches)
+            'Remove the extension with this name before installing one from a different publisher.'
+          else if (installed != null) ...[
             installed.publisher == copy.publisher
                 ? 'The publisher keys match.'
                 : 'The publisher key is different.',
             if (copy.name != installed.name) 'The name is different.',
           ],
-          if (!page.matches)
+          if (!page.matches && installed?.name != copy.name)
             'This file can’t replace your copy.'
-          else if (!page.allowed)
+          else if (page.matches && !page.allowed)
             'You can only inspect this file.'
-          else ...[
+          else if (page.matches) ...[
             'Choices are saved on this device. $others',
             if (installed != null)
               choices != null && choices.enabled && choices.on_
@@ -269,7 +299,10 @@ class ExtensionScreen extends StatelessWidget {
                   : 'It will be off.',
           ],
         ].join(' ');
-        if (pane == null && choices == null) {
+        if (copy.command case final word?) {
+          summary +=
+              ' /$word uses only the text you submit and shows a private result.';
+        } else if (pane == null && choices == null) {
           summary +=
               ' It can: read messages shown to you in this channel and mark them on this device.';
         }
@@ -287,11 +320,11 @@ class ExtensionScreen extends StatelessWidget {
               ? ' It requests access to read its calendar and save changes when you act.'
               : ' It requests access to read its calendar.';
         }
-        summary += pane == null
+        summary += pane == null && copy.command == null
             ? ' It cannot: read other channels, send anything, or change your notifications.'
             : ' It cannot read chat, send messages or change notifications.';
         details.addAll([
-          if (pane == null)
+          if (pane == null && copy.command == null)
             const Text(
               'This includes older messages when you open the channel or '
               'scroll back. It skips your own messages and spoilers.',
@@ -345,7 +378,7 @@ class ExtensionScreen extends StatelessWidget {
               saved ??
               copy.sources?.review(null) ??
               copy.dated?.review(null, '') ??
-              noAccess;
+              (copy.command != null ? commandAccess('') : noAccess);
           note =
               waiting ??
               switch (run == null ? store.savedStop : run.reason) {
@@ -369,7 +402,7 @@ class ExtensionScreen extends StatelessWidget {
                   'No matching permissions. Choose permissions again.',
                 null when saved == null =>
                   'No matching permissions. Check the copy and channel, then choose permissions again.',
-                null when copy.sources != null =>
+                null when copy.sources != null || copy.command != null =>
                   running ? 'Changing access turns it off.' : null,
                 null =>
                   running && !raising
@@ -428,6 +461,19 @@ class ExtensionScreen extends StatelessWidget {
               ),
           ]),
         ),
+        if (page is ExtensionLibrary)
+          for (final slot in page.slots)
+            ListTile(
+              title: Text(_quoted(slot.name)),
+              subtitle: Text(switch (slot.state) {
+                .ready => slot.installed!.publisher,
+                .damaged => 'Off · Review permissions',
+                .unavailable => 'Unavailable',
+              }),
+              onTap: slot.installed == null && slot.damage == null
+                  ? null
+                  : () => store.dispatch(ChooseExtension(dialog.request, slot)),
+            ),
         if (choices != null) ...[
           if (page is IncomingExtension) ...[
             ..._field('Publisher key', page.copy.publisher),
@@ -514,6 +560,8 @@ List<Widget> _changes(
     if (c.read) 'Read',
     if (c.mark) 'Mark',
     if (c.pane) 'Lists · ${c.spaceMb} MB',
+    if (c.submit == true) 'Submitted command text',
+    if (c.postAnswer) 'Post the answer as my message',
     if (c.dated?.read == true) 'Read calendar',
     if (c.dated?.save == true) 'Save changes · ${c.spaceMb} MB',
     if (c.sources?.people == true) 'People',
@@ -527,6 +575,8 @@ List<Widget> _changes(
       next.read && !old.read ||
       next.mark && !old.mark ||
       next.pane && !old.pane ||
+      next.submit == true && old.submit != true ||
+      next.postAnswer && !old.postAnswer ||
       next.dated?.read == true && old.dated?.read != true ||
       next.dated?.save == true && old.dated?.save != true ||
       next.sources?.people == true && old.sources?.people != true ||

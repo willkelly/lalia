@@ -24,6 +24,7 @@ struct Post {
 impl Post {
     fn payload(&self) -> Vec<u8> {
         let post = ChatPayload::Post {
+            label: Default::default(),
             posted_time_ms: self.place,
             text: "post".into(),
             reply_to: None,

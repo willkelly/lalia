@@ -3,7 +3,7 @@
 #include <string>
 #include <utility>
 
-#include "../../../backend/api/film.h"
+#include "../../player/library.h"
 #include "core_library.h"
 #include "pictures.h"
 #include "utils.h"
@@ -11,9 +11,8 @@
 namespace {
 // The callback consumes the feed even if the window has gone. Start copies
 // the folder and borrows the bus. On failure it leaves no callbacks running.
-using Post = bool (*)(const uint8_t*, size_t);
-using Start = bool (*)(Post, LaliaTakeFilmStream, const char*, MediaBus*);
-using Call = void (*)(const uint8_t*, size_t);
+using Start = decltype(&lalia_player_start_windows);
+using Call = decltype(&lalia_player_call);
 
 template <typename Function>
 Function Find(HMODULE module, const char* name) {
@@ -27,6 +26,7 @@ struct Library {
   std::shared_ptr<MediaBus> audio;
   Call call = nullptr;
   bool attempted = false;
+  std::vector<std::string> reading;
 
   static Library& Instance() {
     static auto* library = new Library;
@@ -67,7 +67,16 @@ struct Library {
     // Start is a one-shot operation. GLib may have initialized process
     // state even on failure; keep the DLL loaded and remember the refusal.
     attempted = true;
-    if (!start(post, take, folder.c_str(), bus.get())) return false;
+    std::vector<LaliaReadingFace> faces;
+    for (const auto& face : reading) faces.push_back({face.data(), face.size()});
+    const LaliaPlayerSubtitles captions{
+        Find<decltype(&lalia_film_subtitles_through)>(core, "lalia_film_subtitles_through"),
+        Find<decltype(&lalia_subtitle_file)>(core, "lalia_subtitle_file"),
+        Find<decltype(&lalia_subtitle_dvd)>(core, "lalia_subtitle_dvd"),
+        faces.data(), faces.size()};
+    const bool started = start(post, take, folder.c_str(), bus.get(), &captions);
+    reading.clear();
+    if (!started) return false;
     audio = bus;
     call = send;
     return true;
@@ -91,5 +100,9 @@ std::unique_ptr<PlayerChannel> RegisterPlayer(
         return true;
       },
       [&pictures](const LaliaFeed* feed) { return pictures.OpenFeed(feed); },
-      [&pictures](int64_t texture) { pictures.CloseFeed(texture); });
+      [&pictures](int64_t texture) { pictures.CloseFeed(texture); },
+      [&library](std::vector<std::string> files) {
+        // Dart loads its verified faces before it loads the core.
+        if (!library.attempted) library.reading = std::move(files);
+      });
 }

@@ -4,6 +4,7 @@ pub mod app;
 pub mod app_reader;
 pub mod app_writer;
 mod commands;
+pub use commands::PostingConsent;
 mod commit;
 mod discord;
 mod facts;
@@ -172,10 +173,10 @@ pub(crate) struct State {
     encryption: Option<X25519Secret>,
     cached_keys: Option<Arc<SenderKeyState>>,
     recovery_run: std::sync::Weak<recovery::Run>,
-    // The installed extension can read one channel. A loss, even between
-    // two observations of a readable channel, ends that permission.
-    extension_read: Option<(Option<AudienceId>, watch::Sender<()>)>,
-    app_grant: app_writer::Permission,
+    // A loss, even between two observations, ends every subscription
+    // to this scope. None watches membership for a directory.
+    extension_reads: BTreeMap<Option<AudienceId>, watch::Sender<()>>,
+    app_grants: app_writer::Permissions,
     stream_id: [u8; 16],
     pub(crate) worker: RebuildWorker,
     pub(crate) work: work::Work,
@@ -288,8 +289,8 @@ impl Node {
                 encryption: setup.encryption,
                 cached_keys: None,
                 recovery_run: Default::default(),
-                extension_read: None,
-                app_grant: Default::default(),
+                extension_reads: BTreeMap::new(),
+                app_grants: Default::default(),
                 stream_id,
                 worker: RebuildWorker::from_store(&store)?,
                 trust: watch::Sender::new(store.sync()?.shared_trust()),

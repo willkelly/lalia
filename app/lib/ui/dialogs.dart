@@ -161,7 +161,7 @@ class DialogLayer extends StatelessWidget {
             autofocus: true,
             child: Text(
               dialog.showChatKeys
-                  ? '$message\n\n${chatKeyHelp(Theme.of(context).platform)}'
+                  ? '$message\n\n${chatKeyHelp(Theme.of(context).platform, layout: store.state.activeSpace.layout)}'
                   : message,
               style: commandHelp ? Lalia.code : null,
             ),
@@ -309,21 +309,6 @@ class DialogLayer extends StatelessWidget {
         FileExport(store: store),
       ),
     };
-    if (dialog is AppearanceDialog && dialog.preview != null) {
-      return Positioned.fill(
-        child: FocusScope(
-          autofocus: true,
-          child: Semantics(
-            identifier: 'dialog',
-            container: true,
-            scopesRoute: true,
-            explicitChildNodes: true,
-            label: title,
-            child: body,
-          ),
-        ),
-      );
-    }
     final calendar = dialog is CalendarDialog || dialog is NotesDialog;
     final browser =
         dialog is FilesDialog ||

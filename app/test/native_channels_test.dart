@@ -200,6 +200,7 @@ void main() {
     CoreSnapshot view({
       int? seq,
       String? error,
+      bool refused = false,
       String? created,
       String? spent,
     }) => CoreSnapshot(
@@ -216,6 +217,7 @@ void main() {
           'renames_channels': true,
           'chat_windows': true,
           'timeline_bounds': {for (final id in windows) id: const {}},
+          if (refused) 'refused': true,
           'created_channel': ?created,
           'already_sent': ?spent,
         },
@@ -275,6 +277,7 @@ void main() {
           view(
             seq: sent.seq,
             error: result.error,
+            refused: result.error != null,
             created: result.created,
             spent: result.spent,
           ),
@@ -297,6 +300,20 @@ void main() {
           (s.dialog! as ChannelDialog).error,
         _ => s.lastError,
       };
+      // With an unanswered try, a new name in the roster tells us more
+      // than the error. A first, definite refusal keeps the core's words.
+      if (title != null && title.sent == sent.seq) {
+        final now = roster[title.chat]!.name;
+        if (now != title.name && (fault != null || title.tried.isNotEmpty)) {
+          expect(
+            shown,
+            title.tried.contains(now)
+                ? '“$now” was saved after all. Press Enter to change it.'
+                : 'Somebody has renamed this channel to “$now”.',
+          );
+          return;
+        }
+      }
       expect(shown, contains(error), reason: 'every refusal is shown');
     }
 

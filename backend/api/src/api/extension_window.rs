@@ -29,6 +29,8 @@ pub struct ExtensionCopyDto {
     /// Exactly what the verified package requests, before review.
     pub sources: Option<ExtensionSourcesDto>,
     pub dated: Option<ExtensionDatedAccessDto>,
+    pub command: Option<String>,
+    pub requests_post: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, minicbor::Encode, minicbor::Decode)]
@@ -90,6 +92,21 @@ pub enum ExtensionDamageDto {
     Unreadable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtensionSlotStateDto {
+    Ready,
+    Damaged,
+    Unavailable,
+}
+
+#[derive(Debug)]
+pub struct ExtensionSlotDto {
+    pub name: String,
+    pub state: ExtensionSlotStateDto,
+    pub installed: Option<ExtensionCopyDto>,
+    pub damage: Option<ExtensionDamageDto>,
+}
+
 #[derive(Debug)]
 pub struct ExtensionDiscardDto {
     pub name: String,
@@ -118,6 +135,8 @@ pub struct ExtensionChoicesDto {
     pub pane: bool,
     pub sources: Option<ExtensionSourcesDto>,
     pub dated: Option<ExtensionDatedAccessDto>,
+    pub submit: Option<bool>,
+    pub post_answer: bool,
     pub space_mb: u32,
     pub on: bool,
 }
@@ -366,6 +385,7 @@ pub enum ExtensionPhaseDto {
     Failed,
     WaitingHistory,
     WaitingOpen,
+    WaitingCapacity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,10 +417,21 @@ pub enum ExtensionStopDto {
     SaveFailed,
 }
 
-/// Complete on every frame. Item IDs refer only to that frame's ordinary
+/// The list is complete. An omitted run reuses the acknowledged view
+/// with the same instance and revision. A lost frame forces a full view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionFrameDto {
+    pub instance: u64,
+    pub revision: u64,
+    pub run: Option<ExtensionRunDto>,
+}
+
+/// Item IDs refer only to that frame's ordinary
 /// Chat page, including rows omitted because the app already has them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionRunDto {
+    /// Stable through displacement, never reused for a new grant.
+    pub grant: u64,
     pub instance: u64,
     pub copy: ExtensionCopyDto,
     pub choices: ExtensionChoicesDto,
@@ -411,18 +442,65 @@ pub struct ExtensionRunDto {
     pub drawing: Option<ExtensionDrawingDto>,
 }
 
+/// The window and monotonically increasing submission identify a local
+/// request, including withdrawal if bridge calls arrive out of order.
+pub struct ExtensionSubmissionDto {
+    pub window: String,
+    pub submission: u64,
+    pub grant: u64,
+    pub copy: ExtensionCopyDto,
+    pub channel: String,
+    /// Confirm the choice displayed at Submit, never grant it here.
+    pub post_answer: bool,
+    /// Reuse only this window's frozen answer, without calling the guest.
+    pub retry: bool,
+    /// None withdraws this submission. An empty argument is still a request.
+    pub argument: Option<String>,
+}
+
+pub struct ExtensionAnswerDto {
+    pub title: String,
+    pub lines: Vec<String>,
+    /// None for a private card, false for a refused frozen post.
+    pub posted: Option<bool>,
+}
+
+/// Keep the answer on the submitting call. Other windows observing the
+/// same grant receive its phase changes, never this window's private text.
+pub async fn submit_extension_command(
+    session_id: u64,
+    request: ExtensionSubmissionDto,
+) -> Result<Option<ExtensionAnswerDto>, ExtensionFailureDto> {
+    #[cfg(feature = "installed-extensions")]
+    return host::submit(session_id, request).await;
+    #[cfg(not(feature = "installed-extensions"))]
+    {
+        let _ = (session_id, request);
+        Err(ExtensionFailureDto::Unavailable)
+    }
+}
+
 /// A restored pane can be visible before there is a worker instance.
 /// This asks the host to check its own saved choice; it grants no rights.
-pub fn resume_extension(session_id: u64, key: String) {
+pub fn resume_extension(session_id: u64, exposure: u64, keys: Vec<String>) {
     #[cfg(feature = "installed-extensions")]
     if let Ok(rt) = super::get_session(session_id)
-        && rt.extensions.is_some()
+        && let Some(controls) = &rt.extensions
     {
-        rt.show_tx
-            .send_modify(|show| show.extension_pane = Some(key));
+        let changed = rt.show_tx.send_if_modified(|show| {
+            if exposure <= show.extension_panes.0 {
+                return false;
+            }
+            show.extension_panes = (exposure, keys);
+            true
+        });
+        if changed {
+            let panes = rt.show_tx.borrow().extension_panes.clone();
+            controls.runner.exposed(&panes);
+        }
     }
     #[cfg(not(feature = "installed-extensions"))]
-    let _ = (session_id, key);
+    let _ = (session_id, exposure, keys);
 }
 
 /// None withdraws the exposure, including on close. Later reports win
@@ -595,7 +673,50 @@ pub fn install_extension(
     }
 }
 
-/// Issue one decision for the installed signed example. No activation.
+/// List slots without creating any decision or launching any worker.
+pub fn extension_library(
+    session_id: u64,
+    panel: u64,
+) -> Result<Vec<ExtensionSlotDto>, ExtensionFailureDto> {
+    #[cfg(feature = "installed-extensions")]
+    return host::library(session_id, panel);
+    #[cfg(not(feature = "installed-extensions"))]
+    {
+        let _ = (session_id, panel);
+        Err(ExtensionFailureDto::Unavailable)
+    }
+}
+
+pub fn select_extension_settings(
+    session_id: u64,
+    panel: u64,
+    copy: ExtensionCopyDto,
+) -> Result<ExtensionSettingsDto, ExtensionFailureDto> {
+    #[cfg(feature = "installed-extensions")]
+    return host::review_settings(session_id, panel, Some(&copy))?
+        .ok_or(ExtensionFailureDto::Changed);
+    #[cfg(not(feature = "installed-extensions"))]
+    {
+        let _ = (session_id, panel, copy);
+        Err(ExtensionFailureDto::Unavailable)
+    }
+}
+
+pub fn select_damaged_extension(
+    session_id: u64,
+    panel: u64,
+    name: String,
+) -> Result<ExtensionDiscardDto, ExtensionFailureDto> {
+    #[cfg(feature = "installed-extensions")]
+    return host::damaged(session_id, panel, Some(&name));
+    #[cfg(not(feature = "installed-extensions"))]
+    {
+        let _ = (session_id, panel, name);
+        Err(ExtensionFailureDto::Unavailable)
+    }
+}
+
+/// Issue one decision only when the library has a single installed copy.
 pub fn extension_settings(session_id: u64, panel: u64) -> Result<u64, ExtensionFailureDto> {
     #[cfg(feature = "installed-extensions")]
     return host::settings(session_id, panel);
@@ -612,7 +733,7 @@ pub fn review_extension_settings(
     panel: u64,
 ) -> Result<Option<ExtensionSettingsDto>, ExtensionFailureDto> {
     #[cfg(feature = "installed-extensions")]
-    return host::review_settings(session_id, panel);
+    return host::review_settings(session_id, panel, None);
     #[cfg(not(feature = "installed-extensions"))]
     {
         let _ = (session_id, panel);
@@ -627,7 +748,7 @@ pub fn review_damaged_extension(
     panel: u64,
 ) -> Result<ExtensionDiscardDto, ExtensionFailureDto> {
     #[cfg(feature = "installed-extensions")]
-    return host::damaged(session_id, panel);
+    return host::damaged(session_id, panel, None);
     #[cfg(not(feature = "installed-extensions"))]
     {
         let _ = (session_id, panel);

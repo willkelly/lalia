@@ -320,6 +320,7 @@ Future<void> run() async {
   // By player: it plays, and Flutter has a picture past 1.3 s of it.
   final shows = <int, Completer<void>>{};
   final changes = <int, Completer<int>>{};
+  final finishes = <int, Completer<int>>{};
   final started = <int, int>{};
   var advanced = false;
   var startUs = 0;
@@ -337,6 +338,7 @@ Future<void> run() async {
       }) {
         if (id != 1) {
           if (name == 'aligned' && rev == 1) changes[id]?.complete(ms);
+          if (name == 'ended' && rev == 1) finishes[id]?.complete(ms);
           // A reused texture can still report the preceding film's picture.
           if (name == 'aligned') started[id] = us;
           final shown = data['displayed_ns'];
@@ -475,7 +477,8 @@ Future<void> run() async {
       'duration_ms': int ms,
       'audio': String audio,
     }) {
-      check((ms - 4000).abs() < 100, 'bad $name duration: $ms');
+      final length = name.endsWith('.m2ts') ? 16000 : 4000;
+      check((ms - length).abs() < 100, 'bad $name duration: $ms');
       if (name == unheard) {
         check(
           audio == 'none' &&
@@ -496,6 +499,18 @@ Future<void> run() async {
           audio == 'available' || audio == 'silent',
           'missing audio for $name: $result',
         );
+        if (name.endsWith('.m2ts')) {
+          final format = '${result['track_1_format']}';
+          final correct = name.contains('tagged')
+              ? format.startsWith('AC-3 (')
+              : name.contains('AC3')
+              ? format == 'AC-3 / E-AC-3'
+              : format.startsWith('DTS');
+          check(
+            result['sound'] == 1 && correct,
+            'wrong sound for $name: $result',
+          );
+        }
       }
       texture.value = picture;
     } else {
@@ -520,6 +535,54 @@ Future<void> run() async {
     stdout.writeln('player_check: $name decoded');
   }
   var changing = 50;
+  // Matroska sends a gap before late sound. Its provisional format can
+  // differ from the first frame. A short track may have no frames left.
+  if (codecs.isNotEmpty) {
+    for (final name in ['late-ac3', 'late-eac3', 'short', 'change']) {
+      final id = changing++;
+      final short = name == 'short';
+      final sound = short ? 2 : 1;
+      final answer = await player.invokeMapMethod<Object?, Object?>('open', {
+        ...open(id),
+        'path': '$tmp/$name.mkv',
+        'sound': sound,
+      });
+      check(answer?['sound'] == sound, '$name: $answer');
+      final finish = finishes[id] = Completer<int>();
+      final arrived = changes[id] = Completer<int>();
+      final position = short ? 4800 : 0;
+      await command('target', {
+        ...target(1, position: position, play: true),
+        'player': id,
+      });
+      final ms = await arrived.future;
+      check((ms - position).abs() <= 100, '$name aligned at $ms ms');
+      final end = await finish.future;
+      check((end - 6000).abs() <= 100, '$name ended at $end ms');
+      await command('close', {'player': id});
+      stdout.writeln('player_check: $name.mkv played to the end');
+    }
+  }
+  for (final name in codecs.where((name) => name.endsWith('-AC3-DTS.m2ts'))) {
+    final id = changing++;
+    final answer = await player.invokeMapMethod<Object?, Object?>('open', {
+      ...open(id),
+      'path': '$tmp/$name',
+      'sound': 2,
+    });
+    check(
+      answer?['tracks'] == 2 &&
+          answer?['sound'] == 2 &&
+          answer?['track_1_format'] == 'AC-3 / E-AC-3' &&
+          '${answer?['track_2_format']}'.contains('DTS'),
+      'missing second sound for $name: $answer',
+    );
+    final arrived = changes[id] = Completer<int>();
+    await command('target', {...target(1, position: 1000), 'player': id});
+    final ms = await arrived.future;
+    check((ms - 1000).abs() <= 100, '$name aligned at $ms ms');
+    await command('close', {'player': id});
+  }
   for (final name
       in Platform.environment['LALIA_TRACKS']?.split('\n') ?? <String>[]) {
     for (final (args, selected) in [
@@ -555,6 +618,23 @@ Future<void> run() async {
       check((ms - 1000).abs() <= 100, '$name $args: aligned at $ms ms');
       await command('close', {'player': id});
     }
+  }
+  final vc1 = Platform.environment['LALIA_REFUSED_VC1'];
+  if (vc1 != null) {
+    final watch = Stopwatch()..start();
+    await reject(
+      'open',
+      {...open(42), 'path': '$tmp/$vc1'},
+      'unsupported',
+      'VC-1',
+    );
+    check(watch.elapsed.inSeconds < 2, 'slow refusal of $vc1');
+    stdout.writeln('player_check: refused $vc1 by name');
+  }
+  final m2ts = Platform.environment['LALIA_REFUSED_TRANSPORT'];
+  if (m2ts != null) {
+    await reject('open', {...open(41), 'path': '$tmp/$m2ts'}, 'unsupported');
+    stdout.writeln('player_check: Guix refused $m2ts');
   }
   final refused = Platform.environment['LALIA_REFUSED'];
   if (refused != null) {

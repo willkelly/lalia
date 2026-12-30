@@ -1,9 +1,9 @@
 part of 'model.dart';
 
 /// One open conversation with its visit history: what a pane is.
-class Item {
-  Item(String chat) : visits = [chat], cursor = 0;
-  Item._(this.visits, this.cursor, this.last, this.weight);
+class LayoutItem {
+  LayoutItem(String chat) : visits = [chat], cursor = 0;
+  LayoutItem._(this.visits, this.cursor, this.last, this.weight);
 
   /// The conversations shown in this item, oldest first.
   final List<String> visits;
@@ -37,7 +37,7 @@ class Item {
     cursor += 1;
   }
 
-  Item copy() => Item._([...visits], cursor, last, weight)
+  LayoutItem copy() => LayoutItem._([...visits], cursor, last, weight)
     ..slot = slot
     .._waiting = _waiting;
 
@@ -62,16 +62,16 @@ enum ColumnWidth { automatic, half, wide, full }
 
 /// A column of the strip: one to [maxStack] items, one above the other.
 class Col {
-  Col(Item item) : items = [item];
+  Col(LayoutItem item) : items = [item];
   Col._(this.items, this.focus);
 
-  final List<Item> items;
+  final List<LayoutItem> items;
   ColumnWidth width = ColumnWidth.automatic;
 
   /// The position in [items] of the item that has, or last had, focus.
   int focus = 0;
 
-  Item get item => items[focus];
+  LayoutItem get item => items[focus];
 
   Col copy() => Col._([for (final i in items) i.copy()], focus)..width = width;
 
@@ -151,17 +151,25 @@ extension RestartPanes on UiState {
         _restoring != null) {
       return null;
     }
-    final visible = visibleItems.toSet();
+    final kept = _kept;
+    final columns = kept.spaces[kept.space].columnsFor(kept.fit);
+    final positions = trial?._original.positions;
+    PaneAnchor? anchor(String id) {
+      if (positions != null) {
+        final here = positions[id];
+        return here != null && !here.end ? here.anchor : null;
+      }
+      return conv(id).atEnd ? null : anchors[id] ?? conv(id).restoreAnchor;
+    }
+
     final panes = <SavedPane>[], saved = <String>{};
     var column = 0;
-    for (final col in visibleColumns) {
-      final items = col.items
-          .where(
-            (i) =>
-                visible.contains(i) &&
-                comesBack(i.chat) &&
-                saved.add(_savedPane(i.chat)),
-          )
+    for (final col in columns) {
+      final visible = kept.fit == 1 || heights(col, kept.lines) == null
+          ? [col.item]
+          : col.items;
+      final items = visible
+          .where((i) => comesBack(i.chat) && saved.add(_savedPane(i.chat)))
           .toList();
       if (items.isEmpty) continue;
       final selected = items.contains(col.item) ? col.item : items.first;
@@ -172,15 +180,13 @@ extension RestartPanes on UiState {
           column: column,
           weight: item.weight,
           selected: item == selected,
-          anchor: conv(chat).atEnd
-              ? null
-              : anchors[chat] ?? conv(chat).restoreAnchor,
+          anchor: anchor(chat),
         ));
       }
       column++;
     }
     if (panes.isEmpty || panes.length > 32) return null;
-    final active = activeChat == null ? null : _savedPane(activeChat!);
+    final active = keptChat == null ? null : _savedPane(keptChat!);
     return PaneLayout(
       active != null && panes.any((p) => p.chat == active)
           ? active
@@ -204,7 +210,7 @@ void _restorePanes(UiState s, {String? keepFocus}) {
       if (s.mayComeBack(pane.chat)) waiting.add(pane.chat);
       continue;
     }
-    final item = Item(pane.chat)..weight = pane.weight;
+    final item = LayoutItem(pane.chat)..weight = pane.weight;
     if (previous != pane.column) {
       strip.columns.add(Col(item));
       previous = pane.column;
@@ -289,11 +295,11 @@ void _select(UiState s, String id, {required bool beside}) {
   }
   final item = s.activeItem;
   if (item == null) {
-    sp.columns.add(Col(Item(id)));
+    sp.columns.add(Col(LayoutItem(id)));
   } else if (!beside) {
     item.visit(id);
   } else {
-    sp.columns.insert(sp.focus + 1, Col(Item(id)));
+    sp.columns.insert(sp.focus + 1, Col(LayoutItem(id)));
     if (sp.column!.width == ColumnWidth.full) {
       sp.column!.width = ColumnWidth.half;
     }
@@ -362,7 +368,7 @@ Col _takeColumn(Space sp, int i) {
 
 /// Takes the item at [at] out of its column.  The items left behind
 /// fill the column, and a column left empty goes.
-Item _takeItem(UiState s, Place at) {
+LayoutItem _takeItem(UiState s, Place at) {
   final sp = s.spaces[at.space];
   final column = sp.columns[at.column];
   final item = column.items[at.item]..weight = 1;
@@ -651,6 +657,8 @@ void _layoutEvent(UiState s, LayoutEvent event) {
       _focus(s, event.chat);
     case UseLayout():
       _useLayout(s, event);
+    case EndLayoutTrial():
+      _endTrial(s, event.trial, keep: event.keep);
     case UndoLayout():
       _undoLayout(s);
     case ResetLayout():

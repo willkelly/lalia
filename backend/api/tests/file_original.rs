@@ -117,12 +117,21 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
         Folder,
         Nothing,
     }
+    let reason = |disk| match disk {
+        Disk::Photo(_) => "This file has changed.",
+        Disk::Folder => "This file cannot be read.",
+        Disk::Nothing => "This file is no longer there.",
+    };
     let mut disk = [Disk::Nothing; 3];
     let mut waits: Vec<Waits> = Vec::new();
     let mut posts = 0;
+    let mut notes = Vec::new();
     for _ in 0..tc.draw(gs::integers::<usize>().min_value(3).max_value(14)) {
         let deed = below(&tc, if waits.is_empty() { 2 } else { 12 });
-        tc.note(&format!("{deed} {disk:?} {waits:?}"));
+        let note = format!("{deed} {disk:?} {waits:?}");
+        tc.note(&note);
+        // An intermittent failure may never reach the replay that prints notes.
+        notes.push(note);
         let a = open.0;
         match deed {
             0 | 1 => {
@@ -157,12 +166,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                 } else {
                     // The content decides, and then the original is forgotten.
                     let error = format!("{:?}", done.unwrap_err());
-                    let said = match disk[w.file] {
-                        Disk::Photo(_) => "This file has changed.",
-                        Disk::Folder => "This file cannot be read.",
-                        Disk::Nothing => "This file is no longer there.",
-                    };
-                    assert!(error.contains(said), "{error}");
+                    assert!(error.contains(reason(disk[w.file])), "{error}");
                     assert!(!error.contains(".png"), "the path is not said: {error}");
                     w.known = false;
                 }
@@ -197,24 +201,36 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                 let node = session_node(a).unwrap();
                 let readable = disk[w.file] == Disk::Photo(w.place);
                 let number = w.number;
-                rt.block_on(async {
+                let answers = rt.block_on(async {
                     let removed = async {
                         if leaves {
                             node.remove_draft_file(number).await.unwrap();
                         }
                     };
-                    let (_, (), _) = tokio::join!(
+                    let (one, (), two) = tokio::join!(
                         node.use_original(number, first),
                         removed,
                         node.use_original(number, last),
                     );
+                    [one, two]
                 });
-                for original in [first, last] {
-                    if w.known && w.original != original {
-                        if !original || readable {
-                            w.original = original;
+                notes.push(format!(
+                    "draft {number}: {first} then {last}, leaves={leaves}: {answers:?}"
+                ));
+                for (original, answer) in [first, last].into_iter().zip(answers) {
+                    if w.known && !w.original && original && !readable {
+                        // Removal can win before the read starts.
+                        if let Err(error) = answer {
+                            let said = reason(disk[w.file]);
+                            assert!(error.to_string().starts_with(said), "{notes:#?}");
                         } else {
-                            w.known = false;
+                            assert!(leaves, "{notes:#?}");
+                        }
+                        w.known = false;
+                    } else {
+                        assert!(answer.is_ok(), "{notes:#?}");
+                        if w.known {
+                            w.original = original;
                         }
                     }
                 }
@@ -273,7 +289,7 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                 (w.number, w.hash(), Some(place), w.known)
             })
             .collect();
-        assert_eq!(seen, expected);
+        assert_eq!(seen, expected, "{notes:#?}");
     }
     drop(open);
     assert_eq!(left(dir.path()), Vec::<PathBuf>::new());

@@ -8,7 +8,7 @@ use lalia_contract::{
     checked_stamp, decode_default_item_key, default_item_key,
 };
 use lalia_proto::chat::{
-    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, Poll, RETIRED_KINDS,
+    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, Poll, PostLabel, RETIRED_KINDS,
     ReactionState, poll_understood,
 };
 use lalia_proto::files::clean_name;
@@ -72,11 +72,14 @@ pub struct ChatItemData {
     /// The names are as the sender wrote them. Clean them before use.
     #[n(9)]
     pub files: Vec<AttachmentRef>,
+    #[n(10)]
+    pub label: PostLabel,
 }
 
 /// Pure in-memory fold state for one Chat message item (never saved to SQLite).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatItemState {
+    pub label: PostLabel,
     pub target: MessageRef,
     pub creator: AuthorId,
     pub post_stamp: i64,
@@ -165,6 +168,7 @@ impl std::fmt::Display for ChatRefuse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatCommand {
     Post {
+        label: PostLabel,
         text: String,
         reply_to: Option<MessageRef>,
         /// The original time of an imported message. A native post has none.
@@ -231,6 +235,8 @@ struct PostFingerprintBody<'a> {
     // 4 was the name of a mirrored writer. No command ever had one.
     #[n(5)]
     poll: &'a Option<Poll>,
+    #[n(32)]
+    label: &'a PostLabel,
 }
 
 #[derive(Encode)]
@@ -296,7 +302,7 @@ impl FeatureDef for ChatFeature {
     type Command = ChatCommand;
     type Refuse = ChatRefuse;
     const LABEL: FeatureLabel = FeatureLabel::Chat;
-    const VIEW_VERSION: u32 = 0x6068e2c3;
+    const VIEW_VERSION: u32 = 0x19e7fd5f;
     const REDUCTION: Option<ReductionPlan<Self::Decoded>> = Some(ReductionPlan {
         roles: &[
             Reduction::Identity,
@@ -382,6 +388,7 @@ impl FeatureDef for ChatFeature {
     fn start(create: Option<&ItemEntry<'_, Self::Decoded>>) -> Option<Self::State> {
         let entry = create?;
         let Some(ChatPayload::Post {
+            label,
             posted_time_ms,
             text,
             reply_to,
@@ -400,6 +407,11 @@ impl FeatureDef for ChatFeature {
         let mirrored = matches!(entry.author, AuthorId::Device(_));
         let kept = origin.clone().filter(|_| mirrored);
         Some(ChatItemState {
+            label: if mirrored || origin.is_some() {
+                PostLabel::default()
+            } else {
+                label.clone()
+            },
             target: MessageRef {
                 device: entry.device,
                 event_id: entry.event_id,
@@ -554,6 +566,11 @@ impl FeatureDef for ChatFeature {
             .map(|(k, s)| (k.clone(), s.iter().copied().collect()))
             .collect();
         let data = encode(&ChatItemData {
+            label: if state.edited || state.deleted {
+                PostLabel::default()
+            } else {
+                state.label.clone()
+            },
             author: state.creator,
             edited: state.edited,
             reactions,
@@ -667,6 +684,7 @@ impl FeatureDef for ChatFeature {
     fn command_fingerprint(cmd: &Self::Command) -> Result<Vec<u8>, Self::Refuse> {
         match cmd {
             ChatCommand::Post {
+                label,
                 text,
                 reply_to: _,
                 requested_ms: _,
@@ -675,6 +693,7 @@ impl FeatureDef for ChatFeature {
                 mentioned_member_ids: _,
                 poll,
             } => encode(&PostFingerprintBody {
+                label,
                 text,
                 attachments,
                 link_preview,
@@ -728,6 +747,7 @@ impl FeatureDef for ChatFeature {
         let act = context.actor;
         let payload = match cmd {
             ChatCommand::Post {
+                label,
                 text,
                 reply_to,
                 requested_ms: _,
@@ -746,6 +766,7 @@ impl FeatureDef for ChatFeature {
                     reply => *reply,
                 };
                 ChatPayload::Post {
+                    label: label.clone(),
                     posted_time_ms: context.stamp_ms,
                     text: text.clone(),
                     reply_to: reply_ref,
@@ -770,6 +791,7 @@ impl FeatureDef for ChatFeature {
                     return DecideResult::Refuse(ChatRefuse::NotABridge);
                 }
                 ChatPayload::Post {
+                    label: PostLabel::default(),
                     posted_time_ms: context.stamp_ms,
                     text: text.clone(),
                     reply_to: *reply_to,

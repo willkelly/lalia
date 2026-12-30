@@ -339,6 +339,7 @@ void main() {
     Snapshot? read(int show, [List<WriterNameDto>? names]) {
       final event = SessionFrameReceived(
         SessionFrameDto(
+          extensionRuns: const [],
           number: BigInt.from(++number),
           showNumber: BigInt.from(show),
           stateRev: BigInt.one,
@@ -417,6 +418,7 @@ void main() {
             ];
             return SessionFrameReceived(
               SessionFrameDto(
+                extensionRuns: const [],
                 number: BigInt.one,
                 folders: noFolders,
                 folderViews: const [],
@@ -455,6 +457,7 @@ void main() {
             final evHex = '99' * 16;
             return SessionFrameReceived(
               SessionFrameDto(
+                extensionRuns: const [],
                 number: BigInt.one,
                 folders: noFolders,
                 folderViews: const [],
@@ -567,6 +570,7 @@ void main() {
         state,
         SessionFrameReceived(
           SessionFrameDto(
+            extensionRuns: const [],
             number: BigInt.from(number),
             showNumber: BigInt.zero,
             stateRev: BigInt.from(number),
@@ -663,6 +667,7 @@ void main() {
           }
         }
         return SessionFrameDto(
+          extensionRuns: const [],
           number: BigInt.one,
           folders: noFolders,
           folderViews: const [],
@@ -958,6 +963,7 @@ void main() {
         state,
         SessionFrameReceived(
           SessionFrameDto(
+            extensionRuns: const [],
             number: BigInt.one,
             folders: noFolders,
             folderViews: const [],
@@ -2548,6 +2554,7 @@ void main() {
       state,
       SessionFrameReceived(
         SessionFrameDto(
+          extensionRuns: const [],
           number: BigInt.one,
           folders: noFolders,
           folderViews: const [],

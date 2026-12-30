@@ -7,7 +7,11 @@
 #include <vector>
 
 namespace subtitles {
-enum class Format { unknown, srt, webvtt, mp4, ass, ssa };
+enum class Format { unknown, srt, webvtt, mp4, ass, ssa, pgs, vobsub };
+
+inline bool bitmap(Format format) {
+  return format == Format::pgs || format == Format::vobsub;
+}
 
 struct Fonts {
   std::string fallback;  // Absolute path to the public asset.
@@ -21,6 +25,7 @@ class Text {
  public:
   static std::unique_ptr<Text> open(Format format, const std::string& header,
                                     const Fonts& fonts);
+  static std::unique_ptr<Text> script(std::string bytes, const Fonts& fonts);
   virtual ~Text() = default;
   virtual bool add(const std::string& bytes, int64_t start_ms,
                    int64_t length_ms) = 0;

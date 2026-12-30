@@ -26,13 +26,26 @@ std::unique_ptr<PlayerScreen> make_film_screen();
 // before returning, even if the window has closed and post returns false.
 using LaliaPlayerPost = bool (*)(const uint8_t* bytes, size_t size);
 
+// Borrowed only during start, except for the three core entry points.
+struct LaliaReadingFace {
+  const char* bytes;
+  size_t size;
+};
+struct LaliaPlayerSubtitles {
+  decltype(&lalia_film_subtitles_through) lookup;
+  decltype(&lalia_subtitle_file) file;
+  decltype(&lalia_subtitle_dvd) dvd;
+  const LaliaReadingFace* faces;
+  size_t count;
+};
+
 // Once, on the window thread. Copies the absolute UTF-8 EXE directory.
 // Use the same MSVC STL and dynamic runtime configuration as voice_worker.
 // On success keep both modules, the callbacks and the bus alive until exit.
 // No callback can follow a failed start.
 LALIA_PLAYER_EXPORT bool lalia_player_start_windows(
     LaliaPlayerPost post, LaliaTakeFilmStream take, const char* folder,
-    MediaBus* bus);
+    MediaBus* bus, const LaliaPlayerSubtitles* subtitles);
 
 // From that same thread. The player copies the standard-codec map and
 // processes calls in order, including the runner's private sleep command.

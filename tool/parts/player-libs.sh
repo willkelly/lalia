@@ -1,10 +1,10 @@
 #!/bin/bash
 # Fills PREFIX with GStreamer's own packages for Windows and macOS, without
-# installing them, and with the source of Rubber Band.
+# installing them, and with the sources of Rubber Band and the subtitle renderer.
 #
 #     tool/parts/player-libs.sh PREFIX
 #
-# Made of: tool/fetch.py
+# Made of: tool/fetch.py tool/parts/renderer.sh tool/parts/media-plugins.sh tool/parts/bluray-dts.patch
 set -euo pipefail
 mkdir -p "$1"
 prefix=$(cd "$1" && pwd)
@@ -64,3 +64,5 @@ esac
 # We link only the shared ones, and what is kept should be small.
 find "$prefix/lib" "$prefix/bin" -type f \( -name '*.a' -o -name '*.pdb' \) -delete
 "$prefix/bin/pkg-config" --modversion gstreamer-1.0
+bash "$(dirname "$0")/renderer.sh" "$prefix"
+bash "$(dirname "$0")/media-plugins.sh" "$prefix"

@@ -7,16 +7,28 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `decode`, `decode`, `decode`, `encode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `decode`, `decode`, `decode`, `encode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+
+/// Keep the answer on the submitting call. Other windows observing the
+/// same grant receive its phase changes, never this window's private text.
+Future<ExtensionAnswerDto?> submitExtensionCommand({
+  required BigInt sessionId,
+  required ExtensionSubmissionDto request,
+}) => RustLib.instance.api.crateApiExtensionWindowSubmitExtensionCommand(
+  sessionId: sessionId,
+  request: request,
+);
 
 /// A restored pane can be visible before there is a worker instance.
 /// This asks the host to check its own saved choice; it grants no rights.
 Future<void> resumeExtension({
   required BigInt sessionId,
-  required String key,
+  required BigInt exposure,
+  required List<String> keys,
 }) => RustLib.instance.api.crateApiExtensionWindowResumeExtension(
   sessionId: sessionId,
-  key: key,
+  exposure: exposure,
+  keys: keys,
 );
 
 /// None withdraws the exposure, including on close. Later reports win
@@ -150,7 +162,36 @@ Future<ExtensionCopyDto> installExtension({
   choices: choices,
 );
 
-/// Issue one decision for the installed signed example. No activation.
+/// List slots without creating any decision or launching any worker.
+Future<List<ExtensionSlotDto>> extensionLibrary({
+  required BigInt sessionId,
+  required BigInt panel,
+}) => RustLib.instance.api.crateApiExtensionWindowExtensionLibrary(
+  sessionId: sessionId,
+  panel: panel,
+);
+
+Future<ExtensionSettingsDto> selectExtensionSettings({
+  required BigInt sessionId,
+  required BigInt panel,
+  required ExtensionCopyDto copy,
+}) => RustLib.instance.api.crateApiExtensionWindowSelectExtensionSettings(
+  sessionId: sessionId,
+  panel: panel,
+  copy: copy,
+);
+
+Future<ExtensionDiscardDto> selectDamagedExtension({
+  required BigInt sessionId,
+  required BigInt panel,
+  required String name,
+}) => RustLib.instance.api.crateApiExtensionWindowSelectDamagedExtension(
+  sessionId: sessionId,
+  panel: panel,
+  name: name,
+);
+
+/// Issue one decision only when the library has a single installed copy.
 Future<BigInt> extensionSettings({
   required BigInt sessionId,
   required BigInt panel,
@@ -247,6 +288,32 @@ class ExtensionActionDto {
           list == other.list &&
           text == other.text &&
           checked == other.checked;
+}
+
+class ExtensionAnswerDto {
+  final String title;
+  final List<String> lines;
+
+  /// None for a private card, false for a refused frozen post.
+  final bool? posted;
+
+  const ExtensionAnswerDto({
+    required this.title,
+    required this.lines,
+    this.posted,
+  });
+
+  @override
+  int get hashCode => title.hashCode ^ lines.hashCode ^ posted.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionAnswerDto &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          lines == other.lines &&
+          posted == other.posted;
 }
 
 enum ExtensionCalendarActionDto {
@@ -379,6 +446,8 @@ class ExtensionChoicesDto {
   final bool pane;
   final ExtensionSourcesDto? sources;
   final ExtensionDatedAccessDto? dated;
+  final bool? submit;
+  final bool postAnswer;
   final int spaceMb;
   final bool on_;
 
@@ -389,6 +458,8 @@ class ExtensionChoicesDto {
     required this.pane,
     this.sources,
     this.dated,
+    this.submit,
+    required this.postAnswer,
     required this.spaceMb,
     required this.on_,
   });
@@ -401,6 +472,8 @@ class ExtensionChoicesDto {
       pane.hashCode ^
       sources.hashCode ^
       dated.hashCode ^
+      submit.hashCode ^
+      postAnswer.hashCode ^
       spaceMb.hashCode ^
       on_.hashCode;
 
@@ -415,6 +488,8 @@ class ExtensionChoicesDto {
           pane == other.pane &&
           sources == other.sources &&
           dated == other.dated &&
+          submit == other.submit &&
+          postAnswer == other.postAnswer &&
           spaceMb == other.spaceMb &&
           on_ == other.on_;
 }
@@ -431,6 +506,8 @@ class ExtensionCopyDto {
   /// Exactly what the verified package requests, before review.
   final ExtensionSourcesDto? sources;
   final ExtensionDatedAccessDto? dated;
+  final String? command;
+  final bool requestsPost;
 
   const ExtensionCopyDto({
     required this.name,
@@ -440,6 +517,8 @@ class ExtensionCopyDto {
     this.pane,
     this.sources,
     this.dated,
+    this.command,
+    required this.requestsPost,
   });
 
   @override
@@ -450,7 +529,9 @@ class ExtensionCopyDto {
       bytes.hashCode ^
       pane.hashCode ^
       sources.hashCode ^
-      dated.hashCode;
+      dated.hashCode ^
+      command.hashCode ^
+      requestsPost.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -463,7 +544,9 @@ class ExtensionCopyDto {
           bytes == other.bytes &&
           pane == other.pane &&
           sources == other.sources &&
-          dated == other.dated;
+          dated == other.dated &&
+          command == other.command &&
+          requestsPost == other.requestsPost;
 }
 
 enum ExtensionDamageDto { invalid, wrongName, tooLarge, unreadable }
@@ -742,6 +825,32 @@ class ExtensionFieldDto {
           mandatory == other.mandatory;
 }
 
+/// The list is complete. An omitted run reuses the acknowledged view
+/// with the same instance and revision. A lost frame forces a full view.
+class ExtensionFrameDto {
+  final BigInt instance;
+  final BigInt revision;
+  final ExtensionRunDto? run;
+
+  const ExtensionFrameDto({
+    required this.instance,
+    required this.revision,
+    this.run,
+  });
+
+  @override
+  int get hashCode => instance.hashCode ^ revision.hashCode ^ run.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionFrameDto &&
+          runtimeType == other.runtimeType &&
+          instance == other.instance &&
+          revision == other.revision &&
+          run == other.run;
+}
+
 class ExtensionLeafDto {
   final ExtensionRoleDto role;
   final int key;
@@ -844,6 +953,7 @@ enum ExtensionPhaseDto {
   failed,
   waitingHistory,
   waitingOpen,
+  waitingCapacity,
 }
 
 class ExtensionRemovalDto {
@@ -907,9 +1017,11 @@ class ExtensionReviewDto {
 
 enum ExtensionRoleDto { text, button, checkbox, field }
 
-/// Complete on every frame. Item IDs refer only to that frame's ordinary
+/// Item IDs refer only to that frame's ordinary
 /// Chat page, including rows omitted because the app already has them.
 class ExtensionRunDto {
+  /// Stable through displacement, never reused for a new grant.
+  final BigInt grant;
   final BigInt instance;
   final ExtensionCopyDto copy;
   final ExtensionChoicesDto choices;
@@ -920,6 +1032,7 @@ class ExtensionRunDto {
   final ExtensionDrawingDto? drawing;
 
   const ExtensionRunDto({
+    required this.grant,
     required this.instance,
     required this.copy,
     required this.choices,
@@ -932,6 +1045,7 @@ class ExtensionRunDto {
 
   @override
   int get hashCode =>
+      grant.hashCode ^
       instance.hashCode ^
       copy.hashCode ^
       choices.hashCode ^
@@ -946,6 +1060,7 @@ class ExtensionRunDto {
       identical(this, other) ||
       other is ExtensionRunDto &&
           runtimeType == other.runtimeType &&
+          grant == other.grant &&
           instance == other.instance &&
           copy == other.copy &&
           choices == other.choices &&
@@ -998,6 +1113,36 @@ class ExtensionSettingsDto {
           totalBytes == other.totalBytes &&
           decision == other.decision;
 }
+
+class ExtensionSlotDto {
+  final String name;
+  final ExtensionSlotStateDto state;
+  final ExtensionCopyDto? installed;
+  final ExtensionDamageDto? damage;
+
+  const ExtensionSlotDto({
+    required this.name,
+    required this.state,
+    this.installed,
+    this.damage,
+  });
+
+  @override
+  int get hashCode =>
+      name.hashCode ^ state.hashCode ^ installed.hashCode ^ damage.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionSlotDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          state == other.state &&
+          installed == other.installed &&
+          damage == other.damage;
+}
+
+enum ExtensionSlotStateDto { ready, damaged, unavailable }
 
 class ExtensionSourcesDto {
   final bool people;
@@ -1063,6 +1208,61 @@ enum ExtensionStopDto {
   tooSlow,
   accessLost,
   saveFailed,
+}
+
+/// The window and monotonically increasing submission identify a local
+/// request, including withdrawal if bridge calls arrive out of order.
+class ExtensionSubmissionDto {
+  final String window;
+  final BigInt submission;
+  final BigInt grant;
+  final ExtensionCopyDto copy;
+  final String channel;
+
+  /// Confirm the choice displayed at Submit, never grant it here.
+  final bool postAnswer;
+
+  /// Reuse only this window's frozen answer, without calling the guest.
+  final bool retry;
+
+  /// None withdraws this submission. An empty argument is still a request.
+  final String? argument;
+
+  const ExtensionSubmissionDto({
+    required this.window,
+    required this.submission,
+    required this.grant,
+    required this.copy,
+    required this.channel,
+    required this.postAnswer,
+    required this.retry,
+    this.argument,
+  });
+
+  @override
+  int get hashCode =>
+      window.hashCode ^
+      submission.hashCode ^
+      grant.hashCode ^
+      copy.hashCode ^
+      channel.hashCode ^
+      postAnswer.hashCode ^
+      retry.hashCode ^
+      argument.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ExtensionSubmissionDto &&
+          runtimeType == other.runtimeType &&
+          window == other.window &&
+          submission == other.submission &&
+          grant == other.grant &&
+          copy == other.copy &&
+          channel == other.channel &&
+          postAnswer == other.postAnswer &&
+          retry == other.retry &&
+          argument == other.argument;
 }
 
 class ExtensionUnreadableEventDto {

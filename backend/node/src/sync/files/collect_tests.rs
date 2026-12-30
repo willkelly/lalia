@@ -191,6 +191,40 @@ async fn history(tc: &TestCase) -> Option<(bool, bool, bool, Again)> {
     Some((large, of_hashes, cut, again))
 }
 
+/// A draft can come and go before either change has been shown. Seeing the
+/// same empty table again does not mean the intervening read has finished.
+#[tokio::test]
+async fn files_loaded_waits_for_changes_that_cancel_each_other() {
+    use n0_future::future::poll_once;
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    node.files_ready().await.unwrap();
+    node.files_rest().await.unwrap();
+    let gate = node.files.probe.table_gate.lock().await;
+    let chat = AudienceId::from_bytes([1; 32]);
+    let number = node.next_draft_file().await.unwrap();
+    let name = "note.txt".into();
+    let bytes = b"a pasted file".to_vec();
+    node.add_draft_picture(number, chat, FeatureLabel::Chat, name, bytes)
+        .await
+        .unwrap();
+    node.files.stop("no room");
+    let mut added = std::pin::pin!(node.files_loaded());
+    assert!(poll_once(&mut added).await.is_none());
+    node.files.go_on();
+    node.remove_draft_file(number).await.unwrap();
+    assert!(node.file_table().unwrap().is_empty());
+    assert!(node.files(&[chat]).is_empty());
+    let mut removed = std::pin::pin!(node.files_loaded());
+    assert!(poll_once(&mut removed).await.is_none());
+    drop(gate);
+    removed.await.unwrap();
+    added.await.unwrap();
+    assert!(node.files(&[chat]).is_empty());
+    node.shutdown().await.unwrap();
+}
+
 /// A message with a file waits until the store has been looked at. The
 /// device can close or the database can fail before that.
 #[tokio::test]
@@ -262,6 +296,7 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
                 base_fingerprint: None,
                 explicit_event_id: None,
                 command: ChatCommand::Post {
+                    label: Default::default(),
                     text: "one".into(),
                     reply_to: None,
                     requested_ms: None,
@@ -361,6 +396,7 @@ async fn an_open_film_that_is_deleted_or_barred_lets_the_store_rest() {
                 base_fingerprint: None,
                 explicit_event_id: None,
                 command: ChatCommand::Post {
+                    label: Default::default(),
                     text: "two".into(),
                     reply_to: None,
                     requested_ms: None,

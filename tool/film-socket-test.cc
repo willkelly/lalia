@@ -8,6 +8,25 @@
 #include <vector>
 
 namespace {
+void transport() {
+  guint8 bytes[392]{};
+  for (auto i : {4, 196, 388}) {
+    bytes[i] = 0x47;
+    bytes[i + 3] = 0x10;
+  }
+  assert(FilmStream::m2ts(bytes, sizeof(bytes)));
+  assert(!FilmStream::m2ts(bytes, sizeof(bytes) - 1));
+  for (auto i : {4, 196, 388}) {
+    bytes[i] = 0;
+    assert(!FilmStream::m2ts(bytes, sizeof(bytes)));
+    bytes[i] = 0x47;
+    bytes[i + 3] = 0xc0;
+    assert(!FilmStream::m2ts(bytes, sizeof(bytes)));
+    bytes[i + 3] = 0x30;
+  }
+  assert(FilmStream::m2ts(bytes, sizeof(bytes)));
+}
+
 void question(int core, guint64 offset, guint32 length) {
   guint8 bytes[12];
   // The cancellation is sent synchronously from the flush callback.
@@ -73,6 +92,7 @@ void pulls(int core, std::unique_ptr<FilmStream> socket) {
 }  // namespace
 
 int main() {
+  transport();
   gst_init(nullptr, nullptr);
   g_autoptr(GMainContext) context = g_main_context_new();
   g_main_context_push_thread_default(context);
@@ -87,11 +107,13 @@ int main() {
       ++calls;
     });
     assert(source && g_source_get_context(source) == context);
-    question(core, 0, 12);
-    give(core, "abcd", 4);
+    std::vector<guint8> header(sizeof(film->header), 42);
+    header.back() = 17;
+    question(core, 0, header.size());
+    give(core, header.data(), 4);
     assert(g_main_context_iteration(context, FALSE));
     assert(!calls && (fcntl(pair[1], F_GETFL) & O_NONBLOCK));
-    give(core, "efghijkl", 8);
+    give(core, header.data() + 4, header.size() - 4);
     if (cancel) {
       g_source_destroy(source);
       film->interrupt();
@@ -100,7 +122,7 @@ int main() {
       assert(!calls);
     } else {
       assert(g_main_context_iteration(context, FALSE));
-      assert(calls == 1 && !std::memcmp(film->header, "abcdefghijkl", 12));
+      assert(calls == 1 && !std::memcmp(film->header, header.data(), header.size()));
       assert(!(fcntl(pair[1], F_GETFL) & O_NONBLOCK));
       pulls(core, std::move(film));
     }

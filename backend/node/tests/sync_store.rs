@@ -208,6 +208,7 @@ impl Post {
         stamp: i64,
     ) -> Self {
         let payload = ChatPayload::Post {
+            label: Default::default(),
             posted_time_ms: stamp,
             text: format!("post {sequence}"),
             reply_to: None,

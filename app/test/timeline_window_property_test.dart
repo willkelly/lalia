@@ -116,6 +116,7 @@ class Screen {
   void deliver(Answer answer, {List<WindowDto>? windows}) => apply(
     SessionFrameReceived(
       SessionFrameDto(
+        extensionRuns: const [],
         reading: const [],
         number: BigInt.from(++_frames),
         folders: noFolders,

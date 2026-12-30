@@ -43,9 +43,14 @@ Main and High with B-frames, but not interlaced, 10-bit, 4:2:2 or 4:4:4
 films. If no decoder is there, or OpenH264 cannot open the film, the
 player fails with `decoder`, and the app names the packages to install.
 
-A package never does that: it brings every module in
-[gst-plugins.txt](../app/linux/runner/gst-plugins.txt), loads those and no
-others, and fails with `package` if one is missing. A build with
+The Ubuntu pack brings the `vc1` decoder and every module in
+[gst-plugins.txt](../app/linux/runner/gst-plugins.txt). The Guix build
+omits `mpegtsdemux` and `videoparsersbad`.
+VC-1 in `.m2ts` or `.mts` is unsupported: the parser cannot turn start-code
+streams into what the decoder takes. In MKV the Ubuntu player handles VC-1
+with or without the ASF binding byte. The Guix build refuses transport streams.
+Each pack loads only its listed
+modules and fails with `package` if one is missing. A build with
 `LALIA_PLUGINS_BESIDE=1` loads them from `lib/gstreamer-1.0` beside the program, wherever that lies. They need
 libavcodec, libavformat, libavfilter and libavutil with the decoders `h264`,
 `hevc`, `mpeg4`, `mpeg2video`, `aac`, `ac3`, `eac3`, `dca`, `truehd`, `flac`,

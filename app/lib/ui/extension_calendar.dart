@@ -117,7 +117,7 @@ class _EventDraft {
 }
 
 mixin _Calendar on _PaneState {
-  (String, BigInt) get _slot => (widget.pane.id, widget.run.instance);
+  (String, BigInt) get _slot => (widget.pane.id, widget.run.grant);
   _EventDraft? get _draft => widget.pane.drafts._events[_slot];
   ExtensionDrawingDto? _warning;
   (String, String?)? _remove;

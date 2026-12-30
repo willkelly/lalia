@@ -25,6 +25,7 @@ pub struct Input {
 
 #[derive(PartialEq, Eq)]
 pub struct Message {
+    pub label: lalia_proto::chat::PostLabel,
     pub author: AuthorId,
     pub stamp: i64,
     pub shown: i64,
@@ -126,6 +127,7 @@ pub fn mirrored_files(origin: &Origin) -> Vec<AttachmentRef> {
 impl From<&Message> for super::sql::Visible {
     fn from(m: &Message) -> Self {
         Self {
+            label: m.label.clone(),
             author: m.author,
             stamp: m.stamp,
             place: m.stamp,
@@ -600,6 +602,7 @@ pub fn view(facts: &Facts) -> View {
         }
         match payload {
             ChatPayload::Post {
+                label,
                 posted_time_ms: stamp,
                 text,
                 reply_to: parent,
@@ -622,6 +625,11 @@ pub fn view(facts: &Facts) -> View {
                 rows.insert(
                     (chat, key),
                     Some(Message {
+                        label: if outside || claimed {
+                            Default::default()
+                        } else {
+                            label
+                        },
                         author: f.author,
                         stamp,
                         chain: stamp,
@@ -680,6 +688,7 @@ pub fn view(facts: &Facts) -> View {
                 let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
                 m.chain = m.chain.max(f.stamp_ms);
                 if !m.withdrawn {
+                    m.label = Default::default();
                     m.text = text;
                     m.newer[1] = link_preview.is_some() || half_edit(&f.payload_cbor);
                     match &mut m.origin {
@@ -704,6 +713,7 @@ pub fn view(facts: &Facts) -> View {
             }
             ChatPayload::Withdraw { target, .. } => {
                 let m = rows.get_mut(&(chat, target)).unwrap().as_mut().unwrap();
+                m.label = Default::default();
                 m.chain = m.chain.max(f.stamp_ms);
                 m.withdrawn = true;
             }

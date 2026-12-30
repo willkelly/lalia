@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert' show base64Encode;
 import 'dart:ffi';
 import 'dart:io';
 
@@ -13,6 +14,7 @@ import 'extensions.dart';
 import 'frb/api.dart';
 import 'frb/api/files.dart';
 import 'frb/api/search.dart';
+import 'frb/api/subtitles.dart';
 import 'frb/api/voice.dart';
 import 'frb/api/folders.dart';
 import 'frb/frb_generated.dart';
@@ -28,6 +30,7 @@ import 'app_sound.dart';
 import 'share.dart';
 import 'service.dart';
 import 'service_io.dart';
+import 'subtitle_files.dart' show SubtitleFiles, SubtitleStore;
 import 'voice.dart';
 import 'voice_runner.dart';
 import 'shared_folders.dart';
@@ -290,7 +293,17 @@ Map<int, ChosenFile> _choices(
 SessionFrameDto _whole(SessionFrameDto now, SessionFrameDto? before) =>
     SessionFrameDto(
       number: now.number,
-      extensionRun: now.extensionRun,
+      extensionRuns: [
+        for (final frame in now.extensionRuns)
+          if (frame.run != null)
+            frame
+          else
+            before!.extensionRuns.singleWhere(
+              (old) =>
+                  old.instance == frame.instance &&
+                  old.revision == frame.revision,
+            ),
+      ],
       showNumber: now.showNumber,
       stateRev: now.stateRev,
       mentionHistory: now.mentionHistory,
@@ -562,89 +575,116 @@ String _downloads() {
   return [home, 'Downloads', 'Lalia'].join(Platform.pathSeparator);
 }
 
+// The same public key representation as the signed installation header.
+String _publisher(List<int> package) {
+  const kind = 'ssh-ed25519';
+  final key = [
+    0,
+    0,
+    0,
+    kind.length,
+    ...kind.codeUnits,
+    0,
+    0,
+    0,
+    32,
+    ...package.take(32),
+  ];
+  return '$kind ${base64Encode(key)}';
+}
+
 /// The chat screens have no rows for notes, settings and folders.
-Row? _rowOf(Item item, String chat, String Function(String hex) uiChat) =>
-    switch (item) {
-      NoteItem() || SettingItem() => null,
-      NotShownItem(:final head) => Row(
-        chat: chat,
-        id: head.id,
-        author: '',
-        text: '',
-        ts: head.place.toInt(),
-        place: head.at,
-        status: 'received',
-        gap: head.status.name,
+Row? _rowOf(
+  Item item,
+  String chat,
+  String Function(String hex) uiChat, {
+  bool search = false,
+}) => switch (item) {
+  NoteItem() || SettingItem() => null,
+  NotShownItem(:final head) => Row(
+    chat: chat,
+    id: head.id,
+    author: '',
+    text: '',
+    ts: head.place.toInt(),
+    place: head.at,
+    status: 'received',
+    gap: head.status.name,
+  ),
+  ChatItem(:final head, :final body) => Row(
+    chat: chat,
+    id: (head.clientId ?? '').isEmpty ? head.id : head.clientId!,
+    eventId: head.id,
+    author: head.mine ? localMember : head.authorDeviceHex,
+    text: body.text,
+    channels: {for (final c in body.channels) c.sign: uiChat(c.chatIdHex)},
+    replyEvent: body.replyTo,
+    namesMe: body.namesMe,
+    mentionedMemberIds: body.mentionedMemberIds,
+    mentionVersion: body.mentionVersion?.toInt(),
+    answersMe: body.answersMe,
+    // The author's own clock. The order comes from `place` alone.
+    ts: body.postedMs.toInt(),
+    place: head.at,
+    edited: body.edited,
+    newer: body.newer,
+    textNewer: body.textNewer,
+    canErase: body.canErase && head.mine,
+    commandPackage: switch (body.commandPackage) {
+      final bytes? when !search && !body.edited && bytes.length > 32 => (
+        name: String.fromCharCodes(bytes.skip(32)),
+        publisher: _publisher(bytes),
       ),
-      ChatItem(:final head, :final body) => Row(
-        chat: chat,
-        id: (head.clientId ?? '').isEmpty ? head.id : head.clientId!,
-        eventId: head.id,
-        author: head.mine ? localMember : head.authorDeviceHex,
-        text: body.text,
-        channels: {for (final c in body.channels) c.sign: uiChat(c.chatIdHex)},
-        replyEvent: body.replyTo,
-        namesMe: body.namesMe,
-        mentionedMemberIds: body.mentionedMemberIds,
-        mentionVersion: body.mentionVersion?.toInt(),
-        answersMe: body.answersMe,
-        // The author's own clock. The order comes from `place` alone.
-        ts: body.postedMs.toInt(),
-        place: head.at,
-        edited: body.edited,
-        newer: body.newer,
-        textNewer: body.textNewer,
-        canErase: body.canErase && head.mine,
-        outside: switch (body.outside) {
-          final o? => Outside(
-            writerId: o.writerId,
-            name: o.name,
-            program: o.program,
-            event: o.event,
-            words: o.words,
-            stickers: o.stickers,
-            files: o.files,
-            title: o.title,
-          ),
-          null => null,
-        },
-        files: [for (final f in body.files) _named(f)],
-        gap: head.status == RowStatusDto.deleted ? 'deleted' : null,
-        status: switch (head.delivered) {
-          true => 'sent',
-          false => 'sending',
-          null => head.mine ? 'checking' : 'received',
-        },
-        peer: head.delivered == true,
-        reactions: {
-          for (final rx in body.reactions)
-            rx.emoji: Reaction(
-              members: [
-                for (final ep in rx.memberEndpoints)
-                  ep == 'local' ? localMember : ep,
-              ],
-              pending: false,
-            ),
-        },
-        poll: switch (body.poll) {
-          final poll? => Poll(
-            choices: poll.choices,
-            most: poll.most,
-            votes: {
-              for (final vote in poll.votes)
-                vote.memberEndpoint == 'local'
-                        ? localMember
-                        : vote.memberEndpoint:
-                    vote.choices,
-            },
-            closed: poll.closed,
-            seen: poll.seen,
-            newer: poll.newer,
-          ),
-          null => null,
-        },
+      _ => null,
+    },
+    outside: switch (body.outside) {
+      final o? => Outside(
+        writerId: o.writerId,
+        name: o.name,
+        program: o.program,
+        event: o.event,
+        words: o.words,
+        stickers: o.stickers,
+        files: o.files,
+        title: o.title,
       ),
-    };
+      null => null,
+    },
+    files: [for (final f in body.files) _named(f)],
+    gap: head.status == RowStatusDto.deleted ? 'deleted' : null,
+    status: switch (head.delivered) {
+      true => 'sent',
+      false => 'sending',
+      null => head.mine ? 'checking' : 'received',
+    },
+    peer: head.delivered == true,
+    reactions: {
+      for (final rx in body.reactions)
+        rx.emoji: Reaction(
+          members: [
+            for (final ep in rx.memberEndpoints)
+              ep == 'local' ? localMember : ep,
+          ],
+          pending: false,
+        ),
+    },
+    poll: switch (body.poll) {
+      final poll? => Poll(
+        choices: poll.choices,
+        most: poll.most,
+        votes: {
+          for (final vote in poll.votes)
+            vote.memberEndpoint == 'local' ? localMember : vote.memberEndpoint:
+                vote.choices,
+        },
+        closed: poll.closed,
+        seen: poll.seen,
+        newer: poll.newer,
+      ),
+      null => null,
+    },
+  ),
+};
 
 /// Pure exhaustive reducer over `FrbAdapterPhase × FrbAdapterEvent` (zero wildcards).
 (FrbAdapterState, Snapshot?) stepFrbAdapter(
@@ -1171,7 +1211,9 @@ class FrbCore
         DraftStore,
         ExtensionHost,
         PictureStore,
+        PostedFiles,
         FilmStore,
+        SubtitleStore,
         FileRoom,
         NotesCore,
         NoteIo,
@@ -1812,6 +1854,7 @@ class FrbCore
     itemOf(FeatureDto.chat, hit.row),
     _state.toUiChatId(hit.chatIdHex),
     _state.toUiChatId,
+    search: true,
   );
 
   @override
@@ -1984,6 +2027,44 @@ class FrbCore
     );
     if (found == null) return null;
     return (width: found.width, height: found.height, rgba: found.rgba);
+  }
+
+  @override
+  Future<Uint8List?> postedBytes(FileUse post) => doPostedBytes(
+    sessionId: opened.sessionId,
+    key: _fileKey((post.chat, post.item, post.part)),
+    file: _reference(post.file),
+  );
+
+  @override
+  SubtitleFiles subtitlesFor(PostedFilm film) {
+    final sessionId = opened.sessionId;
+    final id = doPrepareSubtitles(sessionId: sessionId, key: _fileKey(film));
+    return (
+      opening: id,
+      list: () => doSubtitleFiles(sessionId: sessionId, id: id),
+      choose: (number, local) => doChooseSubtitle(
+        sessionId: sessionId,
+        id: id,
+        number: number,
+        local: local,
+      ),
+      streams: (revision) =>
+          doSubtitleStreams(sessionId: sessionId, id: id, revision: revision),
+      pictures: (revision, wanted) => doSubtitlePictures(
+        sessionId: sessionId,
+        id: id,
+        revision: revision,
+        wanted: wanted,
+      ),
+      next: (revision, known) => doSubtitleState(
+        sessionId: sessionId,
+        id: id,
+        revision: revision,
+        known: known,
+      ),
+      close: () => dropSubtitles(sessionId: sessionId, id: id),
+    );
   }
 
   @override

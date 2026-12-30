@@ -1750,6 +1750,7 @@ impl<F: Reader, M> Feature for Adapter<F, M> {
                 if let Some(messages) = &messages {
                     let m = messages[&(a, id)].as_ref().unwrap();
                     let data: lalia_node::ChatItemData = decode(&view.data).unwrap();
+                    assert_eq!(data.label, m.label);
                     assert_eq!(data.mentions_me, m.mentions.contains(&local));
                     let edit = m
                         .edit_mentions

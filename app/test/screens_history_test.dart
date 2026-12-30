@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest/hegeltest.dart'
     show HegelStopTest, TestCase, booleans, integers;
+import 'package:lalia/ui/model.dart' show OpenPoll, PollDialog;
 
 import 'support/channel_gestures.dart';
 import 'support/chat_gestures.dart';
@@ -54,7 +55,7 @@ void main() {
     final red = _shortest();
     await checkProperty(
       (tc) => _saysWhatNobodyAwaits(() async {
-        final world = _Directed(tc, tester, const [], Seen());
+        final world = _Directed(tc, tester, const [ChatGestures()], Seen());
         await _play(
           world,
           most: 0,
@@ -66,6 +67,12 @@ void main() {
       testCases: 1,
     );
   }, variant: _desktop);
+
+  testWidgets(
+    'Use a posted layout, Undo, lose access or leave before the answer',
+    usePostedLayout,
+    variant: _desktop,
+  );
 
   testWidgets(
     'a chat disappears from a shared layout while it is open',
@@ -222,6 +229,7 @@ final _desktop = TargetPlatformVariant.only(TargetPlatform.linux);
       const ExtensionGestures(),
       voice,
       FilmGestures(voice),
+      SideGestures(),
     ],
     () async => workers.close(),
   );
@@ -300,16 +308,50 @@ class _Directed extends World {
     await link();
   }
 
+  /// Called away over a poll, then straight back to its chat before the
+  /// next comparison. A spoiler stays open only if its pane stayed open.
+  Future<void> calledOverPoll({required bool beside}) async {
+    final general = window.chat, dm = chats.singleWhere(isPrivate);
+    final line = ownLines(window).single;
+    await changeAt(other, line, other.held.text(line)!, '||secret|| or not');
+    await quiet();
+    if (beside) {
+      await window.open(dm, beside: true);
+      await quiet();
+    }
+    await perform(window, 'open a spoiler by a click');
+    compare();
+    expect(window.page(general).last, contains('Hide secret'));
+    window.store.dispatch(OpenPoll(general));
+    await tester.pumpAndSettle();
+    expect(window.store.state.dialog, isA<PollDialog>());
+    await window.called(dm);
+    window.held.open(dm);
+    expect(window.store.state.dialog, isNull);
+    expect(window.store.state.activeChat, dm);
+    expect(window.store.state.isOpen(general), beside);
+    await window.open(general);
+    await quiet();
+    compare();
+    expect(
+      window.page(general).last,
+      contains(beside ? 'Hide secret' : 'Spoiler'),
+    );
+  }
+
   Future<void> leaveFilm({required bool keep}) async {
     final films = features.whereType<FilmGestures>().single;
     if (other.chat != window.chat) await other.open(window.chat);
     await quiet();
     await perform(other, 'post a film');
     await restart(window, dies: true);
+    await SideGestures.use(this);
     await perform(window, 'watch together');
     expect(window.core.opening, hasLength(1));
+    await perform(window, foldPeople);
     if (keep) await films.getFilm(window);
     await perform(window, 'join voice');
+    await perform(window, foldPeople);
     // End the open offline. Only an explicit Get survives the restart.
     await restart(window, dies: true);
     compare();
@@ -352,6 +394,9 @@ Future<int> _play(
       steps++;
       world.compare();
     }
+    for (final sides in features.whereType<SideGestures>()) {
+      await sides.finish(world);
+    }
     // A history cannot finish on the allowance for an outstanding open.
     if ([world.window, world.other].any((d) => d.core.opening.isNotEmpty)) {
       expect(world.linked, isFalse);
@@ -387,6 +432,24 @@ void _shows(String name, int seed, {required bool all}) {
       // The usual rounds have missed both of these. Prove each on both
       // devices before drawing, without moving the seeds of the batches.
       if (all) {
+        await checkProperty(
+          (tc) => _saysWhatNobodyAwaits(() async {
+            for (final beside in [false, true]) {
+              final world = _Directed(tc, tester, const [
+                ChatGestures(),
+                SpoilerGestures(),
+              ], Seen());
+              await _play(
+                world,
+                most: 0,
+                red: red,
+                first: () => world.calledOverPoll(beside: beside),
+              );
+            }
+          }),
+          testCases: 1,
+          seed: _fixed,
+        );
         await checkProperty(
           (tc) => _saysWhatNobodyAwaits(() async {
             for (final window in [true, false]) {

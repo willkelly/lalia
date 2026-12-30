@@ -1,5 +1,6 @@
 //! One precompiled component, one request at a time. The host can discard the
 //! process at any point. No diagnostics from the guest on the wire.
+mod budget;
 #[path = "../pipe.rs"]
 mod pipe;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
@@ -81,6 +82,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     sandbox::enter()?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
+    output.write_all(b"A")?;
+    output.flush()?;
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
     let size = u32::from_le_bytes(size);
@@ -143,7 +146,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn stop(code: i32) -> ! {
+    // Never allocate, format diagnostics or acquire stream locks here.
+    #[cfg(unix)]
+    unsafe {
+        libc::_exit(code)
+    }
+    #[cfg(windows)]
+    sandbox::stop(code)
+}
+
+fn silent_panics() {
+    std::panic::set_hook(Box::new(|_| stop(82)));
+}
+
 fn main() -> std::process::ExitCode {
+    silent_panics();
+    #[cfg(target_os = "macos")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--probe")
+    {
+        stop(0);
+    }
     // Diagnostics from a parser can contain the input.
     match run() {
         Ok(()) => std::process::ExitCode::SUCCESS,

@@ -103,6 +103,7 @@ fn offer(chat: AudienceId, own_after: Option<u64>) -> Option<Offer> {
 
 fn text(text: &str, requested_ms: Option<i64>) -> ChatCommand {
     ChatCommand::Post {
+        label: Default::default(),
         text: text.into(),
         reply_to: None,
         requested_ms,

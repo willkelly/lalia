@@ -16,3 +16,5 @@ libgstopus.so
 libgstavi.so
 libgstaudioparsers.so
 libgstlibav.so
+libgstmpegtsdemux.so
+libgstvideoparsersbad.so

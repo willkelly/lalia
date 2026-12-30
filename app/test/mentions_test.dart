@@ -1,6 +1,14 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart' show FontWeight, Scrollable, Text;
+import 'package:flutter/material.dart'
+    show
+        FocusManager,
+        FocusNode,
+        FontWeight,
+        InkWell,
+        Scrollable,
+        Text,
+        TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/devices.dart' show NetworkDevice;
@@ -116,6 +124,7 @@ class _Core extends Staged implements MentionsCore {
     int? history,
     int marks = 0,
     List<Row>? rows,
+    List<Chat> chats = const [generalChannel],
     String network = '9',
     bool denied = false,
     int? seq,
@@ -155,7 +164,7 @@ class _Core extends Staged implements MentionsCore {
             }),
         },
         defaultChat: _chat,
-        chats: const [generalChannel],
+        chats: chats,
         rows: rows ?? [_reply, _named],
         extensions: {
           'mention_revision': revision ?? n,
@@ -331,6 +340,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(hit.hitTestable(), findsOneWidget);
     expect(store.state.conv(_chat).jump, isNull);
+    final top = tester.getTopLeft(hit).dy;
+    for (final button in ['fold-files', 'show-files']) {
+      await click(tester, byId(button));
+      await tester.pumpAndSettle();
+      expect(hit.hitTestable(), findsOneWidget);
+      expect(tester.getTopLeft(hit).dy, closeTo(top, 1));
+      expect(store.state.conv(_chat).atEnd, isFalse);
+    }
     core.frame(2, rows: [_reply]);
     await tester.pumpAndSettle();
     expect(file, findsNothing);
@@ -409,6 +426,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(byId('layout-mentions'), findsOneWidget);
       expect(byId('layout-files'), findsOneWidget);
+      await click(tester, byId('fold-files'));
+      await tester.pumpAndSettle();
+      expect(byId('show-files'), findsOneWidget);
+      expect(byId('layout-files'), findsNothing);
+      await click(tester, byId('show-files'));
+      await tester.pumpAndSettle();
+      expect(byId('layout-files'), findsOneWidget);
       expect(byId('mention-message:$_chat:${hit.id}'), findsOneWidget);
       expect(core.seen, isEmpty);
       store.dispatch(const OpenMentions());
@@ -423,6 +447,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(byId('mention-message:$_chat:${hit.id}'), findsNothing);
       expect(find.text('Choose a chat to see its files.'), findsOneWidget);
+      await click(tester, byId('fold-mentions'));
+      await tester.pumpAndSettle();
+      expect(byId('show-mentions'), findsOneWidget);
+      expect(core.closed, hasLength(1));
+      expect(store.state.mentionsView, isNull);
       tester.view.physicalSize = const Size(320, 640);
       await tester.pumpAndSettle();
       expect(core.closed, hasLength(1));
@@ -455,11 +484,98 @@ void main() {
         lessThan(tester.getTopLeft(byId('layout-people')).dx),
       );
       await tester.runAsync(() => picture(tester, 'chosen-1280'));
+      final open = tester.getSize(pane(_chat)).width;
+      final people = tester.getSize(byId('layout-people')).width;
+      final keyboard = tester.widget<TextField>(composer(_chat)).focusNode!;
+      final fold = byId('fold-people');
+      final show = byId('show-people');
+      InkWell button(Finder at) => tester.widget<InkWell>(
+        find.descendant(of: at, matching: find.byType(InkWell)),
+      );
+      Future<void> tabTo(Finder at) async {
+        final seen = <FocusNode?>{};
+        while (!button(at).focusNode!.hasPrimaryFocus) {
+          expect(
+            seen.add(FocusManager.instance.primaryFocus),
+            isTrue,
+            reason: 'Tab must reach $at',
+          );
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+        }
+      }
+
+      await tabTo(fold);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(byId('layout-people'), findsNothing);
+      expect(FocusManager.instance.primaryFocus, same(keyboard));
+      expect(byHint('Show people'), findsOneWidget);
+      expect(tester.getSemantics(show).label, 'Show people');
+      final strip = tester.getSize(show);
+      expect(strip.width, inInclusiveRange(40, 60));
+      expect(strip.height, greaterThan(400));
+      expect(
+        tester.getSize(pane(_chat)).width,
+        closeTo(open + people - strip.width, 0.1),
+      );
+      await tester.runAsync(() => picture(tester, 'chosen-folded'));
+      // At 800 the two open sides would leave under 400 for the chat.
+      tester.view.physicalSize = const Size(800, 800);
+      await tester.pumpAndSettle();
+      expect(byId('sidebar'), findsOneWidget);
+      expect(show, findsOneWidget);
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
+      await tabTo(show);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(button(fold).focusNode!.hasPrimaryFocus, isTrue);
+      await click(tester, fold);
+      await tester.pumpAndSettle();
+      await click(tester, byId('fold-chat-list'));
+      await tester.pumpAndSettle();
+      expect(byId('sidebar'), findsNothing);
+      expect(byHint('Conversations'), findsNothing);
+      expect(byId('show-chat-list'), findsOneWidget);
+      await tester.runAsync(() => picture(tester, 'chosen-both'));
       tester.view.physicalSize = const Size(320, 640);
       await tester.pumpAndSettle();
       expect(byId('layout-people'), findsNothing);
+      expect(show, findsNothing);
       expect(byHint('Conversations'), findsWidgets);
       await tester.runAsync(() => picture(tester, 'chosen-320'));
+      await click(tester, byHint('Conversations').first);
+      await tester.pumpAndSettle();
+      expect(byId('settings'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(1280, 800);
+      await tester.pumpAndSettle();
+      await tester.tapAt(tester.getBottomLeft(show) + const Offset(8, -12));
+      await tester.pumpAndSettle();
+      expect(byId('layout-people'), findsOneWidget);
+      await click(tester, byId('show-chat-list'));
+      await tester.pumpAndSettle();
+      expect(byId('settings'), findsOneWidget);
+      expect(store.state.activeChat, _chat);
+      store.dispatch(
+        UseLayout(
+          LayoutPreview(
+            store.state,
+            layout([current, 'people']),
+            choices: {0: null},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final empty = store.state.activeChat!;
+      expect(composer(empty), findsNothing);
+      await tabTo(fold);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(button(show).focusNode!.hasPrimaryFocus, isTrue);
+      expect(store.state.activeChat, empty);
     },
   );
   for (final width in [1100, 320]) {
@@ -715,6 +831,25 @@ void main() {
     core.frame(1);
     core.counts[1]!.complete(100);
     await tester.pumpAndSettle();
+    store.dispatch(
+      UseLayout(
+        LayoutPreview(
+          store.state,
+          layout([
+            {'part': 'chat-list', 'collapsed': true},
+            current,
+            {'part': 'mentions', 'collapsed': true},
+          ]),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSemantics(byId('show-mentions')).label,
+      'Show mentions, 99+ unread',
+    );
+    expect(find.text('99+'), findsOneWidget);
+    expect(core.pages, isEmpty);
     core.frame(2, history: 1);
     expect(core.counts.keys, [1]);
     core.frame(3, history: 1, marks: 1);
@@ -724,10 +859,49 @@ void main() {
     core.frame(4, history: 1, marks: 1);
     core.counts[4]!.complete(100);
     await tester.pumpAndSettle();
-    core.frame(5, history: 2, marks: 1);
+
+    // Count a new post in Dev but not one in a quiet channel.
+    core.frame(
+      5,
+      history: 2,
+      marks: 1,
+      chats: const [
+        generalChannel,
+        Chat(id: '#dev', name: 'Dev', kind: 'channel'),
+        Chat(
+          id: '#quiet',
+          name: 'Quiet',
+          kind: 'channel',
+          alert: AlertLevel.nothing,
+        ),
+      ],
+      rows: [
+        _reply,
+        _named,
+        for (final chat in ['#dev', '#quiet'])
+          Row(
+            chat: chat,
+            id: 'new',
+            author: 'mira',
+            text: 'News',
+            status: 'received',
+          ),
+      ],
+    );
     core.counts[5]!.complete(0);
     await tester.pumpAndSettle();
     expect(store.state.unreadMentions, 0);
+    expect(tester.getSemantics(byId('show-mentions')).label, 'Show mentions');
+    expect(
+      tester.getSemantics(byId('show-chat-list')).label,
+      'Show chat list, 1 unread',
+    );
+    // Losing the channels clears their counts immediately.
+    core.frame(6, history: 2, marks: 1);
+    expect(store.state.unreadMentions, isNull);
+    core.counts[6]!.complete(0);
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(byId('show-chat-list')).label, 'Show chat list');
   });
 
   testWidgets('late counts and pages cannot restore a stale preview', (

@@ -2,6 +2,22 @@
 //! first instruction. Refuse direct execution outside an AppContainer.
 use win_custody::{Process, ProcessAccess};
 
+pub fn stop(code: i32) -> ! {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn TerminateProcess(process: *mut c_void, code: u32) -> i32;
+    }
+    // SAFETY: the pseudo-handle denotes this process and needs no close.
+    // Terminating ourselves is synchronous. Never run exit handlers in
+    // the global allocator, even if the call unexpectedly returns.
+    unsafe {
+        TerminateProcess(GetCurrentProcess(), code as u32);
+    }
+    std::process::abort()
+}
+
 pub fn enter() -> Result<(), Box<dyn std::error::Error>> {
     let worker = Process::open(std::process::id(), ProcessAccess::QueryLimited)?;
     if !worker.is_app_container()? {

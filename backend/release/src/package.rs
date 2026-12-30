@@ -24,6 +24,34 @@ pub enum Interface {
     Dated {
         save: bool,
     },
+    /// One submitted argument, optionally followed by a single random block.
+    Command(CommandWord),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CommandWord {
+    word: [u8; 32],
+    pub random_post: bool,
+}
+
+impl CommandWord {
+    pub fn new(word: &str) -> Result<Self, Invalid> {
+        if !valid_name(word) {
+            return Err(Invalid::Header);
+        }
+        let mut bytes = [0; 32];
+        bytes[..word.len()].copy_from_slice(word.as_bytes());
+        Ok(Self {
+            word: bytes,
+            random_post: false,
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.word)
+            .unwrap()
+            .trim_end_matches('\0')
+    }
 }
 
 /// A requested source includes names; the flag adds one optional value.
@@ -84,6 +112,13 @@ impl Interface {
             }
             Self::Dated { save: false } => ("lalia:panes/dated", "draw:home".into()),
             Self::Dated { save: true } => ("lalia:panes/dated", "draw:home+save".into()),
+            Self::Command(word) => {
+                let request = if word.random_post { "+random+post" } else { "" };
+                (
+                    "lalia:chat/command",
+                    format!("submit:{}{request}", word.as_str()),
+                )
+            }
             Self::Directory(sources) => {
                 let mut request = String::from("draw:home");
                 if let Some(presence) = sources.people() {
@@ -106,6 +141,13 @@ impl Interface {
     fn read(interface: &str, rights: &str) -> Result<Self, Invalid> {
         if interface == "lalia:panes/directory" {
             return Sources::read(rights).map(Self::Directory);
+        }
+        if interface == "lalia:chat/command" {
+            let word = rights.strip_prefix("submit:").ok_or(Invalid::Header)?;
+            let random = word.strip_suffix("+random+post");
+            let mut command = CommandWord::new(random.unwrap_or(word))?;
+            command.random_post = random.is_some();
+            return Ok(Self::Command(command));
         }
         [
             Self::Highlight,

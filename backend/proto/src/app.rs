@@ -88,13 +88,7 @@ pub fn read(payload: &[u8]) -> Read<'_> {
     }
     let parse = || {
         let package = Decoder::new(fields[2]?).bytes().ok()?;
-        let name = package.get(32..)?;
-        if !(1..=32).contains(&name.len())
-            || !name[0].is_ascii_lowercase()
-            || !name
-                .iter()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
-        {
+        if !crate::valid_package(package) {
             return None;
         }
         let root = if let Some(raw) = fields[6] {

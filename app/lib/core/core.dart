@@ -116,6 +116,11 @@ abstract interface class PictureStore implements Core {
   Future<Picture?> picture(NamedFile file, {required int side});
 }
 
+/// A small attachment from a visible message, without fetching or saving it.
+abstract interface class PostedFiles implements Core {
+  Future<Uint8List?> postedBytes(FileUse post);
+}
+
 /// A core that gives the player films that were posted.
 abstract interface class FilmStore implements Core {
   /// The file [part] of [item], once its first bytes are here. [closed] ends

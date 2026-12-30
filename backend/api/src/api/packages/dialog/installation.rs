@@ -23,7 +23,10 @@ impl Details {
                 "8ea1265f511a94cfaf2588e8a36d399dbe991e201b49d345b842a846c0e9dab9"
             }
             // Author kit packages have no installation pin in this build.
-            Interface::Named { .. } | Interface::Directory(_) | Interface::Dated { .. } => {
+            Interface::Command(_)
+            | Interface::Named { .. }
+            | Interface::Directory(_)
+            | Interface::Dated { .. } => {
                 return false;
             }
         };
@@ -38,7 +41,7 @@ impl Proposal {
                 && self
                     .current
                     .as_ref()
-                    .is_none_or(|old| old.name == new.name && old.publisher == new.publisher)
+                    .is_none_or(|old| old.package == new.package)
         })
     }
 }
@@ -92,15 +95,24 @@ impl ChangeError {
 }
 
 impl Dialog {
-    pub(crate) fn review_damage(&mut self, id: u64) -> io::Result<DamagedRemoval> {
+    pub(crate) fn review_damage(
+        &mut self,
+        id: u64,
+        selected: Option<&str>,
+    ) -> io::Result<DamagedRemoval> {
         self.revoke();
         let listing = self.status()?;
-        let [Slot::Damaged { name, .. }] = listing.slots.as_slice() else {
-            return Err(expired());
-        };
-        if listing.more || listing.unexpected {
+        if listing.more || listing.unexpected || selected.is_none() && listing.slots.len() != 1 {
             return Err(expired());
         }
+        let name = listing
+            .slots
+            .iter()
+            .find_map(|slot| match slot {
+                Slot::Damaged { name, .. } if selected.is_none_or(|n| n == name) => Some(name),
+                Slot::Installed(_) | Slot::Damaged { .. } | Slot::Unavailable(_) => None,
+            })
+            .ok_or_else(expired)?;
         let mut removal = self.library.damaged(name)?;
         removal.decision = Some(id);
         self.pending = Some(Pending::Discard(removal.clone()));
@@ -121,49 +133,16 @@ impl Dialog {
         Ok(expected.clone())
     }
 
-    /// The disposable trial has one grant. Never install a second runnable
-    /// example while it would be unreachable through Settings.
-    fn check_slot(&self, incoming: &Details) -> io::Result<()> {
-        let listing = self.library.status()?;
-        if listing.more || listing.slots.iter().any(|slot| {
-            matches!(slot, Slot::Installed(other) if other.name != incoming.name && other.pinned())
-        }) {
-            return Err(expired());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn settings(&mut self, id: u64) -> io::Result<Option<(Details, Option<u64>)>> {
+    pub(crate) fn settings(&mut self, id: u64, copy: &Details) -> Option<u64> {
         self.revoke();
-        let Some(copy) = self.installed_copy()? else {
-            return Ok(None);
-        };
-        let decision = copy.pinned().then(|| {
+        copy.pinned().then(|| {
             self.pending = Some(Pending::Settings(
                 id,
                 copy.clone(),
                 self.library.record_id(&copy.name),
             ));
             id
-        });
-        Ok(Some((copy, decision)))
-    }
-
-    pub(crate) fn installed_copy(&self) -> io::Result<Option<Details>> {
-        let listing = self.status()?;
-        let mut incomplete = listing.more || listing.unexpected;
-        let mut other = None;
-        for slot in listing.slots {
-            match slot {
-                Slot::Installed(copy) if copy.pinned() => return Ok(Some(copy)),
-                Slot::Installed(copy) => incomplete |= other.replace(copy).is_some(),
-                Slot::Damaged { .. } | Slot::Unavailable(_) => incomplete = true,
-            }
-        }
-        if incomplete {
-            return Err(expired());
-        }
-        Ok(other)
+        })
     }
 
     pub(crate) fn edit(&mut self, id: u64) -> io::Result<Edit> {
@@ -243,7 +222,9 @@ impl Dialog {
                 if package.pin != new.pin || !new.pinned() {
                     return Err(io::Error::other("only the supplied example can run").into());
                 }
-                self.check_slot(&new)?;
+                if self.library.status()?.more {
+                    return Err(expired().into());
+                }
                 self.library.destination(&package, new.pin, previous)?;
                 // Only the pending decision owns this identity. An old
                 // button retained by the caller cannot keep it alive.
@@ -311,9 +292,10 @@ impl Check {
         let package = self.review.details();
         let mut worker = match package.interface {
             Interface::Highlight => image.start(package.component),
-            Interface::Drawing | Interface::Directory(_) | Interface::Dated { .. } => {
-                image.drawing(package.component)
-            }
+            Interface::Drawing
+            | Interface::Command(_)
+            | Interface::Directory(_)
+            | Interface::Dated { .. } => image.drawing(package.component),
             Interface::Reducing | Interface::Named { .. } => image.reducing(package.component),
         }
         .map_err(|why| ChangeError::Check(io::Error::other(why)))?;
@@ -321,6 +303,12 @@ impl Check {
             Interface::Highlight => super::super::exercise(|text, names, answers, deadline| {
                 self.current()?;
                 worker.filter(text, names, answers, deadline)
+            }),
+            Interface::Command(_) => self.current().and_then(|()| {
+                let deadline = Instant::now() + Duration::from_millis(50);
+                super::runner::command::Request::new("", false)?
+                    .ask(|bytes| worker.draw(bytes, deadline))
+                    .map(|_| ())
             }),
             Interface::Directory(_) => self
                 .current()

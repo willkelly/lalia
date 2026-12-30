@@ -7,6 +7,7 @@ use lalia_node::{HmacSecretOutput, WindowRow};
 
 use super::files::*;
 use super::search::*;
+use super::subtitles::*;
 use super::voice::*;
 use super::*;
 
@@ -330,6 +331,95 @@ fn an_opened_chat_is_prepared_before_the_others() {
     close_session(sid).unwrap();
 }
 
+#[test]
+fn each_subtitle_opening_keeps_only_its_own_selection() {
+    use SubtitleStateDto as State;
+    use lalia_node::film::subtitles::{Format, read_text};
+    let dir = tempfile::tempdir().unwrap();
+    let session = create_profile(dir.path().to_str().unwrap().into(), "one".into(), true).unwrap();
+    let sid = session.session_id;
+    let chat = session.default_chat_id_hex;
+    let post = |name: &str, bytes: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let file = choose_file(sid, chat.clone(), path.to_str().unwrap().into(), false)
+            .unwrap()
+            .unwrap();
+        let files = looked(sid, vec![file]).unwrap();
+        do_send_post(sid, chat.clone(), name.into(), name.into(), None, files)
+            .unwrap()
+            .item
+            .unwrap()
+    };
+    let item = post("one.mkv", b"film");
+    let words = b"1\n00:00:01,000 --> 00:00:02,000\nShared\n";
+    post("one.en.srt", words);
+    let prepare = || {
+        do_prepare_subtitles(
+            sid,
+            FileKeyDto {
+                chat_id_hex: chat.clone(),
+                feature: FeatureDto::Chat,
+                item: item.clone(),
+                part: 0,
+            },
+        )
+        .unwrap()
+    };
+    let (a, b) = (prepare(), prepare());
+    assert_ne!(a, b);
+    let wait = |id, revision| {
+        let mut known = None;
+        loop {
+            let next = runtime()
+                .block_on(do_subtitle_state(sid, id, revision, known))
+                .unwrap();
+            if next != Some(State::Loading) {
+                return next;
+            }
+            known = next;
+        }
+    };
+    for id in [a, b] {
+        assert!(do_choose_subtitle(sid, id, 1, None).is_err());
+        let files = runtime().block_on(do_subtitle_files(sid, id)).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].label, "en");
+        assert!(do_choose_subtitle(sid, id, 2, None).is_err());
+        assert_eq!(do_choose_subtitle(sid, id, 1, None).unwrap(), 1);
+    }
+    drop_subtitles(sid, a);
+    assert_eq!(wait(a, 1), None);
+    assert!(subtitles::content(sid, a, 1).is_none());
+    assert_eq!(wait(b, 1), Some(State::Ready));
+    let held = subtitles::content(sid, b, 1).unwrap();
+    let local = dir.path().join("mine.SRT");
+    let choose =
+        || do_choose_subtitle(sid, b, 0, Some(vec![local.to_str().unwrap().into()])).unwrap();
+    assert_eq!(wait(b, choose()), Some(State::Unreadable));
+    assert!(subtitles::content(sid, b, 1).is_none());
+    let subtitles::Content::Text(_, text) = &*held else {
+        panic!()
+    };
+    assert_eq!(text, &read_text(Format::Srt, words).unwrap());
+    let mine = b"1\n00:00:03,000 --> 00:00:04,000\nLocal\n";
+    std::fs::write(&local, mine).unwrap();
+    let revision = choose();
+    assert_eq!(wait(b, revision), Some(State::Ready));
+    std::fs::remove_file(&local).unwrap();
+    let local = subtitles::content(sid, b, revision).unwrap();
+    let subtitles::Content::Text(_, text) = &*local else {
+        panic!()
+    };
+    assert_eq!(text, &read_text(Format::Srt, mine).unwrap());
+    do_choose_subtitle(sid, b, 0, None).unwrap();
+    assert_eq!(wait(b, revision), None);
+    assert!(subtitles::content(sid, b, revision).is_none());
+    assert!(do_choose_subtitle(sid, a, 1, None).is_err());
+    close_session(sid).unwrap();
+    drop_subtitles(sid, b);
+}
+
 fn said<T: std::fmt::Debug>(answer: Result<T, impl std::fmt::Debug>) -> String {
     format!("{answer:?}")
 }
@@ -611,8 +701,33 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ("do_want_file", said(wait(do_want_file(sid, key(), None)))),
         ("do_cancel_file", said(do_cancel_file(sid, key()))),
         ("do_file_name", said(rt.block_on(do_file_name(sid, key())))),
+        (
+            "do_posted_bytes",
+            said(rt.block_on(do_posted_bytes(sid, key(), named()))),
+        ),
         ("do_prepare_film", said(do_prepare_film(sid, key()))),
         ("do_film", said(rt.block_on(do_film(sid, 1)))),
+        (
+            "do_prepare_subtitles",
+            said(do_prepare_subtitles(sid, key())),
+        ),
+        (
+            "do_subtitle_files",
+            said(rt.block_on(do_subtitle_files(sid, 1))),
+        ),
+        (
+            "do_choose_subtitle",
+            said(do_choose_subtitle(sid, 1, 1, None)),
+        ),
+        (
+            "do_subtitle_state",
+            said(rt.block_on(do_subtitle_state(sid, 1, 1, None))),
+        ),
+        ("do_subtitle_streams", said(do_subtitle_streams(sid, 1, 1))),
+        (
+            "do_subtitle_pictures",
+            said(do_subtitle_pictures(sid, 1, 1, true)),
+        ),
         ("do_file_room", said(do_file_room(sid))),
         ("do_set_file_limit", said(do_set_file_limit(sid, None))),
         (
@@ -709,7 +824,9 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     assert!(other.is_empty(), "{other:#?}");
     // The native subtitle thread gets no data from an ended session.
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
-    assert!(files::film_subtitles(sid, 1, 0, 0).is_none());
+    assert!(files::film_subtitles(sid, 1, 0, 0, 0).is_none());
+    assert!(subtitles::content(sid, 1, 1).is_none());
+    drop_subtitles(sid, 1);
     let elsewhere = [
         // Asked above, and closing at the end.
         "next_frame",
@@ -727,6 +844,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         "do_film_gone",
         "do_film_load",
         "drop_film",
+        "drop_subtitles",
         // Reads the clock of this computer.
         "film_clock_us",
         // The sound of a session that is over has ended too.
@@ -738,7 +856,45 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     ];
     show_windows(sid, 2, Vec::new(), Vec::new()).unwrap();
     show_writer_names(sid, 1, vec!["1".into()]).unwrap();
-    extension_window::resume_extension(sid, "lists".into());
+    extension_window::resume_extension(sid, 1, vec!["lists".into()]);
+    extension_window::resume_extension(sid, 2, Vec::new());
+    assert!(matches!(
+        extension_window::extension_library(sid, 1),
+        Err(extension_window::ExtensionFailureDto::Unavailable)
+    ));
+    let copy = extension_window::ExtensionCopyDto {
+        name: "friends".into(),
+        publisher: "Ada".into(),
+        digest: "01".repeat(32),
+        bytes: 42,
+        pane: None,
+        sources: None,
+        dated: None,
+        command: None,
+        requests_post: false,
+    };
+    let request = extension_window::ExtensionSubmissionDto {
+        window: "window".into(),
+        submission: 1,
+        grant: 1,
+        copy: copy.clone(),
+        channel: "00".repeat(32),
+        argument: Some("3 km".into()),
+        post_answer: false,
+        retry: false,
+    };
+    assert!(matches!(
+        runtime().block_on(extension_window::submit_extension_command(sid, request)),
+        Err(extension_window::ExtensionFailureDto::Unavailable)
+    ));
+    assert!(matches!(
+        extension_window::select_extension_settings(sid, 1, copy),
+        Err(extension_window::ExtensionFailureDto::Unavailable)
+    ));
+    assert!(matches!(
+        extension_window::select_damaged_extension(sid, 1, "list".into()),
+        Err(extension_window::ExtensionFailureDto::Unavailable)
+    ));
     assert!(matches!(
         extension_window::review_damaged_extension(sid, 1),
         Err(extension_window::ExtensionFailureDto::Unavailable)
@@ -753,6 +909,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         include_str!("api.rs"),
         include_str!("api/search.rs"),
         include_str!("api/files.rs"),
+        include_str!("api/subtitles.rs"),
         include_str!("api/voice.rs"),
     ];
     let source = files.iter().flat_map(|f| f.split("\npub ").skip(1));
@@ -886,6 +1043,16 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
     )
     .unwrap();
     assert!(matches!(other.refusal, Some(RefusalKindDto::Conflict)));
+    // Even eight full lines with the longest label fit in one signed
+    // record. Its receipt cannot consume the separate unsent command.
+    let command = draft("", "unsent-command", "/roll 4d6", "");
+    save(id, std::slice::from_ref(&command)).unwrap();
+    let text = vec!["x".repeat(128); 8].join("\n");
+    let answer = commands::answer_command(text, &[b'x'; 64]).unwrap();
+    let result = run::<ChatFeature>(id, &chat, "roll".into(), answer).unwrap();
+    assert!(result.item.is_some() && result.refusal.is_none());
+    assert_eq!(actions(id), ["unsent-command"]);
+    save(id, &saved).unwrap();
     // Too much text is refused as a whole, and what was saved stays.
     let long = "x".repeat(4 << 20);
     save(id, &[draft("", "long", &long, "")]).unwrap_err();

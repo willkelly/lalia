@@ -11,6 +11,7 @@ import 'api/extension_window.dart';
 import 'api/files.dart';
 import 'api/folders.dart';
 import 'api/search.dart';
+import 'api/subtitles.dart';
 import 'api/voice.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -77,6 +78,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionActionDto dco_decode_box_autoadd_extension_action_dto(dynamic raw);
 
   @protected
+  ExtensionAnswerDto dco_decode_box_autoadd_extension_answer_dto(dynamic raw);
+
+  @protected
   ExtensionCalendarDto dco_decode_box_autoadd_extension_calendar_dto(
     dynamic raw,
   );
@@ -91,6 +95,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionCopyDto dco_decode_box_autoadd_extension_copy_dto(dynamic raw);
+
+  @protected
+  ExtensionDamageDto dco_decode_box_autoadd_extension_damage_dto(dynamic raw);
 
   @protected
   ExtensionDatedAccessDto dco_decode_box_autoadd_extension_dated_access_dto(
@@ -151,6 +158,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto dco_decode_box_autoadd_extension_stop_dto(dynamic raw);
+
+  @protected
+  ExtensionSubmissionDto dco_decode_box_autoadd_extension_submission_dto(
+    dynamic raw,
+  );
 
   @protected
   ExtensionViewDto dco_decode_box_autoadd_extension_view_dto(dynamic raw);
@@ -288,6 +300,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StreamDto dco_decode_box_autoadd_stream_dto(dynamic raw);
 
   @protected
+  SubtitleStateDto dco_decode_box_autoadd_subtitle_state_dto(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -346,6 +361,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionActionDto dco_decode_extension_action_dto(dynamic raw);
+
+  @protected
+  ExtensionAnswerDto dco_decode_extension_answer_dto(dynamic raw);
 
   @protected
   ExtensionCalendarActionDto dco_decode_extension_calendar_action_dto(
@@ -413,6 +431,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionFieldDto dco_decode_extension_field_dto(dynamic raw);
 
   @protected
+  ExtensionFrameDto dco_decode_extension_frame_dto(dynamic raw);
+
+  @protected
   ExtensionLeafDto dco_decode_extension_leaf_dto(dynamic raw);
 
   @protected
@@ -440,6 +461,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ExtensionSettingsDto dco_decode_extension_settings_dto(dynamic raw);
 
   @protected
+  ExtensionSlotDto dco_decode_extension_slot_dto(dynamic raw);
+
+  @protected
+  ExtensionSlotStateDto dco_decode_extension_slot_state_dto(dynamic raw);
+
+  @protected
   ExtensionSourcesDto dco_decode_extension_sources_dto(dynamic raw);
 
   @protected
@@ -450,6 +477,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto dco_decode_extension_stop_dto(dynamic raw);
+
+  @protected
+  ExtensionSubmissionDto dco_decode_extension_submission_dto(dynamic raw);
 
   @protected
   ExtensionUnreadableEventDto dco_decode_extension_unreadable_event_dto(
@@ -621,7 +651,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ExtensionFieldDto> dco_decode_list_extension_field_dto(dynamic raw);
 
   @protected
+  List<ExtensionFrameDto> dco_decode_list_extension_frame_dto(dynamic raw);
+
+  @protected
   List<ExtensionLeafDto> dco_decode_list_extension_leaf_dto(dynamic raw);
+
+  @protected
+  List<ExtensionSlotDto> dco_decode_list_extension_slot_dto(dynamic raw);
 
   @protected
   List<ExtensionStartDto> dco_decode_list_extension_start_dto(dynamic raw);
@@ -738,6 +774,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<StretchDto> dco_decode_list_stretch_dto(dynamic raw);
 
   @protected
+  List<SubtitleFileDto> dco_decode_list_subtitle_file_dto(dynamic raw);
+
+  @protected
+  List<SubtitleStreamDto> dco_decode_list_subtitle_stream_dto(dynamic raw);
+
+  @protected
   List<VoicePersonDto> dco_decode_list_voice_person_dto(dynamic raw);
 
   @protected
@@ -813,6 +855,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DraftFileDto? dco_decode_opt_box_autoadd_draft_file_dto(dynamic raw);
 
   @protected
+  ExtensionAnswerDto? dco_decode_opt_box_autoadd_extension_answer_dto(
+    dynamic raw,
+  );
+
+  @protected
   ExtensionCalendarDto? dco_decode_opt_box_autoadd_extension_calendar_dto(
     dynamic raw,
   );
@@ -824,6 +871,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionCopyDto? dco_decode_opt_box_autoadd_extension_copy_dto(dynamic raw);
+
+  @protected
+  ExtensionDamageDto? dco_decode_opt_box_autoadd_extension_damage_dto(
+    dynamic raw,
+  );
 
   @protected
   ExtensionDatedAccessDto?
@@ -1002,6 +1054,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StreamDto? dco_decode_opt_box_autoadd_stream_dto(dynamic raw);
 
   @protected
+  SubtitleStateDto? dco_decode_opt_box_autoadd_subtitle_state_dto(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -1149,6 +1204,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StretchDto dco_decode_stretch_dto(dynamic raw);
 
   @protected
+  SubtitleFileDto dco_decode_subtitle_file_dto(dynamic raw);
+
+  @protected
+  SubtitleStateDto dco_decode_subtitle_state_dto(dynamic raw);
+
+  @protected
+  SubtitleStreamDto dco_decode_subtitle_stream_dto(dynamic raw);
+
+  @protected
   int dco_decode_u_16(dynamic raw);
 
   @protected
@@ -1269,6 +1333,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionAnswerDto sse_decode_box_autoadd_extension_answer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionCalendarDto sse_decode_box_autoadd_extension_calendar_dto(
     SseDeserializer deserializer,
   );
@@ -1285,6 +1354,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionCopyDto sse_decode_box_autoadd_extension_copy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDamageDto sse_decode_box_autoadd_extension_damage_dto(
     SseDeserializer deserializer,
   );
 
@@ -1361,6 +1435,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto sse_decode_box_autoadd_extension_stop_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionSubmissionDto sse_decode_box_autoadd_extension_submission_dto(
     SseDeserializer deserializer,
   );
 
@@ -1550,6 +1629,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StreamDto sse_decode_box_autoadd_stream_dto(SseDeserializer deserializer);
 
   @protected
+  SubtitleStateDto sse_decode_box_autoadd_subtitle_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -1616,6 +1700,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionActionDto sse_decode_extension_action_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionAnswerDto sse_decode_extension_answer_dto(
     SseDeserializer deserializer,
   );
 
@@ -1713,6 +1802,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionFrameDto sse_decode_extension_frame_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionLeafDto sse_decode_extension_leaf_dto(SseDeserializer deserializer);
 
   @protected
@@ -1750,6 +1844,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionSlotDto sse_decode_extension_slot_dto(SseDeserializer deserializer);
+
+  @protected
+  ExtensionSlotStateDto sse_decode_extension_slot_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionSourcesDto sse_decode_extension_sources_dto(
     SseDeserializer deserializer,
   );
@@ -1766,6 +1868,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionStopDto sse_decode_extension_stop_dto(SseDeserializer deserializer);
+
+  @protected
+  ExtensionSubmissionDto sse_decode_extension_submission_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   ExtensionUnreadableEventDto sse_decode_extension_unreadable_event_dto(
@@ -1953,7 +2060,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<ExtensionFrameDto> sse_decode_list_extension_frame_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<ExtensionLeafDto> sse_decode_list_extension_leaf_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<ExtensionSlotDto> sse_decode_list_extension_slot_dto(
     SseDeserializer deserializer,
   );
 
@@ -2112,6 +2229,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<StretchDto> sse_decode_list_stretch_dto(SseDeserializer deserializer);
 
   @protected
+  List<SubtitleFileDto> sse_decode_list_subtitle_file_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<SubtitleStreamDto> sse_decode_list_subtitle_stream_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<VoicePersonDto> sse_decode_list_voice_person_dto(
     SseDeserializer deserializer,
   );
@@ -2203,6 +2330,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ExtensionAnswerDto? sse_decode_opt_box_autoadd_extension_answer_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ExtensionCalendarDto? sse_decode_opt_box_autoadd_extension_calendar_dto(
     SseDeserializer deserializer,
   );
@@ -2214,6 +2346,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ExtensionCopyDto? sse_decode_opt_box_autoadd_extension_copy_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ExtensionDamageDto? sse_decode_opt_box_autoadd_extension_damage_dto(
     SseDeserializer deserializer,
   );
 
@@ -2472,6 +2609,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SubtitleStateDto? sse_decode_opt_box_autoadd_subtitle_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -2633,6 +2775,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   StretchDto sse_decode_stretch_dto(SseDeserializer deserializer);
 
   @protected
+  SubtitleFileDto sse_decode_subtitle_file_dto(SseDeserializer deserializer);
+
+  @protected
+  SubtitleStateDto sse_decode_subtitle_state_dto(SseDeserializer deserializer);
+
+  @protected
+  SubtitleStreamDto sse_decode_subtitle_stream_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_u_16(SseDeserializer deserializer);
 
   @protected
@@ -2762,6 +2915,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_extension_answer_dto(
+    ExtensionAnswerDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_extension_calendar_dto(
     ExtensionCalendarDto self,
     SseSerializer serializer,
@@ -2782,6 +2941,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_extension_copy_dto(
     ExtensionCopyDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_damage_dto(
+    ExtensionDamageDto self,
     SseSerializer serializer,
   );
 
@@ -2872,6 +3037,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_extension_stop_dto(
     ExtensionStopDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_extension_submission_dto(
+    ExtensionSubmissionDto self,
     SseSerializer serializer,
   );
 
@@ -3134,6 +3305,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_subtitle_state_dto(
+    SubtitleStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
@@ -3220,6 +3397,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_extension_action_dto(
     ExtensionActionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_answer_dto(
+    ExtensionAnswerDto self,
     SseSerializer serializer,
   );
 
@@ -3338,6 +3521,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_extension_frame_dto(
+    ExtensionFrameDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_leaf_dto(
     ExtensionLeafDto self,
     SseSerializer serializer,
@@ -3392,6 +3581,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_extension_slot_dto(
+    ExtensionSlotDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_slot_state_dto(
+    ExtensionSlotStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_extension_sources_dto(
     ExtensionSourcesDto self,
     SseSerializer serializer,
@@ -3412,6 +3613,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_extension_stop_dto(
     ExtensionStopDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_extension_submission_dto(
+    ExtensionSubmissionDto self,
     SseSerializer serializer,
   );
 
@@ -3635,8 +3842,20 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_extension_frame_dto(
+    List<ExtensionFrameDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_extension_leaf_dto(
     List<ExtensionLeafDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_extension_slot_dto(
+    List<ExtensionSlotDto> self,
     SseSerializer serializer,
   );
 
@@ -3851,6 +4070,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_subtitle_file_dto(
+    List<SubtitleFileDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_subtitle_stream_dto(
+    List<SubtitleStreamDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_voice_person_dto(
     List<VoicePersonDto> self,
     SseSerializer serializer,
@@ -3962,6 +4193,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_extension_answer_dto(
+    ExtensionAnswerDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_extension_calendar_dto(
     ExtensionCalendarDto? self,
     SseSerializer serializer,
@@ -3976,6 +4213,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_extension_copy_dto(
     ExtensionCopyDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_extension_damage_dto(
+    ExtensionDamageDto? self,
     SseSerializer serializer,
   );
 
@@ -4289,6 +4532,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_subtitle_state_dto(
+    SubtitleStateDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
@@ -4506,6 +4755,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_stretch_dto(StretchDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_subtitle_file_dto(
+    SubtitleFileDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_subtitle_state_dto(
+    SubtitleStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_subtitle_stream_dto(
+    SubtitleStreamDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_u_16(int self, SseSerializer serializer);

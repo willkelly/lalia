@@ -430,7 +430,7 @@ jobs:
           {
             git ls-tree -r HEAD -- .cargo Cargo.toml Cargo.lock backend .github/workflows/native.yml \
               tool/{fetch.py,voice-libs.sh,echo-factory.sh,rnnoise.cmake,noise-model.sh} \
-              tool/parts/{player-libs.sh,applemedia.sh}
+              tool/parts/{player-libs.sh,renderer.sh,media-plugins.sh,bluray-dts.patch}
             echo "${ImageOS:?} ${ImageVersion:?} $GITHUB_WORKSPACE"
             rustc -vV
             xcodebuild -version
@@ -471,7 +471,6 @@ jobs:
           done
           tool/noise-model.sh "$PWD/target/libs/noise"
           tool/parts/player-libs.sh "$PWD/target/libs/player"
-          bash tool/parts/applemedia.sh "$PWD/target/libs/player"
       - name: Keep just the native inputs to the app and its notices
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
@@ -479,7 +478,7 @@ jobs:
           tar cf "$RUNNER_TEMP/native.tar" \
             target/{aarch64,x86_64}-apple-darwin/release/{liblalia_api.dylib,lalia-profile} \
             target/liblalia_voice.a target/libs/{voice,noise} \
-            target/libs/player/{include,lib,rubberband,licenses,share/licenses}
+            target/libs/player/{include,lib,rubberband,licenses,share/licenses,renderer,subtitle-licenses}
           tar tf "$RUNNER_TEMP/native.tar" > "$RUNNER_TEMP/files"
           if grep -Ei '\.(tt[fc]|ot[fc]|woff2?|dfont|pf[ab]|pack)$' "$RUNNER_TEMP/files"; then exit 1; fi
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

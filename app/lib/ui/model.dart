@@ -22,6 +22,7 @@ import '../core/frb/api/extension_window.dart'
         ExtensionDamageDto,
         ExtensionDatedAccessDto,
         ExtensionSourcesDto,
+        ExtensionSlotDto,
         ExtensionPhaseDto;
 import '../core/frb/api/folders.dart';
 import '../core/links.dart';
@@ -47,6 +48,7 @@ part 'calendar_model.dart';
 part 'catalog_model.dart';
 part 'channel_model.dart';
 part 'command_model.dart';
+part 'command_cards.dart';
 part 'composer_model.dart';
 part 'layout_model.dart';
 part 'shared_layout.dart';
@@ -208,6 +210,7 @@ class ChannelPreferences {
   Map<String, Object?> toJson() => {
     'dimmed': dimmed.toList(),
     'window': ?window?.json,
+    'windowFolds': ?window?.folds,
     'lastChat': ?lastChat,
     // Existing sidecars without this key represent monospace.
     if (variableWidth) 'variableWidth': true,
@@ -834,6 +837,7 @@ class UiState {
   /// waits for a column; no other one is.
   List<Space> spaces = [Space()];
   _PreviousLayout? _previousLayout;
+  LayoutTrial? trial;
 
   /// The name of the film that I watch.
   String? film;
@@ -930,6 +934,12 @@ class UiState {
   int jumpToken = 0;
   bool moreExpanded = false;
   bool windowFocused = true;
+  // Window memory only. A draft never restores a command recipient.
+  List<CommandRecipient>? _recipients;
+  List<CommandRecipient> _atSlash = const [];
+  CommandRecipient? commandChoice;
+  PrivateCard? privateCard;
+  int commandEpoch = 0;
   bool windowHidden = false;
 
   /// The last message sound did not come out on this computer.
@@ -1260,6 +1270,7 @@ class UiState {
       ..coreStopped = coreStopped
       ..spaces = [for (final sp in spaces) sp.copy()]
       .._previousLayout = _previousLayout
+      ..trial = trial
       ..film = film
       ..files = files
       .._restoring = _restoring
@@ -1304,6 +1315,11 @@ class UiState {
       ..jumpToken = jumpToken
       ..moreExpanded = moreExpanded
       ..windowFocused = windowFocused
+      .._recipients = _recipients
+      .._atSlash = _atSlash
+      ..commandChoice = commandChoice
+      ..privateCard = privateCard
+      ..commandEpoch = commandEpoch
       ..windowHidden = windowHidden
       ..silent = silent
       ..fit = fit
@@ -1826,12 +1842,12 @@ class UiState {
   Space get activeSpace => spaces[space];
 
   /// The item typing goes to, or null when nothing is open.
-  Item? get activeItem => activeSpace.column?.item;
+  LayoutItem? get activeItem => activeSpace.column?.item;
 
   String? get activeChat => activeItem?.chat;
 
   /// Every open item, space by space, column by column, top to bottom.
-  List<Item> get items => [
+  List<LayoutItem> get items => [
     for (final sp in spaces)
       for (final c in sp.columns) ...c.items,
   ];
@@ -1865,7 +1881,7 @@ class UiState {
     final active = activeChat;
     if (active == null || composes(active)) return active;
     final shown = [
-      for (final Item(:chat) in visibleItems)
+      for (final LayoutItem(:chat) in visibleItems)
         if (composes(chat)) chat,
     ];
     return _used.reversed.where(shown.contains).firstOrNull ??
@@ -1970,14 +1986,14 @@ class UiState {
   /// lines high: every item of the columns shown, or only the focused
   /// one of a column too short for its stack, and only the active item
   /// when a single column fits.
-  List<Item> itemsFor(int fit, int lines) => [
+  List<LayoutItem> itemsFor(int fit, int lines) => [
     for (final c in columnsFor(fit))
       if (fit == 1 || heights(c, lines) == null) c.item else ...c.items,
   ];
 
   List<Col> get visibleColumns => columnsFor(fit);
 
-  List<Item> get visibleItems => itemsFor(fit, lines);
+  List<LayoutItem> get visibleItems => itemsFor(fit, lines);
 
   /// Whether [id] is on screen: an item in another space, scrolled off
   /// the strip or folded away in its stack is not.
@@ -3738,8 +3754,14 @@ class Step {
 /// The transition function.  [state] is left untouched.
 /// [calendarTime] refreshes an already open agenda. Without a new
 /// reading, the agenda keeps the time from [ShowCalendar] or its last refresh.
-Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
+Step step(
+  UiState state,
+  UiEvent event, {
+  CalendarMoment? calendarTime,
+  List<CommandRecipient>? recipients,
+}) {
   final s = state.copy();
+  if (recipients != null) s._acceptCommands(recipients);
   final effects = <Effect>[];
   // Personal presentation neither settles pending commands nor rechecks
   // reading. In particular a disk completion cannot send anything.
@@ -3774,7 +3796,8 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
     ..settleEdits()
     .._settleJumps();
   _settle(s);
-  _settleAppearance(s);
+  _settleCommands(state, s, event);
+  _settleAppearance(state, s);
   if (s.activeChat case final active?
       when s.composes(active) && s._used.lastOrNull != active) {
     s._used = [
@@ -3807,7 +3830,7 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
     }
   }
   if (s.coreStopped == null && s.core.opensWindows) {
-    for (final Item(chat: id) in s.visibleItems) {
+    for (final LayoutItem(chat: id) in s.visibleItems) {
       if (!s.listed(id)) continue;
       final c = s.conv(id);
       final part = s.core.loadedPart(id);
@@ -3818,11 +3841,11 @@ Step step(UiState state, UiEvent event, {CalendarMoment? calendarTime}) {
     }
     final looking = {
       if (s.windowFocused && s.dialog == null && !s.drawerOpen)
-        for (final Item(:chat) in s.visibleItems)
+        for (final LayoutItem(:chat) in s.visibleItems)
           if (s.listed(chat)) chat,
     };
     final editing = {
-      for (final Item(:chat) in s.visibleItems)
+      for (final LayoutItem(:chat) in s.visibleItems)
         if (s.listed(chat)) chat: ?s.conv(chat).editing?.msg,
     };
     if (!setEquals(looking, s._looking) || !mapEquals(editing, s._editing)) {
@@ -4896,6 +4919,15 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       s.film = name;
     case SelectChat(:final chat, :final beside) when s.isDirect(chat):
       _openPerson(s, effects, chat.substring(1), beside: beside);
+    // Like a viewport change, this doesn't move a pane or cancel a pending
+    // room join. A press from an earlier layout must not change a later one.
+    case ToggleSide(:final layout, :final part):
+      if (s.dialog == null &&
+          !s.drawerOpen &&
+          s.activeSpace.layout == layout &&
+          layout.fixed.any((c) => c.items.single.key == part)) {
+        s.activeSpace.layout = layout._toggle(part);
+      }
     case LayoutEvent():
       _layoutEvent(s, event);
     case FilesEvent():
@@ -4906,12 +4938,17 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       _channelEvent(s, event, effects);
     case PostEvent():
       _postEvent(s, event, effects);
+    case CommandCardEvent():
+      _cardEvent(s, event);
     case ComposerEvent():
       _composerEvent(s, event, effects);
     case Escape():
       // A branch below needs its condition in takesEscape as well: without it the
       // branch never runs.
-      if (!s.takesEscape) return;
+      if (!s.takesEscape) {
+        if (s.trial case final trial?) _endTrial(s, trial, keep: false);
+        return;
+      }
       if (s.jump != null) {
         s.jump = null;
       } else if (s.dialog case MembersDialog d when d.review != null) {

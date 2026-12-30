@@ -12,6 +12,7 @@ import '../core/protocol.dart' show FileUseState;
 import '../core/shared_folders.dart' show fileAskedFor, folderFilmGone;
 import '../core/voice.dart';
 import 'decoders.dart';
+import 'desktop_files.dart' show chooseSubtitles;
 import 'film.dart';
 import 'hint.dart';
 import 'media_controls.dart';
@@ -69,17 +70,18 @@ String refusedSound([String? format]) =>
     'This film’s sound${format == null ? '' : ' ($format)'} '
     'cannot be played here.';
 
+String _cleanLabel(String? s) => String.fromCharCodes(
+  (s ?? '').replaceAll(labelControls, '\uFFFD').trim().runes.take(80),
+);
+
 String _trackName(
   int number,
   String? nameOf,
   String? languageOf,
   String? titleOf,
 ) {
-  String clean(String? s) => String.fromCharCodes(
-    (s ?? '').replaceAll(labelControls, '\uFFFD').trim().runes.take(80),
-  );
-  final name = clean(nameOf), code = clean(languageOf);
-  final title = clean(titleOf);
+  final name = _cleanLabel(nameOf), code = _cleanLabel(languageOf);
+  final title = _cleanLabel(titleOf);
   final language = name.isEmpty ? code : name;
   return [
     if (name.isNotEmpty) name else if (code.isNotEmpty) isolated(code),
@@ -90,7 +92,9 @@ String _trackName(
 }
 
 String _subtitleLabel(SubtitleTrack t) => [
-  _trackName(t.number, t.name, t.language, t.title),
+  if (t.file == null || t.language != null || t.title != null)
+    _trackName(t.number, t.name, t.language, t.title),
+  if (t.file case final file?) 'from ${isolated(_cleanLabel(file))}',
   if (t.forced) 'foreign parts only',
   if (t.hearing) 'hard of hearing',
   if (t.commentary) 'commentary',
@@ -710,10 +714,7 @@ class _FilmViewState extends State<FilmView> {
       if (film.soundProblem case final reason?)
         Text(reason, style: const TextStyle(color: Lalia.soft)),
       if (film.subtitles.manualFailure)
-        const Text(
-          'These subtitles cannot be shown.',
-          style: TextStyle(color: Lalia.soft),
-        ),
+        Text(film.subtitles.failure, style: const TextStyle(color: Lalia.soft)),
       if (surface.sound == null && surface.tracks.isNotEmpty)
         Text(
           refusedSound(surface.tracks.first.format),
@@ -763,7 +764,9 @@ class _FilmViewState extends State<FilmView> {
   }
 
   bool get _hasSubtitles =>
-      film.subtitles.tracks.isNotEmpty || film.subtitles.failed;
+      film.subtitles.tracks.isNotEmpty ||
+      film.subtitles.failed ||
+      film.subtitles.canOpen;
   bool get _hasMenu => (film.surface?.tracks.length ?? 0) > 1 || _hasSubtitles;
   String get _menuName => _hasSubtitles ? 'Sound and subtitles' : 'Sound';
 
@@ -773,17 +776,18 @@ class _FilmViewState extends State<FilmView> {
     final tracks = surface.tracks;
     final words = current.subtitles;
     final offered = words.tracks;
-    final failed = words.failed;
+    final failed = words.layerFailed;
     bool valid() =>
         identical(current.surface, surface) &&
         identical(words.tracks, offered) &&
-        words.failed == failed;
+        words.layerFailed == failed;
     PopupMenuItem<void> item(
       String id,
       String label,
       bool Function() selected,
-      VoidCallback? choose,
-    ) => PopupMenuItem<void>(
+      VoidCallback? choose, {
+      int? file,
+    }) => PopupMenuItem<void>(
       enabled: choose != null,
       onTap: () {
         if (valid()) choose?.call();
@@ -793,10 +797,12 @@ class _FilmViewState extends State<FilmView> {
         builder: (context, _) {
           if (!valid()) return endFullscreen(context);
           final checked = selected();
+          final reason = file == null ? null : words.reason(file);
+          final shown = reason == null ? label : '$reason · $label';
           return Semantics(
             container: true,
             identifier: id,
-            label: label,
+            label: shown,
             excludeSemantics: true,
             checked: checked,
             child: m.Row(
@@ -807,7 +813,10 @@ class _FilmViewState extends State<FilmView> {
                 ),
                 Expanded(
                   child: Text(
-                    label,
+                    shown,
+                    style: reason != null && words.failed
+                        ? const TextStyle(color: Lalia.soft)
+                        : null,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -816,6 +825,43 @@ class _FilmViewState extends State<FilmView> {
             ),
           );
         },
+      ),
+    );
+    // A waiting file can arrive while the menu is open. Changing size
+    // or timing should leave the menu and its scroll position alone.
+    PopupMenuItem<void> controls(
+      String label,
+      List<Widget> Function() buttons,
+    ) => PopupMenuItem<void>(
+      enabled: false,
+      height: 0,
+      child: ListenableBuilder(
+        listenable: current,
+        builder: (context, _) => words.number == 0
+            ? const SizedBox.shrink()
+            : Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [Text(label), ...buttons()],
+              ),
+      ),
+    );
+    Widget timing(int step, String text) => Semantics(
+      container: true,
+      identifier: 'film-subtitle-timing-$step',
+      child: TextButton(
+        style: TextButton.styleFrom(
+          minimumSize: const Size(40, 40),
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+        ),
+        onPressed: () {
+          if (valid()) words.setTiming(step == 0 ? 0 : words.timing + step);
+        },
+        child: Text(
+          text,
+          semanticsLabel: step == 0
+              ? '$text, reset subtitle timing'
+              : '$text ${step < 0 ? 'earlier' : 'later'}',
+        ),
       ),
     );
     final box = anchor.findRenderObject()! as RenderBox;
@@ -845,10 +891,7 @@ class _FilmViewState extends State<FilmView> {
           if (_hasSubtitles) ...[
             const PopupMenuItem<void>(enabled: false, child: Text('Subtitles')),
             if (failed)
-              const PopupMenuItem<void>(
-                enabled: false,
-                child: Text('These subtitles cannot be shown.'),
-              ),
+              PopupMenuItem<void>(enabled: false, child: Text(words.failure)),
             item(
               'film-subtitle-0',
               'Off',
@@ -861,49 +904,79 @@ class _FilmViewState extends State<FilmView> {
                 _subtitleLabel(t),
                 () => words.number == t.number,
                 words.canChoose(t) ? () => words.choose(t.number) : null,
+                file: t.file == null ? null : t.number,
               ),
-            if (words.number != 0)
-              PopupMenuItem<void>(
-                enabled: false,
-                child: ListenableBuilder(
-                  listenable: current,
-                  builder: (context, _) => Wrap(
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      const Text('Size'),
-                      for (final size in subtitleSizes)
-                        Semantics(
-                          container: true,
-                          identifier: 'film-subtitle-size-$size',
-                          selected: words.size == size,
-                          child: TextButton(
-                            style: TextButton.styleFrom(
-                              minimumSize: const Size(56, 40),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 4,
-                              ),
-                            ),
-                            onPressed: () {
-                              if (valid()) words.resize(size);
-                            },
-                            child: Text(
-                              '$size%',
-                              style: TextStyle(
-                                decoration: words.size == size
-                                    ? TextDecoration.underline
-                                    : null,
-                              ),
-                            ),
+            if (words.canOpen)
+              item(
+                'film-subtitle-file',
+                'From a file…',
+                () => false,
+                () => unawaited(words.fromFile(_pickSubtitle)),
+              ),
+            if (words.number != 0 || words.canOpen) ...[
+              controls(
+                'Size',
+                () => [
+                  for (final size in subtitleSizes)
+                    Semantics(
+                      container: true,
+                      identifier: 'film-subtitle-size-$size',
+                      selected: words.size == size,
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          minimumSize: const Size(56, 40),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                        ),
+                        onPressed: () {
+                          if (valid()) words.resize(size);
+                        },
+                        child: Text(
+                          '$size%',
+                          style: TextStyle(
+                            decoration: words.size == size
+                                ? TextDecoration.underline
+                                : null,
                           ),
                         ),
-                    ],
-                  ),
-                ),
+                      ),
+                    ),
+                ],
               ),
+              controls('Timing', () {
+                final at = words.timing;
+                final sign = at < 0
+                    ? '−'
+                    : at > 0
+                    ? '+'
+                    : '';
+                final seconds = (at.abs() / 10).toStringAsFixed(1);
+                return [
+                  timing(-10, '−1 s'),
+                  timing(-1, '−0.1 s'),
+                  timing(0, '$sign$seconds s'),
+                  timing(1, '+0.1 s'),
+                  timing(10, '+1 s'),
+                ];
+              }),
+            ],
           ],
         ],
       ),
     );
+  }
+
+  Future<List<String>?> _pickSubtitle() async {
+    final store = widget.store, current = film;
+    try {
+      return await chooseSubtitles(context, store);
+    } on Object {
+      if (mounted && store.film == current) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('The file dialog could not be opened.')),
+        );
+      }
+      return null;
+    }
   }
 
   /// Where [width] is too small, the speed and the volume are in a menu, and

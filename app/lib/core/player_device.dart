@@ -77,15 +77,25 @@ class SubtitleTrack {
     this.forced = false,
     this.hearing = false,
     this.large = false,
+    this.file,
+    this.local = false,
   });
 
   final int number;
   final bool playable, isDefault, commentary, forced, hearing, large;
+  final String? file;
+  final bool local;
   final String? format, language, name, title;
 }
 
 typedef SubtitleFailure = ({int player, int serial});
-typedef SubtitleList = ({int texture, List<SubtitleTrack> tracks});
+typedef SubtitleList = ({
+  int texture,
+  List<SubtitleTrack> tracks,
+  String languages,
+});
+
+typedef SubtitleSource = ({int opening, int revision, int? stream});
 
 /// Optional. Neither a late list nor a drawing failure stops the film.
 abstract interface class SubtitleDevice {
@@ -94,6 +104,8 @@ abstract interface class SubtitleDevice {
   Future<void> subtitle(
     int player, {
     required int track,
+    SubtitleSource? source,
+    int offsetMs = 0,
     required int width,
     required int height,
     required int lift,

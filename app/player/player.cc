@@ -24,13 +24,16 @@
 #include <utility>
 
 #include "../linux/runner/media_sink.h"
+#include "picture_track.h"
 #include "sound_tracks.h"
 #include "stream_input.h"
 #ifdef LALIA_SUBTITLES
 #include "subtitles.h"
+#ifdef LALIA_SUBTITLE_MODULE
+#include "subtitle_module.h"
+#endif
 #endif
 #include "tempo.h"
-#include "video_limits.h"
 
 namespace {
 
@@ -133,6 +136,7 @@ const char* container(const unsigned char* header, size_t size) {
   if (size >= 12 && std::memcmp(header, "RIFF", 4) == 0 &&
       std::memcmp(header + 8, "AVI ", 4) == 0)
     return "avidemux";
+  if (FilmStream::m2ts(header, size)) return "tsdemux";
   return nullptr;
 }
 
@@ -157,20 +161,20 @@ const char* const openh264 = "h264parse ! openh264dec name=openh264";
 
 // What plays a track, in the words of gst-launch. Old AVI files cut their
 // sound anywhere, so a parser finds the frames of MP2, MP3, AC-3 and DTS again.
-const char* codec(const GstStructure* format) {
-  if (gst_structure_has_name(format, "video/x-vp8")) return "vp8dec";
-  if (gst_structure_has_name(format, "video/x-vp9")) return "vp9dec";
-  if (gst_structure_has_name(format, "video/x-theora")) return "theoradec";
+const char* codec(const GstStructure* format, bool transport = false) {
+  // vc1parse cannot convert start-code streams to the decoder's input.
+  if (transport && gst_structure_has_name(format, "video/x-wmv")) return nullptr;
+  if (const char* picture = video::decoder(format)) {
+    if (g_str_equal(picture, "avdec_h264") && !exists(picture) &&
+        all_exist(openh264))
+      return openh264;
+    return picture;
+  }
   if (gst_structure_has_name(format, "audio/x-opus")) return "opusdec";
   if (gst_structure_has_name(format, "audio/x-vorbis")) return "vorbisdec";
-  if (gst_structure_has_name(format, "video/x-h264"))
-    return exists("avdec_h264") || !all_exist(openh264) ? "avdec_h264"
-                                                        : openh264;
-  if (gst_structure_has_name(format, "video/x-h265")) return "avdec_h265";
-  if (gst_structure_has_name(format, "audio/x-ac3"))
-    return "ac3parse ! avdec_ac3";
-  if (gst_structure_has_name(format, "audio/x-eac3"))
-    return "ac3parse ! avdec_eac3";
+  if (gst_structure_has_name(format, "audio/x-ac3") ||
+      gst_structure_has_name(format, "audio/x-eac3"))
+    return exists("avdec_ac3") || exists("avdec_eac3") ? "ac3parse" : nullptr;
   if (gst_structure_has_name(format, "audio/x-flac")) return "avdec_flac";
   // Also the first layer, DTS, of a DTS-HD or DTS:X track, and its lossless rest.
   if (gst_structure_has_name(format, "audio/x-dts"))
@@ -180,11 +184,6 @@ const char* codec(const GstStructure* format) {
   if (gst_structure_has_name(format, "audio/x-raw")) return "identity";
   gint version;
   if (gst_structure_get_int(format, "mpegversion", &version)) {
-    if (gst_structure_has_name(format, "video/mpeg") && version == 4)
-      return "avdec_mpeg4";
-    // Films from a DVD, and the oldest ones from a Blu-ray disc.
-    if (gst_structure_has_name(format, "video/mpeg") && version <= 2)
-      return "avdec_mpeg2video";
     if (gst_structure_has_name(format, "audio/mpeg")) {
       if (version == 4) return "avdec_aac";
       gint layer;
@@ -268,8 +267,12 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
   bool video = g_str_has_prefix(type, "video/");
   if (!video && !g_str_has_prefix(type, "audio/")) return;
   const char* name = video ? "picture" : "audio";
-  const char* decoder = codec(format);
-  g_autofree char* spoken = gst_pb_utils_get_codec_description(caps);
+  const bool transport = g_str_equal(
+      gst_plugin_feature_get_name(gst_element_get_factory(demuxer)), "tsdemux");
+  const char* decoder = codec(format, transport);
+  g_autofree char* spoken = video::vc1(format)
+                                ? g_strdup("VC-1")
+                                : gst_pb_utils_get_codec_description(caps);
   // Claim each slot once, even if two pads arrive on different threads.
   if (!g_object_replace_data(G_OBJECT(demuxer), name, nullptr, demuxer,
                              nullptr, nullptr))
@@ -309,30 +312,28 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
         ("format", G_TYPE_STRING, spoken, nullptr));
     return;
   }
-  if (video && !video::accept_dimensions(pipeline, caps)) return;
-  std::string description = decoder;
-  // Frame threads hold back the first picture after a seek. At UHD it
-  // costs more to decode the preceding pictures from the last key frame.
-  // HEVC, 120 Mbit/s, 8 cores: median 2.35 s with 2 threads, 0.96 s with 8.
-  if (video && g_str_has_prefix(decoder, "avdec_")) {
-    guint threads = 2;
-    gint width, height;
-    if (gst_structure_get_int(format, "width", &width) &&
-        gst_structure_get_int(format, "height", &height) &&
-        width * height > 1920 * 1080)
-      threads = std::clamp(g_get_num_processors(), 2u, 8u);
-    description += " max-threads=" + std::to_string(threads);
-  }
+  // The transport demuxer gives us PES packets with no frame dimensions.
+  // Check the parser's output before any compressed frame reaches a decoder.
+  const bool dolby = g_str_equal(decoder, "ac3parse");
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(GstElement) track = nullptr;
   if (video) {
-    description += video::limits(
-        g_object_get_data(G_OBJECT(demuxer), "lalia-vt") != nullptr);
-  } else
-    description += " ! audioconvert ! audioresample ! laliatempo"
+    const char* parser = transport ? video::transport_parser(format) : nullptr;
+    if (!parser && !video::accept_dimensions(pipeline, caps)) return;
+    const bool bgra = g_object_get_data(G_OBJECT(demuxer), "lalia-vt") != nullptr;
+    track = video::track(format, decoder, parser, bgra, &error);
+  } else {
+    std::string description = decoder;
+    if (transport && g_str_equal(decoder, "avdec_aac"))
+      description = "aacparse ! " + description;
+    // Leave the decoder's place vacant until ac3parse sends caps or EOS.
+    description += dolby ? " name=framing audioconvert name=decoded"
+                         : " ! audioconvert";
+    description += " ! audioresample ! laliatempo"
                    " ! audioconvert ! volume name=gain"
                    " ! autoaudiosink name=output";
-  g_autoptr(GError) error = nullptr;
-  g_autoptr(GstElement) track = gst_parse_bin_from_description(
-      description.c_str(), TRUE, &error);
+    track = gst_parse_bin_from_description(description.c_str(), !dolby, &error);
+  }
   if (track && !error) {
     gst_object_ref_sink(track);
     gst_object_set_name(GST_OBJECT(track), name);
@@ -356,7 +357,19 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
     if (source)
       gst_pad_add_probe(source, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM, drained,
                         tracks, nullptr);
-    if (video && source) video::watch_dimensions(source, track);
+    if (video && source) {
+      g_autoptr(GstElement) framing =
+          gst_bin_get_by_name(GST_BIN(track), "framing");
+      g_autoptr(GstPad) parsed =
+          framing ? gst_element_get_static_pad(framing, "src") : nullptr;
+      video::watch_dimensions(parsed ? parsed : source, track);
+    }
+    if (dolby && !watch_dolby(track)) {
+      GST_ELEMENT_ERROR_WITH_DETAILS(
+          pipeline, STREAM, FAILED, ("Cannot start sound parser"), (nullptr),
+          ("sound", G_TYPE_BOOLEAN, TRUE, nullptr));
+      return;
+    }
     g_autoptr(GstPad) sink = gst_element_get_static_pad(track, "sink");
     if (input && source && sink &&
         (video || !mixed || replace_output(track, mixed)) &&
@@ -373,7 +386,10 @@ void link_stream(GstElement* demuxer, GstPad* pad, PlayerTrack* mixed) {
 }
 
 struct Streams {
-#ifdef LALIA_SUBTITLES
+#ifdef LALIA_SUBTITLE_MODULE
+  std::unique_ptr<subtitles::Overlay> overlay = subtitles::module().create();
+  subtitles::Overlay& layer = *overlay;
+#elif defined(LALIA_SUBTITLES)
   subtitles::Layer layer;
 #endif
   SoundTracks sound;
@@ -832,7 +848,7 @@ const char* Player::open_file(const char* path, const std::string* stamp) {
     return "unreadable";
   if (stamp && file_stamp(info) != *stamp) return "unreadable";
   if (!available) return incomplete;
-  unsigned char header[12];
+  unsigned char header[sizeof(FilmStream::header)];
   auto size = pread(fd, header, sizeof(header), 0);
   if (size < 0) return "unreadable";
   return preroll(header, size);
@@ -843,10 +859,11 @@ const char* Player::open_film(int64_t session, int64_t film, int64_t size) {
   if (!available) return incomplete;
   auto stream = owner->system.take(session, film);
   if (!stream) return "unreadable";
-  if (size < int64_t(sizeof(stream->header))) {
+  if (size < 12) {
     stream->interrupt();
     return "unsupported";
   }
+  stream->header_size = std::min<int64_t>(size, sizeof(stream->header));
   auto* input = stream.get();
 #ifdef LALIA_SUBTITLES
   source.session = session;
@@ -855,7 +872,7 @@ const char* Player::open_film(int64_t session, int64_t film, int64_t size) {
   media->stream = std::make_unique<StreamInput>(std::move(stream), size);
   watch = input->probe([this, input](bool ok) {
     watch = nullptr;
-    auto* error = ok ? preroll(input->header, sizeof(input->header))
+    auto* error = ok ? preroll(input->header, input->header_size)
                      : "unreadable";
     if (error) fail(error);
   });
@@ -1008,7 +1025,7 @@ bool Player::retry_video() {
         player.missing = false;
         player.format.clear();
         if (auto* error = player.preroll(player.media->stream->header(),
-                                         sizeof(FilmStream::header)))
+                                         player.media->stream->header_size()))
           player.fail(error);
         return G_SOURCE_REMOVE;
       },
@@ -1133,7 +1150,7 @@ bool Player::present(bool clear) {
   }
   const bool shown = screen->show(clear ? nullptr : sample);
 #ifdef LALIA_SUBTITLES
-  if (shown && media->streams.layer.any())
+  if (shown && media->streams.layer.available(source))
     media->streams.layer.picture(picture, false, *screen);
 #endif
 #ifdef LALIA_WATCH_CHECK
@@ -1253,7 +1270,7 @@ bool Player::advance() {
 
 bool Player::seek() {
 #ifdef LALIA_SUBTITLES
-  if (media->streams.layer.any())
+  if (media->streams.layer.available(source))
     media->streams.layer.picture(GST_CLOCK_TIME_NONE, true, *screen);
 #endif
   // A flush discards queued markers. Ignore replies already on the bus,
@@ -1429,6 +1446,10 @@ bool Player::handle(GstMessage* message) {
           return false;
         PlayerMap metadata;
         metadata["pixel_width"] = int64_t(width);
+#ifdef LALIA_SUBTITLES
+        source.width = width;
+        source.height = height;
+#endif
         gint numerator, denominator;
         if (gst_structure_get_fraction(gst_caps_get_structure(caps, 0),
                                        "framerate", &numerator, &denominator)) {
@@ -1455,7 +1476,8 @@ bool Player::handle(GstMessage* message) {
         if (!present()) return false;
         metadata["texture"] = screen->id();
 #ifdef LALIA_SUBTITLES
-        if (media->streams.layer.any()) metadata["has_subtitles"] = true;
+        if (media->streams.layer.available(source))
+          metadata["has_subtitles"] = true;
 #endif
         metadata["width"] = int64_t(width);
         metadata["height"] = int64_t(height);
@@ -1638,12 +1660,21 @@ void call_players(Players& players, const std::string& method,
       const auto size = integer(args, "size");
       const auto serial = integer(args, "serial");
       const auto lift = args.count("lift") ? integer(args, "lift") : 0;
+      const auto opening = args.count("opening") ? integer(args, "opening") : 0;
+      const auto file = args.count("file") ? integer(args, "file") : 0;
+      const auto stream = args.count("stream") ? integer(args, "stream") : -1;
+      const auto offset = args.count("offset_ms") ? integer(args, "offset_ms") : 0;
       if (serial <= 0 || number < 0 || number > 100 || width < 0 ||
+          offset < -60000 || offset > 60000 || offset % 100 ||
+          stream < -1 || stream > 31 || (stream >= 0 && !opening) ||
+          opening < 0 || opening > UINT32_MAX || file < 0 || file > UINT32_MAX ||
           width > 4096 || height < 0 || height > 4096 ||
           lift < 0 || lift > height ||
           (width == 0) != (height == 0) || size < 75 || size > 200 ||
           !layer.choose({int(number), int(width), int(height), int(size),
-                         serial, int(lift)}, *player->screen))
+                         serial, int(lift), uint32_t(opening), uint32_t(file),
+                         int(offset), int(stream)},
+                        *player->screen))
         return reject("invalid");
       return reply(nullptr, {});
     }
@@ -1710,6 +1741,9 @@ void sleep_players(Players& players) {
 
 bool init_player(const char* folder) {
   available = init_media(folder);
+#ifdef LALIA_SUBTITLE_MODULE
+  if (available) subtitles::load(folder);
+#endif
   if (!available) g_message("Local video playback unavailable");
   return available;
 }

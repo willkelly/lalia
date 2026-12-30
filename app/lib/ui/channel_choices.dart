@@ -58,7 +58,7 @@ class SavedChoices {
     final raw = _unknownWindow;
     if (raw == null) return writeChoices(fields, next);
     final rest = {...fields}..remove('window');
-    if (replaceWindow) return writeChoices(rest, next);
+    if (replaceWindow) return writeChoices(rest..remove('windowFolds'), next);
     final text = writeChoices(rest, next.copyWith(window: (null,)));
     return '{"window":$raw,${text.substring(1)}';
   }
@@ -114,7 +114,7 @@ SavedChoices readChoices(String? saved) {
   if (json is! Map<String, Object?>) throw const FormatException();
   Set<String> ids(String key) => Set.unmodifiable(_ids(json[key]) ?? const {});
   final lastChat = json['lastChat'];
-  final window = SavedWindow.read(json['window']);
+  final window = SavedWindow.read(json['window'], folds: json['windowFolds']);
   return SavedChoices._(
     ChannelPreferences(
       window: window,
@@ -168,6 +168,7 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
   final switches = {for (final effect in VoiceEffect.values) effect.key};
   bool known(String key, Object? value) => switch (key) {
     'window' => value == null || SavedWindow.read(value) != null,
+    'windowFolds' => true,
     'lastChat' || 'filmSound' => value is String?,
     'speechMark' => value is int?,
     'talk' => _talk(value) != null,
@@ -194,6 +195,11 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
   }
   final all = {
     ...choices.toJson(),
+    if (choices.window == null &&
+        fields.containsKey('windowFolds') &&
+        fields.containsKey('window') &&
+        known('window', fields['window']))
+      'windowFolds': const <String, bool>{},
     if (fields.containsKey('window')) 'window': choices.window?.json,
     // These are left out while they have their first value.
     if (fields.containsKey('variableWidth'))

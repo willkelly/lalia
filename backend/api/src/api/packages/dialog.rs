@@ -24,6 +24,8 @@ pub(crate) mod runner;
 #[cfg(test)]
 mod runner {
     #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
+    mod command;
+    #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
     mod dated;
     #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
     mod dates;
@@ -110,7 +112,8 @@ impl From<Package<'_>> for Details {
             package: [package.publisher_key.as_slice(), package.name.as_bytes()].concat(),
             #[cfg(any(feature = "installed-extensions", all(test, feature = "test-support")))]
             pane: match package.interface {
-                lalia_release::package::Interface::Highlight => None,
+                lalia_release::package::Interface::Highlight
+                | lalia_release::package::Interface::Command(_) => None,
                 lalia_release::package::Interface::Drawing
                 | lalia_release::package::Interface::Reducing
                 | lalia_release::package::Interface::Directory(_)

@@ -8,19 +8,41 @@
 
 #include "flat_map.h"
 #include "memory_film.h"
+#ifdef LALIA_SUBTITLE_MODULE
+#include "subtitle_module.h"
+#endif
 
 namespace {
 
 class Library final : public PlayerSystem {
  public:
   Library(LaliaPlayerPost post, LaliaTakeFilmStream take, const char* folder,
-          MediaBus* bus)
-      : post_(post), take_(take), folder_(folder), bus_(bus) {}
+          MediaBus* bus, const LaliaPlayerSubtitles* captions)
+      : post_(post), take_(take), folder_(folder), bus_(bus) {
+#ifdef LALIA_SUBTITLE_MODULE
+    if (!captions) return;
+    source_.lookup = captions->lookup;
+    source_.file = captions->file;
+    source_.dvd = captions->dvd;
+    for (size_t i = 0; i < captions->count; ++i) {
+      const auto& face = captions->faces[i];
+      files_.emplace_back(face.bytes, face.size);
+    }
+#endif
+  }
   ~Library() override { g_main_context_unref(context_); }
 
   void run() {
     g_main_context_push_thread_default(context_);
     init_player(folder_.c_str());
+#ifdef LALIA_SUBTITLE_MODULE
+    auto fonts = std::make_shared<subtitles::Fonts>();
+    g_autofree char* fallback = g_build_filename(folder_.c_str(), "data",
+        "flutter_assets", "fonts", "DejaVuSans.ttf", nullptr);
+    fonts->fallback = fallback;
+    if (!files_.empty()) subtitles::module().reading(*fonts, std::move(files_));
+    source_.fonts = std::move(fonts);
+#endif
     // The runner owns this same bus for the lifetime of the process.
     std::shared_ptr<MediaBus> borrowed(bus_, [](MediaBus*) {});
     players_ = make_players(*this, std::move(borrowed));
@@ -62,6 +84,15 @@ class Library final : public PlayerSystem {
   std::unique_ptr<FilmStream> take(int64_t session, int64_t film) override {
     return MemoryFilm::take(take_, session, film);
   }
+#ifdef LALIA_SUBTITLE_MODULE
+  void subtitle_source(subtitles::Source& source) override {
+    source.fonts = source_.fonts;
+    if (!source.session) return;
+    source.lookup = source_.lookup;
+    source.file = source_.file;
+    source.dvd = source_.dvd;
+  }
+#endif
 
  private:
   void answer(const std::vector<uint8_t>& bytes) {
@@ -89,6 +120,10 @@ class Library final : public PlayerSystem {
   const LaliaTakeFilmStream take_;
   const std::string folder_;
   MediaBus* const bus_;
+#ifdef LALIA_SUBTITLE_MODULE
+  subtitles::Source source_;
+  std::vector<std::string> files_;
+#endif
   GMainContext* const context_ = g_main_context_new();
   std::unique_ptr<Players, void (*)(Players*)> players_{nullptr, nullptr};
   std::mutex mutex_;
@@ -101,9 +136,10 @@ Library* library = nullptr;
 }  // namespace
 
 bool lalia_player_start_windows(LaliaPlayerPost post, LaliaTakeFilmStream take,
-                                const char* folder, MediaBus* bus) {
+                                const char* folder, MediaBus* bus,
+                                const LaliaPlayerSubtitles* captions) {
   if (library || !post || !take || !folder || !*folder || !bus) return false;
-  auto made = std::make_unique<Library>(post, take, folder, bus);
+  auto made = std::make_unique<Library>(post, take, folder, bus, captions);
   g_autoptr(GThread) thread = g_thread_try_new(
       "film-player",
       [](gpointer data) -> gpointer {

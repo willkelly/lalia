@@ -211,6 +211,7 @@ FlutterError* invalid() {
                                        registry:textures
                                           audio:[self mediaBus]
                                            take:takeFilm
+                                       endpoint:endpoint
                                         plugins:plugins];
   _picked = std::make_unique<PickedSound>();
   _appSound = [FlutterMethodChannel methodChannelWithName:@"lalia/app_sound"

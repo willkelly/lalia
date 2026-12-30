@@ -35,6 +35,7 @@ fn messages() -> Vec<(u64, u8, Vec<u8>)> {
         event_id: seed_event(n),
     };
     let post = |posted_time_ms, reply_to, count: Option<i64>| ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms,
         text: "post".into(),
         reply_to,

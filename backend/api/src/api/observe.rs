@@ -65,6 +65,18 @@ pub struct App {
 }
 
 impl App {
+    /// Supply the result directly so an older peer can read it without
+    /// either program having an installed package.
+    pub fn command_answer(
+        session: u64,
+        chat: &str,
+        client: &str,
+        text: &str,
+    ) -> Result<AnswerDto, ApiError> {
+        let post = commands::answer_command(text.into(), &[b'x'; 36]).unwrap();
+        run::<ChatFeature>(session, chat, client.into(), post)
+    }
+
     /// Change access after the saved file was read, before publishing a review.
     #[cfg(all(
         feature = "highlight-trial",

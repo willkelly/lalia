@@ -9,7 +9,8 @@ use lalia_features::{
     feature,
 };
 use lalia_proto::chat::{
-    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, Poll, PollChoice, ReactionState,
+    AttachmentRef, AuthorId, ChatPayload, LinkPreview, MessageRef, Poll, PollChoice, PostLabel,
+    ReactionState,
 };
 use lalia_proto::ids::{AudienceId, BlobHash, DeviceId, EventId, MemberId};
 use lalia_proto::origin::{Changing, Fixed, Origin};
@@ -85,6 +86,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
     };
 
     let live_mine = ChatItemState {
+        label: Default::default(),
         target,
         creator: alice,
         post_stamp: 1_000,
@@ -290,6 +292,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
     ));
 
     let rep = ChatCommand::Post {
+        label: Default::default(),
         text: "reply".into(),
         reply_to: Some(target),
         requested_ms: Some(2_000),
@@ -316,6 +319,7 @@ fn chat_section4_decide_matrix_exhaustive_and_no_already_so() {
 #[test]
 fn chat_command_fingerprint_covers_what_the_person_wrote() {
     let base_post = ChatCommand::Post {
+        label: Default::default(),
         text: "same".into(),
         reply_to: None,
         requested_ms: Some(1_000),
@@ -359,6 +363,19 @@ fn chat_command_fingerprint_covers_what_the_person_wrote() {
     assert_ne!(fp_base, ChatFeature::command_fingerprint(&with_preview));
     // Who is named follows from the text and from names that can change.
     assert_eq!(fp_base, ChatFeature::command_fingerprint(&with_mention));
+    let attributed = |key: u8, name: &[u8]| {
+        let mut post = base_post.clone();
+        let bytes = [&[key; 32][..], name].concat();
+        if let ChatCommand::Post { label, .. } = &mut post {
+            *label = PostLabel::from_package(&bytes).unwrap();
+        }
+        ChatFeature::command_fingerprint(&post).unwrap()
+    };
+    let first = attributed(1, b"dice");
+    assert_ne!(first, fp_base.unwrap());
+    assert_ne!(first, attributed(2, b"dice"));
+    assert_ne!(first, attributed(1, b"roll"));
+    assert!(first.ends_with(&[&[0x18, 32, 0x58, 36][..], &[1; 32], b"dice"].concat()));
 
     let target = MessageRef {
         device: DeviceId::from_bytes([1; 32]),
@@ -434,12 +451,68 @@ fn later(mut payload: Vec<u8>, key: u8) -> Vec<u8> {
 }
 
 #[test]
+fn a_bad_package_claim_leaves_the_post_alone() {
+    // [Post, {0: 1000, 1: "@Sam"}]. The sender supplied no mention list.
+    let plain = b"\x82\x00\xa2\x00\x19\x03\xe8\x01\x64@Sam".to_vec();
+    let original = message(std::slice::from_ref(&plain));
+    let with = |value: &[u8]| {
+        let mut bytes = later(plain.clone(), 32);
+        bytes.pop();
+        bytes.extend(value);
+        let ChatPayload::Post {
+            text,
+            mentioned_member_ids,
+            ..
+        } = decode(&bytes).unwrap()
+        else {
+            panic!("lost Post");
+        };
+        assert_eq!(text, "@Sam");
+        assert_eq!(mentioned_member_ids, None);
+        message(&[bytes])
+    };
+    let field = |name: &[u8]| {
+        let mut bytes = vec![0x58, u8::try_from(32 + name.len()).unwrap()];
+        bytes.extend([3; 32]);
+        bytes.extend(name);
+        bytes
+    };
+    let ok = field(b"dice");
+    let mut wide = vec![0x59, 0, 36];
+    wide.extend(&ok[2..]);
+    for value in [ok.clone(), wide, field(b"a"), field(&[b'a'; 32])] {
+        let (status, mut shown) = with(&value);
+        let label = std::mem::take(&mut shown.label);
+        assert_eq!(
+            label.package().unwrap(),
+            &value[if value[0] == 0x59 { 3 } else { 2 }..]
+        );
+        assert_eq!((status, shown), original);
+    }
+    for bad in [
+        vec![0xf6],
+        vec![0xa1, 0, 0x80],
+        vec![0x61, b'a'],
+        [&[0x5f][..], &ok, &[0xff]].concat(),
+        field(b""),
+        field(b"1"),
+        field(b"Dice"),
+        field(b"d/ice"),
+        field(b"a\xff"),
+        field(&[b'a'; 33]),
+    ] {
+        assert_eq!(with(&bad), original);
+    }
+}
+
+#[test]
 fn a_half_understood_deletion_reaction_or_setting_is_not_applied() {
     let target = MessageRef {
         device: DeviceId::from_bytes([1; 32]),
         event_id: EventId::from_bytes([0; 16]),
     };
     let post = ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: 900,
         text: "post".into(),
         reply_to: None,
@@ -625,6 +698,7 @@ fn a_part_that_cannot_be_shown_is_never_passed_over() {
     };
     let post = |attachments, link_preview: Option<LinkPreview>, origin| {
         encode(&ChatPayload::Post {
+            label: Default::default(),
             sent_ms: None,
             posted_time_ms: 1_000,
             text: String::new(),
@@ -725,6 +799,7 @@ fn a_poll_that_is_half_understood_takes_no_votes() {
         most: None,
     };
     let post = encode(&ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: 1_000,
         text: "?".into(),
         reply_to: None,
@@ -765,6 +840,7 @@ fn a_poll_that_is_half_understood_takes_no_votes() {
         event_id: EventId::from_bytes([0; 16]),
     };
     let state = |newer| ChatItemState {
+        label: Default::default(),
         target,
         creator,
         post_stamp: 1_000,

@@ -9,7 +9,7 @@ import 'api/folders.dart';
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `create_private_dir`, `edit_command`, `end`, `frame`, `get_session`, `load_drafts`, `message_id`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `post_command`, `refused`, `request_of`, `run_on`, `run`, `runtime`, `session_and_aud`, `sessions`, `started`
+// These functions are ignored because they are not marked as `pub`: `create_private_dir`, `end`, `frame`, `get_session`, `load_drafts`, `message_id`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `refused`, `request_of`, `run_on`, `run`, `runtime`, `session_and_aud`, `sessions`, `started`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `NotParsed`, `Parsed`, `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
@@ -1006,6 +1006,8 @@ class ChannelsViewDto {
 }
 
 class ChatBodyDto {
+  /// The author's package claim on the original message line only.
+  final Uint8List? commandPackage;
   final bool canErase;
   final String text;
 
@@ -1046,6 +1048,7 @@ class ChatBodyDto {
   final OutsideDto? outside;
 
   const ChatBodyDto({
+    this.commandPackage,
     required this.canErase,
     required this.text,
     required this.channels,
@@ -1066,6 +1069,7 @@ class ChatBodyDto {
 
   @override
   int get hashCode =>
+      commandPackage.hashCode ^
       canErase.hashCode ^
       text.hashCode ^
       channels.hashCode ^
@@ -1088,6 +1092,7 @@ class ChatBodyDto {
       identical(this, other) ||
       other is ChatBodyDto &&
           runtimeType == other.runtimeType &&
+          commandPackage == other.commandPackage &&
           canErase == other.canErase &&
           text == other.text &&
           channels == other.channels &&
@@ -2168,7 +2173,7 @@ enum SessionEndDto {
 /// Everything the app shows now. It covers every commit up to `state_rev`.
 class SessionFrameDto {
   final BigInt number;
-  final ExtensionRunDto? extensionRun;
+  final List<ExtensionFrameDto> extensionRuns;
   final BigInt showNumber;
   final BigInt stateRev;
 
@@ -2200,7 +2205,7 @@ class SessionFrameDto {
 
   const SessionFrameDto({
     required this.number,
-    this.extensionRun,
+    required this.extensionRuns,
     required this.showNumber,
     required this.stateRev,
     required this.mentionHistory,
@@ -2218,7 +2223,7 @@ class SessionFrameDto {
   @override
   int get hashCode =>
       number.hashCode ^
-      extensionRun.hashCode ^
+      extensionRuns.hashCode ^
       showNumber.hashCode ^
       stateRev.hashCode ^
       mentionHistory.hashCode ^
@@ -2238,7 +2243,7 @@ class SessionFrameDto {
       other is SessionFrameDto &&
           runtimeType == other.runtimeType &&
           number == other.number &&
-          extensionRun == other.extensionRun &&
+          extensionRuns == other.extensionRuns &&
           showNumber == other.showNumber &&
           stateRev == other.stateRev &&
           mentionHistory == other.mentionHistory &&

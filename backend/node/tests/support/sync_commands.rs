@@ -65,6 +65,7 @@ impl Request {
                 };
                 assert!(count.unwrap().now >= self.stamp);
                 let expected = ChatPayload::Post {
+                    label: Default::default(),
                     posted_time_ms: self.stamp,
                     text: text.into(),
                     reply_to: None,

@@ -25,6 +25,7 @@ import '../core/protocol.dart'
         SavedPane,
         Snapshot;
 import 'alert_session.dart';
+import 'appearance.dart' show TrialBar;
 import 'calendar_time.dart' show relativeTime, restOfDay;
 import 'desktop_alerts.dart';
 import 'desktop_files.dart';
@@ -76,16 +77,17 @@ const double stackEdge = 96;
 int fitFor(double width) =>
     width <= narrowWidth ? 1 : max(2, width ~/ columnWidth);
 
-/// Use the same space for the preview and the live columns. Below the
-/// minimum usable width the chat list goes into its normal drawer.
+/// Below the minimum usable width the chat list goes into its normal drawer.
 class LayoutFit {
-  LayoutFit(SharedLayout layout, double width) {
-    double sideWidth(LayoutColumn column) => switch (column.width) {
-      ColumnWidth.automatic => (width * .2).clamp(216.0, 260.0),
-      ColumnWidth.half => 216,
-      ColumnWidth.wide => 300,
-      ColumnWidth.full => 360,
-    };
+  LayoutFit(BuildContext context, SharedLayout layout, double width) {
+    double sideWidth(LayoutColumn column) => column.items.single.collapsed
+        ? buttonSize(context, 40)
+        : switch (column.width) {
+            ColumnWidth.automatic => (width * .2).clamp(216.0, 260.0),
+            ColumnWidth.half => 216,
+            ColumnWidth.wide => 300,
+            ColumnWidth.full => 360,
+          };
     final sides = layout.fixed;
     final needed = sides.fold<double>(
       0,
@@ -113,8 +115,7 @@ class LayoutFit {
   late final int fit;
 }
 
-/// The preview and the live strip reserve the same space for peeks and
-/// apply the same width choice to the focused column.
+/// Reserve space for peeks and apply the focused column's width choice.
 class StripFit {
   StripFit(
     BuildContext context,
@@ -1228,6 +1229,19 @@ class ShellState extends State<Shell> {
   );
 
   Widget _content() => Scaffold(
+    bottomNavigationBar: switch (state.trial) {
+      final trial? => ExcludeFocus(
+        excluding: _covered,
+        child: IgnorePointer(
+          ignoring: _covered,
+          child: ExcludeSemantics(
+            excluding: _covered,
+            child: TrialBar(store, trial, key: ObjectKey(trial)),
+          ),
+        ),
+      ),
+      null => null,
+    },
     body: LayoutBuilder(
       builder: (context, box) {
         if (store.historyRecovery case final notice?
@@ -1235,9 +1249,12 @@ class ShellState extends State<Shell> {
           return _historyRecovery(notice);
         }
         final layout = state.activeSpace.layout;
-        final sides = layout == null ? null : LayoutFit(layout, box.maxWidth);
+        final sides = layout == null
+            ? null
+            : LayoutFit(context, layout, box.maxWidth);
         final mentions =
             sides != null &&
+            !layout!.folded('mentions') &&
             (sides.left.containsKey('mentions') ||
                 sides.right.containsKey('mentions'));
         final fit = sides?.fit ?? fitFor(box.maxWidth);
@@ -1258,14 +1275,12 @@ class ShellState extends State<Shell> {
         Widget side(MapEntry<String, double> col) => SizedBox(
           key: ValueKey(col.key),
           width: col.value,
-          child: FocusTraversalGroup(
-            child: switch (col.key) {
-              'chat-list' => sidebar,
-              'people' => PeopleColumn(state: state, dispatch: store.dispatch),
-              'mentions' => MentionsColumn(store),
-              'files' => FilesColumn(store),
-              _ => throw StateError('Unknown fixed part: ${col.key}'),
-            },
+          child: SideColumn(
+            store: store,
+            layout: layout!,
+            part: col.key,
+            composer: _focusTarget == state.composeChat ? _inputTarget : null,
+            onLeft: sides!.left.containsKey(col.key),
           ),
         );
         final friends = state.inFriends;
@@ -1912,6 +1927,8 @@ class ShellState extends State<Shell> {
           composing &&
           !stacked &&
           (state.conv(chat).commandError != null ||
+              state.privateCard != null ||
+              state.candidates(chat).isNotEmpty ||
               state.fileWork(chat) != null ||
               state.conv(chat).otherDrafts.isNotEmpty ||
               state.canTransferIn(chat) && state.attachNotice != null);
@@ -2141,7 +2158,7 @@ class ShellState extends State<Shell> {
     bool arrange,
     bool drawer,
   ) {
-    Widget pane(Item item, Rect at) => Positioned.fromRect(
+    Widget pane(LayoutItem item, Rect at) => Positioned.fromRect(
       key: ValueKey(ident('item', item.chat)),
       rect: at,
       child: MetaData(

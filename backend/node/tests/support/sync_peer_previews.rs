@@ -13,6 +13,23 @@ pub(super) const REQUIRED: [&str; 6] = [
     "App forwarded preview",
 ];
 
+// A live delivery can publish trust while a grant counts signed originals.
+// Only a superseded observation calls for another look. A current refusal
+// or a stopped writer is a failure of the history.
+fn live_writer(
+    node: &Arc<Node>,
+    chat: AudienceId,
+    package: &[u8],
+) -> anyhow::Result<Arc<lalia_node::sync::app_writer::Grant>> {
+    loop {
+        let watch = node.watch_access()?;
+        match watch.grant_app(chat, package.to_vec(), 1) {
+            Err(_) if !watch.current() => continue,
+            result => return result,
+        }
+    }
+}
+
 impl Kit {
     /// Only name roots whose originals this device has seen. Restarts,
     /// missed deliveries and older versions all affect the choice.
@@ -74,12 +91,7 @@ impl Kit {
                 .await
                 .unwrap();
         }
-        let grant = p
-            .node
-            .watch_access()
-            .unwrap()
-            .grant_app(chat, package.clone(), 1)
-            .unwrap();
+        let grant = live_writer(&p.node, chat, &package).unwrap();
         let send = || async {
             let answer = grant
                 .click(hex::encode(name.event_id.as_bytes()), action.clone())

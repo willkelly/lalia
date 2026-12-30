@@ -343,6 +343,7 @@ impl Device {
             base_fingerprint: None,
             explicit_event_id: None,
             command: ChatCommand::Post {
+                label: Default::default(),
                 text: text.to_owned(),
                 reply_to: None,
                 requested_ms: None,

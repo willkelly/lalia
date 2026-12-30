@@ -196,6 +196,54 @@ pub struct Count {
     pub prev: i64,
 }
 
+/// The author's claim about which package supplied the original text.
+/// It grants no rights. Older readers skip the whole field.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PostLabel(Option<Box<[u8]>>);
+
+impl PostLabel {
+    pub const NONE: Self = Self(None);
+
+    pub fn from_package(bytes: &[u8]) -> Option<Self> {
+        crate::valid_package(bytes).then(|| Self(Some(bytes.into())))
+    }
+
+    pub fn package(&self) -> Option<&[u8]> {
+        self.0.as_deref()
+    }
+}
+
+impl<'a, C> Decode<'a, C> for PostLabel {
+    fn decode(d: &mut Decoder<'a>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
+        // Anything a previous reader could skip must leave the Post readable.
+        let label = d.probe().bytes().ok().and_then(Self::from_package);
+        d.skip()?;
+        Ok(label.unwrap_or_default())
+    }
+
+    fn nil() -> Option<Self> {
+        Some(Self::default())
+    }
+}
+
+impl<C> Encode<C> for PostLabel {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        let bytes = self
+            .package()
+            .ok_or_else(|| minicbor::encode::Error::message("absent label"))?;
+        e.bytes(bytes)?;
+        Ok(())
+    }
+
+    fn is_nil(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 struct PostWire {
@@ -222,6 +270,8 @@ struct PostWire {
     /// Only a bridge's device can say this.
     #[n(10)]
     origin: Option<Box<Origin>>,
+    #[n(32)]
+    label: PostLabel,
 }
 
 /// The choices of a poll. The text of the post is its question.
@@ -320,6 +370,7 @@ struct CloseWire {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatPayload {
     Post {
+        label: PostLabel,
         posted_time_ms: i64,
         text: String,
         reply_to: Option<MessageRef>,
@@ -382,6 +433,7 @@ impl<C> Encode<C> for ChatPayload {
     ) -> Result<(), minicbor::encode::Error<W::Error>> {
         match self {
             ChatPayload::Post {
+                label,
                 posted_time_ms,
                 text,
                 reply_to,
@@ -395,6 +447,7 @@ impl<C> Encode<C> for ChatPayload {
             } => {
                 e.array(2)?.u32(0)?;
                 PostWire {
+                    label: label.clone(),
                     posted_time_ms: *posted_time_ms,
                     text: text.clone(),
                     reply_to: *reply_to,
@@ -513,6 +566,7 @@ impl<'b, C> Decode<'b, C> for ChatPayload {
                     ));
                 }
                 Ok(ChatPayload::Post {
+                    label: w.label,
                     posted_time_ms: w.posted_time_ms,
                     text: w.text,
                     reply_to: w.reply_to,

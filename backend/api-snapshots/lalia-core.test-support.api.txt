@@ -1688,6 +1688,7 @@ pub lalia_core::CoreStore::fn path_seen(self: &mut Self, hash: BlobHash, path: &
 pub lalia_core::CoreStore::fn pending_edits(self: &Self, chat: AudienceId) -> impl Iterator<Item = (DeviceId, i64)> + '_
 pub lalia_core::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
 pub lalia_core::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
+pub lalia_core::CoreStore::fn post_id_used(self: &Self, chat: AudienceId, action_id: &str) -> Result<bool>
 pub lalia_core::CoreStore::fn readers_acknowledged(self: &Self, chat: AudienceId, kind: u64) -> Result<bool>
 pub lalia_core::CoreStore::fn rebuild_view(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
 pub lalia_core::CoreStore::fn rebuild_work(self: &Self, chat: AudienceId) -> Result<crate::RebuildWork>
@@ -1967,6 +1968,7 @@ pub lalia_core::store::CoreStore::fn path_seen(self: &mut Self, hash: BlobHash, 
 pub lalia_core::store::CoreStore::fn pending_edits(self: &Self, chat: AudienceId) -> impl Iterator<Item = (DeviceId, i64)> + '_
 pub lalia_core::store::CoreStore::fn pending_rebuild_chats(self: &Self) -> Result<Vec<AudienceId>>
 pub lalia_core::store::CoreStore::fn personal_audience(self: &Self) -> Option<AudienceId>
+pub lalia_core::store::CoreStore::fn post_id_used(self: &Self, chat: AudienceId, action_id: &str) -> Result<bool>
 pub lalia_core::store::CoreStore::fn readers_acknowledged(self: &Self, chat: AudienceId, kind: u64) -> Result<bool>
 pub lalia_core::store::CoreStore::fn rebuild_view(self: &mut Self, aud: AudienceId, version: u32) -> Result<ChatRunState>
 pub lalia_core::store::CoreStore::fn rebuild_work(self: &Self, chat: AudienceId) -> Result<crate::RebuildWork>

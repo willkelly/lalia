@@ -350,6 +350,19 @@ fn windows_worker_refuses_a_normal_process_token() {
 }
 
 #[test]
+fn maximum_component_compiles_and_answers() {
+    let mut bytes = FRIENDS.as_bytes().to_vec();
+    bytes.resize(1 << 20, b' ');
+    let mut worker = Worker::start(executable(), &bytes).unwrap();
+    assert_eq!(filter(&mut worker, "film", 0), 3);
+    bytes.push(b' ');
+    assert_eq!(
+        Worker::start(executable(), &bytes).err().unwrap().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+}
+
+#[test]
 fn mention_and_reply_are_separate_facts() {
     let guest = FRIENDS.replace(
         "(block $done",
@@ -365,6 +378,9 @@ fn mention_and_reply_are_separate_facts() {
 fn invalid_requests_close_the_stream_without_a_reply() {
     for input in [vec![0; 4], vec![0, 0], vec![2, 0, 0, 0, 1]] {
         let (_process, mut send, mut receive) = spawn(executable()).unwrap();
+        let mut ack = [0];
+        receive.read_exact(&mut ack).unwrap();
+        assert_eq!(ack, *b"A");
         let size = 0x8000_0000 | u32::try_from(DRAW.len()).unwrap();
         send.write_all(&size.to_le_bytes()).unwrap();
         send.write_all(DRAW.as_bytes()).unwrap();
@@ -382,6 +398,9 @@ fn invalid_requests_close_the_stream_without_a_reply() {
         vec![0, 2, 0, 0, 0, b'f'],
     ] {
         let (_process, mut send, mut receive) = spawn(executable()).unwrap();
+        let mut ack = [0];
+        receive.read_exact(&mut ack).unwrap();
+        assert_eq!(ack, *b"A");
         send.write_all(&u32::try_from(FRIENDS.len()).unwrap().to_le_bytes())
             .unwrap();
         send.write_all(FRIENDS.as_bytes()).unwrap();

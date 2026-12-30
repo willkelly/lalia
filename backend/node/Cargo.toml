@@ -18,7 +18,9 @@ base64 = "0.23"
 bao-tree = { version = "0.17", default-features = false, features = ["tokio_fsm", "validate"] }
 blake3 = "1"
 bytes = "1"
+chardetng = { version = "=1.0.0", default-features = false }
 ed25519-dalek = { version = "3", features = ["zeroize"] }
+encoding_rs = { version = "=0.8.44", default-features = false }
 flate2 = "1"
 hex = "0.4"
 iroh = { version = "1", default-features = false, features = ["tls-ring", "unstable-net-report"] }

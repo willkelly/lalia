@@ -18,7 +18,12 @@ List<RecalledCommand> _restoreCommands(List<RecalledCommand> history) {
   return List.unmodifiable(entries.reversed);
 }
 
-String _commandHelp(String? topic, {required bool nick, required bool polls}) {
+String _commandHelp(
+  String? topic, {
+  required bool nick,
+  required bool polls,
+  required Iterable<CommandRecipient> commands,
+}) {
   final descriptions = {
     'reply': 'Reply to the selected message.',
     'msg':
@@ -40,6 +45,9 @@ String _commandHelp(String? topic, {required bool nick, required bool polls}) {
     for (final MapEntry(:key, :value) in commandUsage.entries)
       if (topic == key || topic == null && (polls || key != 'poll'))
         '$value — ${descriptions[key]}',
+    for (final c in commands)
+      if (topic == null || topic == c.copy.command)
+        '/${c.copy.command} TEXT — ${c.post ? 'Posts as you' : 'Private result'} from ${c.copy.name} (${c.copy.publisher}).',
     if (topic == null) 'Start with // to send a literal slash.',
   ].join('\n\n');
 }
@@ -166,8 +174,9 @@ void _submitChat(
   List<Effect> effects,
   String chat,
   int? nowMs,
-  Set<int> warned,
-) {
+  Set<int> warned, {
+  CommandOffer? offer,
+}) {
   final c = s.convs[chat];
   if (c == null || !s.canSubmit(chat)) return;
   s._forgetRefusals(chat);
@@ -185,8 +194,9 @@ void _submitChat(
   }
 
   final command = c.composer.postId == null
-      ? parseCommand(c.draft)
+      ? s._parseHere(chat, c.draft)
       : PlainText(c.draft);
+  if (s.hasCommand(chat) && command is! PrivateCommand) s.privateCard = null;
 
   // Record once on local acceptance, never on a later receipt or retry.
   void remember() {
@@ -207,6 +217,9 @@ void _submitChat(
   var destination = chat;
   final String body;
   switch (command) {
+    case PrivateCommand():
+      s._submitPrivate(chat, c, command, offer);
+      return;
     case InvalidCommand(:final message):
       c.commandError = message;
       return;
@@ -244,6 +257,7 @@ void _submitChat(
           topic,
           nick: s.core.accountSetup || s.core.networkId == null,
           polls: s.core.polls,
+          commands: s.commandsIn(chat),
         ),
         commandHelp: true,
         showChatKeys: topic == null,

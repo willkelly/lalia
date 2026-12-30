@@ -109,6 +109,7 @@ fn mirrored(first: usize) -> Vec<(u8, Vec<u8>)> {
         ..Fixed::default()
     };
     let post = |writer| ChatPayload::Post {
+        label: Default::default(),
         poll: None,
         posted_time_ms: 5_000,
         text: "outside".into(),
@@ -171,6 +172,7 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
         summary: Some("Summary".into()),
     };
     let post = |reply_to| ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: 1_000,
         text: "post".into(),
         reply_to,
@@ -278,6 +280,7 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
     ]);
     // A post with only text, then one with a field that may be ignored.
     let plain = encode(&ChatPayload::Post {
+        label: Default::default(),
         sent_ms: None,
         posted_time_ms: 1_000,
         text: "plain".into(),
@@ -291,6 +294,17 @@ fn chat() -> Vec<(u8, Vec<u8>)> {
     })
     .unwrap();
     entries.extend([(1, plain.clone()), (1, with_field(&plain, 32))]);
+    let mut labelled = with_field(&plain, 32);
+    labelled.pop();
+    labelled.extend([0x58, 36]);
+    labelled.extend([0x42; 32]);
+    labelled.extend(b"dice");
+    let changed = message(entries.len());
+    entries.extend([
+        (1, labelled.clone()),
+        (1, labelled),
+        (1, encode(&edit(changed, "plain")).unwrap()),
+    ]);
     // Every kind once with its next free low key. Whoever takes the number
     // puts the next one here.
     for (free, payload) in [

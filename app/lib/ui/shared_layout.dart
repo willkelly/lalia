@@ -6,6 +6,7 @@ typedef LayoutPlace = ({String key, bool collapsed});
 
 const _current = 'current-chat';
 const _sides = {'chat-list', 'people', 'mentions', 'files'};
+String sideName(String part) => part == 'chat-list' ? 'chat list' : part;
 const _newerLayout = FormatException('This layout needs a newer Lalia.');
 const _noRoom = FormatException('There isn’t room for this layout.');
 const _invalidPlace = FormatException(
@@ -20,11 +21,41 @@ int? _slot(String key) => key == _current
     : null;
 
 class SharedLayout {
-  SharedLayout._(this.file, this.columns, this.correction);
+  SharedLayout._(
+    this.file,
+    this.columns,
+    this.correction, [
+    this._toggled = const {},
+  ]);
   final AppearanceFile file;
   late final String encoded = base64Encode(file.bytes);
   final List<LayoutColumn> columns;
   final String? correction;
+  // Only places that differ from the original need a device setting.
+  final Set<String> _toggled;
+
+  bool folded(String key) =>
+      fixed.any((c) => c.items.single.key == key && c.items.single.collapsed);
+
+  SharedLayout _toggle(String key) => SharedLayout._(
+    file,
+    List.unmodifiable([
+      for (final c in columns)
+        if (c.items.single.key == key)
+          (
+            width: c.width,
+            items: List<LayoutPlace>.unmodifiable([
+              (key: key, collapsed: !c.items.single.collapsed),
+            ]),
+          )
+        else
+          c,
+    ]),
+    correction,
+    Set.unmodifiable(
+      _toggled.contains(key) ? _toggled.difference({key}) : {..._toggled, key},
+    ),
+  );
 
   static LayoutPlace _place(Object? raw) {
     if (raw is! Map<String, Object?>) throw _invalidPlace;
@@ -120,12 +151,12 @@ class SharedLayout {
   void _checkFixed() {
     var inside = false, after = false;
     for (final (i, column) in columns.indexed) {
-      if (column.items.length != 1 || column.items.single.collapsed) {
+      if (column.items.length != 1) {
         throw _newerLayout;
       }
       final key = column.items.single.key;
       if (_slot(key) != null) {
-        if (after) throw _newerLayout;
+        if (after || column.items.single.collapsed) throw _newerLayout;
         inside = true;
       } else {
         if (!_sides.contains(key) ||
@@ -146,7 +177,7 @@ class SharedLayout {
 }
 
 extension LayoutSpace on Space {
-  Item? get currentSlot =>
+  LayoutItem? get currentSlot =>
       columns.expand((c) => c.items).where((i) => i.slot == 0).firstOrNull;
   int get placeCount =>
       (layout?.fixed.length ?? 0) +
@@ -164,7 +195,7 @@ class LayoutPreview {
     int fit,
     int lines,
     String? active,
-    bool reviewing,
+    AppearanceDialog? from,
   })
   _window;
   final Map<int, String?> chats;
@@ -203,9 +234,10 @@ class LayoutPreview {
       fit: state.fit,
       lines: state.lines,
       active: state.activeChat,
-      // A queued press from a cancelled preview must not turn into a
-      // direct layout command once the dialog is gone.
-      reviewing: state.dialog is AppearanceDialog,
+      from: switch (state.dialog) {
+        final AppearanceDialog d => d,
+        _ => null,
+      },
     ), Map.unmodifiable(chats));
   }
 
@@ -218,26 +250,35 @@ class LayoutPreview {
       return false;
     }
   }
+}
 
-  /// The sample needs the same focus and widths, with no conversations.
-  Space sample() {
-    final space = Space()..layout = layout;
-    for (final column in layout.columns) {
-      final slot = _slot(column.items.single.key);
-      if (slot == null) continue;
-      if (slot == 0) space.focus = space.columns.length;
-      space.columns.add(
-        Col(Item('sample:$slot')..slot = slot)..width = column.width,
-      );
-    }
-    return space;
-  }
+class ToggleSide extends UiEvent {
+  const ToggleSide(this.layout, this.part);
+  final SharedLayout layout;
+  final String part;
 }
 
 class UseLayout extends LayoutEvent {
-  const UseLayout(this.preview, {this.anchors = const {}});
+  const UseLayout(
+    this.preview, {
+    this.anchors = const {},
+    this.tryFirst = false,
+  });
   final LayoutPreview preview;
   final Map<String, PaneAnchor> anchors;
+  final bool tryFirst;
+}
+
+class LayoutTrial {
+  LayoutTrial._(this.layout, this._original);
+  final SharedLayout layout;
+  final _PreviousLayout _original;
+}
+
+class EndLayoutTrial extends LayoutEvent {
+  const EndLayoutTrial(this.trial, {required this.keep});
+  final LayoutTrial trial;
+  final bool keep;
 }
 
 class FillSlot extends LayoutEvent {
@@ -280,8 +321,12 @@ class ResetLayout extends LayoutEvent {
 class _PreviousLayout {
   _PreviousLayout(UiState s, Map<String, PaneAnchor> anchors)
     : scope = s.channelScope,
-      space = s.space,
-      spaces = [for (final sp in s.spaces) sp.copy()],
+      placement = (
+        space: s.space,
+        spaces: [for (final sp in s.spaces) sp.copy()],
+        fit: s.fit,
+        lines: s.lines,
+      ),
       positions = {
         for (final item in s.items)
           if (s.listed(item.chat))
@@ -292,17 +337,27 @@ class _PreviousLayout {
             ),
       };
   final ChannelScope scope;
-  final int space;
-  final List<Space> spaces;
+  final _Placement placement;
   final Map<String, ({String? at, bool end, PaneAnchor? anchor})> positions;
 }
 
+typedef _Placement = ({int space, List<Space> spaces, int fit, int lines});
+
 extension WindowLayout on UiState {
+  // All three device writes use this placement, including a shutdown
+  // during the second or later try. No snapshot of chat content is held.
+  _Placement get _kept =>
+      trial?._original.placement ??
+      (space: space, spaces: spaces, fit: fit, lines: lines);
+
+  String? get keptChat {
+    final kept = _kept;
+    return kept.spaces[kept.space].column?.item.chat;
+  }
+
   bool layoutChat(String id) => listed(id) && !core.denied(id);
 
-  /// Keep the same labels when filling a vacancy as in the preview.
-  /// A chat already open here can only be reassigned during preview.
-  Map<String, String> slotChoices({required bool preview}) {
+  Map<String, String> slotChoices() {
     final names = <String, String>{};
     final seen = <String>{}, repeated = <String>{};
     for (final chat in chats) {
@@ -310,7 +365,7 @@ extension WindowLayout on UiState {
       if (!layoutChat(id) || (place(id)?.space ?? space) != space) continue;
       final label = labelName(id, chat.name);
       if (!seen.add(label)) repeated.add(label);
-      if (preview || !isOpen(id)) names[id] = label;
+      if (!isOpen(id)) names[id] = label;
     }
     return {
       for (final MapEntry(:key, :value) in names.entries)
@@ -320,7 +375,8 @@ extension WindowLayout on UiState {
     };
   }
 
-  bool get canUndoLayout => _previousLayout?.scope == channelScope;
+  bool get canUndoLayout =>
+      trial == null && _previousLayout?.scope == channelScope;
 
   /// Rebuild the public parts. There is deliberately no input for labels,
   /// local slot bindings, anchors, drafts, or fields from somebody else's file.
@@ -337,7 +393,10 @@ extension WindowLayout on UiState {
       'items': items,
     };
     Map<String, Object> side(LayoutColumn side) => column(side.width, [
-      {'part': side.items.single.key},
+      {
+        'part': side.items.single.key,
+        if (side.items.single.collapsed) 'collapsed': true,
+      },
     ]);
     final columns = [
       if (layout == null)
@@ -364,36 +423,52 @@ extension WindowLayout on UiState {
     );
   }
 
-  Item _vacant(int slot) {
+  LayoutItem _vacant(int slot) {
     var n = 0;
     while (isOpen('choose:$n')) {
       n++;
     }
-    return Item('choose:$n')..slot = slot;
+    return LayoutItem('choose:$n')..slot = slot;
   }
 }
 
 void _useLayout(UiState s, UseLayout event) {
   final preview = event.preview;
   if (!preview.current(s)) return;
-  if (s.dialog case AppearanceDialog d) {
-    if (d.preview != preview) return;
-    s.dialog = null;
-  } else if (s.dialog != null) {
-    return;
+  if (s.dialog != null && s.dialog is! AppearanceDialog) return;
+  s.dialog = null;
+  final original = s.trial?._original ?? _PreviousLayout(s, event.anchors);
+  if (event.tryFirst) {
+    s.trial = LayoutTrial._(preview.layout, original);
+  } else {
+    s.trial = null;
+    s._previousLayout = original;
   }
-  s._previousLayout = _PreviousLayout(s, event.anchors);
   final previous = {for (final item in s.items) item.chat: item};
-  final space = preview.sample()..name = s.activeSpace.name;
+  final space = Space()
+    ..layout = preview.layout
+    ..name = s.activeSpace.name;
   s.spaces[s.space] = space;
-  for (final column in space.columns) {
-    final slot = column.item.slot!;
+  for (final column in preview.layout.columns) {
+    final slot = _slot(column.items.single.key);
+    if (slot == null) continue;
+    if (slot == 0) space.focus = space.columns.length;
     final id = preview.chats[slot];
-    final item = id == null ? s._vacant(slot) : previous[id] ?? Item(id);
+    final item = id == null ? s._vacant(slot) : previous[id] ?? LayoutItem(id);
     item
       ..slot = slot
       ..weight = 1;
-    column.items[0] = item;
+    space.columns.add(Col(item)..width = column.width);
+  }
+}
+
+void _endTrial(UiState s, LayoutTrial trial, {required bool keep}) {
+  if (s.trial != trial || s.dialog != null || s.drawerOpen) return;
+  s.trial = null;
+  if (keep) {
+    s._previousLayout = trial._original;
+  } else {
+    _restoreLayout(s, trial._original);
   }
 }
 
@@ -401,10 +476,16 @@ void _undoLayout(UiState s) {
   final previous = s._previousLayout;
   if (previous == null || !s.canUndoLayout) return;
   if (s.dialog is AppearanceDialog) s.dialog = null;
+  s._previousLayout = null;
+  _restoreLayout(s, previous);
+}
+
+void _restoreLayout(UiState s, _PreviousLayout previous) {
   s
-    .._previousLayout = null
-    ..spaces = [for (final sp in previous.spaces) sp.copy()]
-    ..space = previous.space;
+    ..spaces = [for (final sp in previous.placement.spaces) sp.copy()]
+    ..space = previous.placement.space
+    ..fit = previous.placement.fit
+    ..lines = previous.placement.lines;
   for (final item in s.items) {
     final id = item.chat;
     if (!s.listed(id) && s.page(id) == null && item.slot == null) {
@@ -423,7 +504,7 @@ void _undoLayout(UiState s) {
 
 void _resetLayout(UiState s, Map<String, PaneAnchor> anchors) {
   if (s.dialog is AppearanceDialog) s.dialog = null;
-  s._previousLayout = _PreviousLayout(s, anchors);
+  if (s.trial == null) s._previousLayout = _PreviousLayout(s, anchors);
   for (final space in s.spaces) {
     space.layout = null;
     for (final col in space.columns) {
@@ -439,7 +520,11 @@ void _resetLayout(UiState s, Map<String, PaneAnchor> anchors) {
 }
 
 void _settleLayouts(UiState s) {
-  if (!s.canUndoLayout) s._previousLayout = null;
+  if (s._previousLayout?.scope != s.channelScope) s._previousLayout = null;
+  if (s.trial case final trial? when trial._original.scope != s.channelScope) {
+    _restoreLayout(s, trial._original);
+    s.trial = null;
+  }
   for (final space in s.spaces) {
     if (space.layout == null) continue;
     for (final column in space.columns) {

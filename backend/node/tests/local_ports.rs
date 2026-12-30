@@ -117,6 +117,7 @@ async fn post(node: &Node, chat: AudienceId, text: &str) {
         base_fingerprint: None,
         explicit_event_id: None,
         command: ChatCommand::Post {
+            label: Default::default(),
             text: text.into(),
             reply_to: None,
             requested_ms: None,

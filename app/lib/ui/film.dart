@@ -4,12 +4,15 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 
 import '../core/player_device.dart';
+import '../core/subtitle_files.dart';
 import '../core/voice.dart';
 import '../core/watch.dart' show mediaAdvance;
+import 'path.dart' show lastName;
 import 'subtitle_choices.dart';
 import 'watch.dart' show rateLabel, time;
 
 part 'film_room.dart';
+part 'film_files.dart';
 part 'film_subtitles.dart';
 
 /// The speeds to choose from, in thousandths of normal speed.
@@ -66,6 +69,7 @@ class MyFilm extends ChangeNotifier {
     this.language,
     this.remember,
     this.subtitleChoices,
+    this.subtitleFiles,
     this.rememberSubtitles,
     int startMs = 0,
     int speed = 1000,
@@ -85,12 +89,14 @@ class MyFilm extends ChangeNotifier {
   String name;
   final FilmDevice _device;
   final SubtitleChoices Function()? subtitleChoices;
+  final SubtitleFiles? Function()? subtitleFiles;
   final ValueChanged<SubtitleChoices>? rememberSubtitles;
   late final subtitles = FilmSubtitles._(
     _device,
     notifyListeners,
     subtitleChoices,
     rememberSubtitles,
+    subtitleFiles,
   );
   final String? Function()? language;
   final ValueChanged<String>? remember;
@@ -547,8 +553,11 @@ class MyFilm extends ChangeNotifier {
   void _fail(String kind, {String? format}) {
     if (_phase == FilmPhase.closed) return;
     if (kind == PlayerFailure.asleep) return close();
+    // A late cancellation or player error cannot make a gone film retryable.
+    if (_problem == PlayerFailure.gone) return;
     _release();
     _problem = kind;
+    if (kind == PlayerFailure.gone) subtitles._end();
     _format = format;
     _enter(FilmPhase.cannotPlay);
   }

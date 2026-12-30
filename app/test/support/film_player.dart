@@ -297,15 +297,18 @@ class FilmRunner
   final int lengthMs;
   final wrong = Wrong();
   List<SubtitleTrack> subtitles = const [];
+  String languages = '';
   final failures = StreamController<SubtitleFailure>.broadcast(sync: true);
   @override
   Stream<SubtitleFailure> get subtitleFailures => failures.stream;
   @override
   Future<SubtitleList> subtitleTracks(int player) async =>
-      (texture: player + 1000000, tracks: subtitles);
+      (texture: player + 1000000, tracks: subtitles, languages: languages);
   ({
     int player,
     int track,
+    SubtitleSource? source,
+    int offsetMs,
     int width,
     int height,
     int lift,
@@ -317,6 +320,8 @@ class FilmRunner
   Future<void> subtitle(
     int player, {
     required int track,
+    SubtitleSource? source,
+    int offsetMs = 0,
     required int width,
     required int height,
     required int lift,
@@ -331,6 +336,8 @@ class FilmRunner
     drawing = (
       player: player,
       track: track,
+      source: source,
+      offsetMs: offsetMs,
       width: width,
       height: height,
       lift: lift,

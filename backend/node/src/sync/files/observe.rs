@@ -174,9 +174,9 @@ mod drawn {
         /// Keep an existing player’s watch alive without opening a new one.
         pub fn hold_open_film(&self, key: &FileKey) -> impl Sized + use<> {
             locked(&self.files.films.players)
-                .open
-                .get(key)
-                .and_then(Weak::upgrade)
+                .playing()
+                .find(|(movie, _)| *movie == key)
+                .and_then(|(_, film)| film.upgrade())
                 .expect("the player has an open film")
         }
     }
@@ -306,8 +306,9 @@ mod drawn {
 
     /// What the tests ask.
     impl Files {
-        pub fn rows(&self) -> Arc<Vec<FileRow>> {
-            locked(&self.view).rows.clone()
+        pub fn shown(&self) -> (u64, Arc<Vec<FileRow>>) {
+            let view = locked(&self.view);
+            (view.revision, view.rows.clone())
         }
 
         pub fn fail_next_write(&self, reason: String) {

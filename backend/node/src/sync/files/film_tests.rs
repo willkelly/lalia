@@ -16,6 +16,134 @@ async fn order(node: &Node, expected: &[BlobHash]) {
     }
 }
 
+/// A subtitle file can name exactly the bytes a player has open. Only
+/// players can move the file forward or put it among recently closed films.
+#[tokio::test]
+async fn separate_subtitles_preserve_the_turn_and_close_order_of_films() {
+    use crate::sync::files::Fault;
+    use lalia_proto::files::Turn;
+    use std::cmp::Reverse;
+
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    node.apply_roster(peers::roster(1, &[(1, true)], &[1]))
+        .await
+        .unwrap();
+    node.files_ready().await.unwrap();
+    node.files_rest().await.unwrap();
+    let held = node.hold_file_driver().await;
+    let mut channel = [1; 32];
+    channel[0] = AUDIENCE_TAG_CHANNEL;
+    let chat = AudienceId::from_bytes(channel);
+    let hash = |n| BlobHash::from_bytes([n; 32]);
+    let key = move |n| lalia_core::folder_film(chat, &[1; 48], hash(n));
+    let named = move |n| FolderFile {
+        path: format!("{n}.srt"),
+        size: 1024,
+        hash: Some(hash(n)),
+        date_ms: None,
+    };
+    let files = &node.files;
+    let older = files.open_film(&key(1));
+    let later = files.open_film(&key(2));
+    let same = files.open_subtitles(&key(1));
+    let only = files.open_subtitles(&key(3));
+    let rows = node
+        .input(move |s| {
+            for n in 1..=3 {
+                s.store.name_folder_film(&key(n), &named(n))?;
+                assert_eq!(s.store.watch_file(&key(n))?, Asked::Done);
+            }
+            s.store.files()
+        })
+        .await
+        .unwrap();
+    let space = files
+        .measure(&node, &rows, None)
+        .await
+        .map_err(Fault::error)
+        .unwrap();
+    let turns = || {
+        files
+            .that_fit(&rows, &space)
+            .into_iter()
+            .map(|(id, _, turn)| (id.hash, turn))
+            .collect::<Vec<_>>()
+    };
+    let waiting = files.wait_for(&key(1), 7, hash(1), 0);
+    assert_eq!(
+        turns(),
+        [
+            (hash(1), Turn::Waiting(Reverse(7))),
+            (hash(3), Turn::First),
+            (hash(2), Turn::Watched),
+        ]
+    );
+    drop(waiting);
+    assert_eq!(turns()[0], (hash(3), Turn::First));
+    drop(older);
+    assert!(turns().contains(&(hash(1), Turn::First)));
+    drop((later, only));
+    // The second film has already closed, but its watch is still in the
+    // table. Another use can arrive before the file driver wakes.
+    let between = files.open_subtitles(&key(2));
+    files
+        .stop_watching(&node)
+        .await
+        .map_err(Fault::error)
+        .unwrap();
+    drop(between);
+    files
+        .stop_watching(&node)
+        .await
+        .map_err(Fault::error)
+        .unwrap();
+    assert_eq!(
+        node.file_table()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.key)
+            .collect::<Vec<_>>(),
+        [key(1)]
+    );
+    let recent = || {
+        locked(&files.view)
+            .collection
+            .closed
+            .iter()
+            .map(|c| c.hash)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(recent(), [hash(2)]);
+    drop(same);
+    files
+        .stop_watching(&node)
+        .await
+        .map_err(Fault::error)
+        .unwrap();
+    assert!(node.file_table().unwrap().is_empty());
+    assert_eq!(recent(), [hash(1), hash(2)]);
+    // A subsequent subtitle request neither promotes nor forgets the film.
+    let again = files.open_subtitles(&key(1));
+    node.input(move |s| {
+        s.store.name_folder_film(&key(1), &named(1))?;
+        assert_eq!(s.store.watch_file(&key(1))?, Asked::Done);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    drop(again);
+    files
+        .stop_watching(&node)
+        .await
+        .map_err(Fault::error)
+        .unwrap();
+    assert!(node.file_table().unwrap().is_empty());
+    assert_eq!(recent(), [hash(1), hash(2)]);
+    drop(held);
+    node.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn waiting_for_pieces_never_rereads_the_table() {
     const ROWS: u32 = 20_000;

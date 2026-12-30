@@ -7,6 +7,7 @@ target_sources(${BINARY_NAME} PRIVATE
   "app_sound_channel.cc"
   "../../player/player.cc"
   "../../player/subtitles.cc"
+  "../../player/subtitle_bitmaps.cc"
   "../../player/subtitle_text.cc"
   "player_channel.cc"
   "video_frame.cc"
@@ -45,7 +46,8 @@ add_executable(subtitle_text_check EXCLUDE_FROM_ALL
 apply_standard_settings(subtitle_text_check)
 target_link_libraries(subtitle_text_check PRIVATE PkgConfig::GST PkgConfig::TEXT)
 add_executable(subtitle_layer_check EXCLUDE_FROM_ALL
-  ../../player/subtitles_test.cc ../../player/subtitles.cc ../../player/subtitle_text.cc)
+  ../../player/subtitles_test.cc ../../player/subtitles.cc
+  ../../player/subtitle_text.cc ../../player/subtitle_bitmaps.cc)
 apply_standard_settings(subtitle_layer_check)
 target_link_libraries(subtitle_layer_check PRIVATE PkgConfig::GST PkgConfig::TEXT)
 add_custom_target(check_subtitle_text
@@ -204,6 +206,8 @@ if(DEFINED ENV{GUIX_ENVIRONMENT})
                ${OPUS_LIBRARY_DIRS} ${PULSE_LIBRARY_DIRS}
                ${WAYLAND_LIBRARY_DIRS} ${BAND_LIBRARY_DIRS} ${TEXT_LIBRARY_DIRS})
   if(NOT plugin_files)
+    # The Guix profile lacks our transport modules with Blu-ray DTS.
+    list(REMOVE_ITEM plugins libgstmpegtsdemux.so libgstvideoparsersbad.so)
     foreach(plugin IN LISTS plugins)
       set(module "$ENV{GUIX_ENVIRONMENT}/lib/gstreamer-1.0/${plugin}")
       if(NOT EXISTS "${module}")

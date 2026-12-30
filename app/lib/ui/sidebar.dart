@@ -30,9 +30,10 @@ TextStyle _type(double size, Color color, {FontWeight? weight}) =>
     Lalia.tabular.copyWith(fontSize: size, color: color, fontWeight: weight);
 
 class Sidebar extends StatelessWidget {
-  const Sidebar({super.key, required this.store});
+  const Sidebar({super.key, required this.store, this.fold});
 
   final Store store;
+  final Widget? fold;
 
   @override
   Widget build(BuildContext context) {
@@ -224,7 +225,15 @@ class Sidebar extends StatelessWidget {
           builder: (context, box) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _Find(store: store),
+              if (fold case final button?)
+                m.Row(
+                  children: [
+                    Expanded(child: _Find(store: store)),
+                    button,
+                  ],
+                )
+              else
+                _Find(store: store),
               Expanded(
                 // Every row is built, so a jump can scroll to any of them.
                 child: SingleChildScrollView(
@@ -670,6 +679,7 @@ class Pressable extends StatelessWidget {
   const Pressable({
     super.key,
     this.identifier,
+    this.focusNode,
     required this.label,
     this.selected,
     this.enabled,
@@ -681,6 +691,7 @@ class Pressable extends StatelessWidget {
   });
 
   final String? identifier;
+  final FocusNode? focusNode;
   final String label;
   final bool? selected;
   final bool? enabled;
@@ -697,6 +708,7 @@ class Pressable extends StatelessWidget {
     final ink = InkWell(
       // As in OffButton, start with a fresh Focus when enabled.
       key: ValueKey(onTap != null),
+      focusNode: focusNode,
       onTap: onTap,
       onLongPress: onMenu,
       onSecondaryTapUp: onMenu == null

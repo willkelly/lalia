@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "../../../backend/screen/feed.h"
@@ -24,7 +25,7 @@ class PlayerInbox {
   };
   struct Message {
     flutter::EncodableMap fields;
-    std::unique_ptr<const LaliaFeed, Release> feed;
+    std::unique_ptr<const LaliaFeed, Release> picture, subtitles;
   };
   const flutter::StandardMessageCodec& codec_ =
       flutter::StandardMessageCodec::GetInstance();
@@ -40,19 +41,26 @@ class PlayerChannel {
   // Takes the feed even on failure (a negative id).
   using Show = std::function<int64_t(const LaliaFeed*)>;
   using Hide = std::function<void(int64_t)>;
+  using Reading = std::function<void(std::vector<std::string>)>;
 
   PlayerChannel(flutter::BinaryMessenger* messenger, PlayerInbox& inbox,
-                std::function<bool()> wake, Call call, Show show, Hide hide);
+                std::function<bool()> wake, Call call, Show show, Hide hide,
+                Reading reading);
   ~PlayerChannel();
   void Receive();
   void Sleep();
 
  private:
   using Result = std::unique_ptr<flutter::MethodResult<>>;
+  enum class Reply { Empty, Open, Tracks };
   struct Request {
     int64_t player;
-    bool opening;
+    Reply reply;
     Result result;
+  };
+  struct Textures {
+    int64_t picture = -1;
+    int64_t subtitles = -1;
   };
   void Handle(const flutter::MethodCall<>& method, Result result);
   bool Send(const std::string& method, flutter::EncodableMap fields,
@@ -68,8 +76,8 @@ class PlayerChannel {
   const Call call_;
   const Show show_;
   const Hide hide_;
+  const Reading reading_;
   bool listening_ = false;
   std::map<int64_t, Request> pending_;
-  // Player to Flutter texture. Negative until the native open answers.
-  std::map<int64_t, int64_t> players_;
+  std::map<int64_t, Textures> players_;
 };

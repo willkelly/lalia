@@ -14,6 +14,7 @@
 
 #include "../../linux/runner/media_bus.h"
 #include "../../player/memory_film.h"
+#include "../../player/subtitle_surface.h"
 #include "../Runner/FilmPixels.h"
 #include "Bars.h"
 
@@ -69,7 +70,7 @@ struct Film {
   void wait_for_bytes() {
     std::unique_lock<std::mutex> lock(mutex);
     if (header) {
-      check(!offset && length == 12, "header first");
+      check(!offset && length == sizeof(FilmStream::header), "header first");
       header = false;
       return;
     }
@@ -217,6 +218,31 @@ struct Window final : PlayerSystem {
   }
 };
 
+void edge() {
+  g_autoptr(GstSample) sample = nullptr;
+  check(subtitles::surface(2, 1, 0, sample, [](guint8* p) {
+    p[0] = 128;
+    p[1] = 64;
+    p[3] = 128;
+    return true;
+  }), "half-transparent subtitle sample");
+  FilmPixels pixels;
+  auto frame = pixels.frame(sample);
+  check(frame && CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA &&
+            CVPixelBufferLockBaseAddress(frame, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess,
+        "subtitle BGRA texture");
+  const auto* p = static_cast<const uint8_t*>(CVPixelBufferGetBaseAddress(frame));
+  check(p && p[3] == 128 && !p[4] && !p[5] && !p[6] && !p[7], "alpha and clear pixel");
+  for (int background : {0, 255}) {
+    const int behind = (255 - p[3]) * background / 255;
+    check(p[0] + behind == (background ? 127 : 0) &&
+              p[1] + behind == (background ? 191 : 64) &&
+              p[2] + behind == (background ? 255 : 128), "premultiplied edge");
+  }
+  CVPixelBufferUnlockBaseAddress(frame, kCVPixelBufferLock_ReadOnly);
+  CVPixelBufferRelease(frame);
+}
+
 void play(GMainContext* context, const std::string& path, bool bars) {
   Film film(context);
   std::ifstream file(path, std::ios::binary);
@@ -234,6 +260,10 @@ void play(GMainContext* context, const std::string& path, bool bars) {
                 {"size", int64_t(film.bytes.size())}, {"revision", int64_t{0}}},
                [&](const char* code, PlayerMap reply) {
                  check(!code, code);
+#ifdef LALIA_PACKED_CHECK
+                 check((reply.count("has_subtitles") && std::get<bool>(reply.at("has_subtitles"))) ==
+                           !std::getenv("LALIA_MISSING_RENDERER"), "optional subtitle renderer");
+#endif
                  check(std::get<int64_t>(reply.at("texture")) == 73 &&
                            std::get<int64_t>(reply.at("width")) == (bars ? 512 : 160) &&
                            std::get<int64_t>(reply.at("height")) == (bars ? 256 : 90),
@@ -305,6 +335,7 @@ int main(int argc, char** argv) {
   check(!bars || argc == 4, "one colour film");
   @autoreleasepool {
     check(init_player(argv[1]), "pinned registry");
+    edge();
     if (!bars) {
       for (auto name : {"avdec_h264", "avdec_h265", "dcaparse", "avdec_dca",
                         "avdec_truehd", "ac3parse", "avdec_ac3", "avdec_eac3"}) {
@@ -312,7 +343,9 @@ int main(int argc, char** argv) {
         check(factory, name);
       }
     }
+#ifndef LALIA_PACKED_CHECK
     check(!gst_element_factory_find("osxaudiosink"), "no audio device plugin");
+#endif
 #ifdef LALIA_FILM_CHECK_SOFTWARE
     check(!gst_element_factory_find("vtdec"), "software registry");
 #endif

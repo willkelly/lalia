@@ -22,6 +22,8 @@ use crate::sync::Node;
 
 mod index;
 pub use index::FilmIndex;
+mod separate;
+pub use separate::{DvdIndex, SubtitleFile};
 
 #[cfg(test)]
 #[path = "film_tests.rs"]
@@ -114,7 +116,8 @@ impl Node {
         click: u32,
     ) -> anyhow::Result<Option<impl FilmSource + use<>>> {
         if let Some(own) = self.own_film(key).await? {
-            return self.own_from_disk(key, own).await.map(Some);
+            let film = self.own_from_disk(key, own).await?;
+            return Ok(Some(Playing::Own(Arc::new(film), watch::Sender::new(()))));
         }
         let mut changed = self.watch_files();
         let open = self.files.open_film(key);
@@ -205,7 +208,7 @@ impl Node {
         self: &Arc<Self>,
         key: &FileKey,
         (share, file): (OwnShare, SharedFile),
-    ) -> anyhow::Result<Playing> {
+    ) -> anyhow::Result<Own> {
         let place = share.place(&file.path);
         let at = OwnPath {
             disk: self.files.disk(&place).await?,
@@ -217,13 +220,12 @@ impl Node {
         let there = self.files.own_bytes(&at, share.root, None, 0..0).await;
         let (original, _) =
             there.context("This file has changed, or its disk is not there. Look again.")?;
-        let source = Own {
+        Ok(Own {
             node: Arc::downgrade(self),
             key: key.clone(),
             at,
             original,
-        };
-        Ok(Playing::Own(Arc::new(source), watch::Sender::new(())))
+        })
     }
 
     async fn watch_file(&self, key: &FileKey) -> anyhow::Result<Asked> {

@@ -175,6 +175,19 @@ pub async fn do_file_name(session_id: u64, key: FileKeyDto) -> Result<Option<Str
     Ok(name.map_err(|e| e.to_string())?)
 }
 
+/// A small attachment already here, at most 64 KiB. None if the post
+/// no longer names this file or the device cannot supply it.
+pub async fn do_posted_bytes(
+    session_id: u64,
+    key: FileKeyDto,
+    file: FileRefDto,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let (rt, key) = file_key(session_id, key)?;
+    let hash = BlobHash::from_bytes(parse_hex32("file", &file.hash_hex)?);
+    let read = rt.node.posted_bytes(key, hash, file.size, file.name);
+    Ok(until_closed(&rt, read).await?.map(|bytes| bytes.to_vec()))
+}
+
 /// A film for the player, which takes it by its number (`src/film.rs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilmDto {
@@ -370,12 +383,13 @@ pub(crate) fn film_subtitles(
     id: u32,
     track: u64,
     place_ns: u64,
+    through_ns: u64,
 ) -> Option<crate::film::Subtitles> {
     let rt = get_session(session_id).ok()?;
     if rt.node.ended().is_some() {
         return None;
     }
-    runtime().block_on(rt.films.subtitles(id, track, place_ns))
+    runtime().block_on(rt.films.subtitles(id, track, place_ns, through_ns))
 }
 
 /// What files may take on this device, in bytes.

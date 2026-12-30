@@ -33,6 +33,7 @@ class StreamInput {
     return std::make_unique<StreamInput>(std::move(stream), size);
   }
   const guint8* header() const { return stream->header; }
+  guint32 header_size() const { return stream->header_size; }
 #endif
 
   void attach(GstAppSrc* src) {

@@ -13,6 +13,7 @@ import 'support/fonts.dart';
 import 'support/hegel.dart';
 
 const _copy = ExtensionCopy(
+  requestsPost: false,
   name: 'friends',
   publisher:
       'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
@@ -27,6 +28,7 @@ const _incoming = IncomingExtension(
 );
 const _cleanup = 'It can also delete what it saved itself.';
 final _older = ExtensionCopy(
+  requestsPost: false,
   name: _copy.name,
   publisher: _copy.publisher,
   digest: 'a' * 64,
@@ -96,6 +98,7 @@ void main() {
       unread: true,
     );
     final copy = ExtensionCopy(
+      requestsPost: false,
       name: 'directory',
       publisher: _copy.publisher,
       digest: _copy.digest,
@@ -395,6 +398,7 @@ void main() {
       await _press(tester, 'Show installed copy');
       store.dispatch(ExtensionDecision(replacement, ExtensionAction.confirm));
       expectLookup(_older.name);
+      expect((_dialog(store).page as LookingForExtension).copy, _older);
       inspect(InstalledExtension(_older));
       await tester.pumpAndSettle();
       await _press(tester, 'Review removal');
@@ -448,6 +452,7 @@ void main() {
       // Before granting list access, the same review must explain cleanup
       // without requiring a trip to Details or an initial save.
       final list = ExtensionCopy(
+        requestsPost: false,
         name: 'picnic',
         publisher: _copy.publisher,
         digest: 'c' * 64,
@@ -543,6 +548,7 @@ void main() {
       final update = draw();
       final sameName = draw(), sameKey = draw(), allowed = draw();
       final installed = ExtensionCopy(
+        requestsPost: false,
         name: sameName ? _copy.name : 'other',
         publisher: sameKey ? _copy.publisher : 'another key',
         digest: 'b' * 64,
@@ -582,6 +588,12 @@ void main() {
       expect(find.textContaining(provenance), findsOneWidget);
       final can = allowed && (!update || sameName && sameKey);
       final label = update ? 'Replace' : 'Install only';
+      expect(
+        find.text(
+          'Remove the extension with this name before installing one from a different publisher.',
+        ),
+        update && sameName && !sameKey ? findsOneWidget : findsNothing,
+      );
       expect(find.text(label), can ? findsOneWidget : findsNothing);
       expect(
         find.text('Show installed copy'),
@@ -647,6 +659,7 @@ void main() {
           _copy,
           allowed: true,
           installed: ExtensionCopy(
+            requestsPost: false,
             name: byName ? 'different' : _copy.name,
             publisher: byName ? _copy.publisher : 'different',
             digest: _older.digest,

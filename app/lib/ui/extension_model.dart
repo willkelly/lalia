@@ -15,6 +15,7 @@ const noSources = ExtensionSources(
   unread: false,
 );
 const noAccess = ExtensionChoices(
+  postAnswer: false,
   channel: '',
   read: false,
   mark: false,
@@ -26,6 +27,7 @@ const noAccess = ExtensionChoices(
 extension ExtensionWaiting on ExtensionPhaseDto {
   String? get waitingReason => switch (this) {
     ExtensionPhaseDto.waitingHistory => 'This channel is catching up.',
+    ExtensionPhaseDto.waitingCapacity => 'Other extensions are busy.',
     ExtensionPhaseDto.waitingOpen =>
       'Open this pane or its channel to start the extension.',
     _ => null,
@@ -82,6 +84,7 @@ extension DatedReview on DatedAccess {
 extension ExtensionLimits on ExtensionChoices {
   ExtensionChoices chooseChannel(String next) {
     if (next == channel) return this;
+    if (submit != null) return commandAccess(next);
     return dated == null
         ? edit(channel: next)
         : noAccess.edit(channel: next, dated: noDates);
@@ -95,13 +98,24 @@ extension ExtensionLimits on ExtensionChoices {
   bool get writes => pane || dated?.save == true;
   bool get enabled =>
       pane ||
+      submit == true ||
       dated?.read == true ||
       read && mark ||
       sources?.people == true ||
       sources?.channels == true;
   bool get validSpace => spaceMb > 0 && spaceMb <= 0xffffffff;
   bool get valid {
+    if (postAnswer && submit != true) return false;
     final s = sources;
+    if (submit != null) {
+      return channel.isNotEmpty &&
+          spaceMb == 0 &&
+          s == null &&
+          dated == null &&
+          !read &&
+          !mark &&
+          !pane;
+    }
     if (dated case final d?) {
       return s == null &&
           !pane &&
@@ -134,6 +148,8 @@ extension ExtensionLimits on ExtensionChoices {
     bool? pane,
     ExtensionSources? sources,
     DatedAccess? dated,
+    bool? submit,
+    bool? postAnswer,
     int? spaceMb,
     bool? on,
   }) => ExtensionChoices(
@@ -143,10 +159,16 @@ extension ExtensionLimits on ExtensionChoices {
     pane: pane ?? this.pane,
     sources: sources ?? this.sources,
     dated: dated ?? this.dated,
+    submit: submit ?? this.submit,
+    postAnswer:
+        (submit ?? this.submit) == true && (postAnswer ?? this.postAnswer),
     spaceMb: spaceMb ?? this.spaceMb,
     on_: on ?? on_,
   );
 }
+
+ExtensionChoices commandAccess(String channel) =>
+    noAccess.edit(channel: channel, submit: false, spaceMb: 0);
 
 // A restored place is only a name. The live, verified copy must match
 // the entire key before the host supplies a drawing.
@@ -156,7 +178,7 @@ final _paneKey = RegExp(
 
 String? extensionPublisher(String key) => _paneKey.firstMatch(key)?[1];
 
-PanePage? _extensionPage(String key, List<Item> items) {
+PanePage? _extensionPage(String key, List<LayoutItem> items) {
   final match = _paneKey.firstMatch(key);
   if (match == null) return null;
   final name = match[2]!;
@@ -205,13 +227,27 @@ sealed class ExtensionPage {
 }
 
 class LookingForExtension extends ExtensionPage {
-  const LookingForExtension({this.remove, this.statusName}) : super('looking');
+  const LookingForExtension({
+    this.remove,
+    String? statusName,
+    this.copy,
+    this.damaged,
+  }) : _name = statusName,
+       super('looking');
   final ExtensionCopy? remove;
-  final String? statusName;
+  final String? _name;
+  String? get statusName => copy?.name ?? _name;
+  final ExtensionCopy? copy;
+  final String? damaged;
 }
 
 sealed class ExtensionFinding extends ExtensionPage {
   const ExtensionFinding(super.status);
+}
+
+class ExtensionLibrary extends ExtensionFinding {
+  const ExtensionLibrary(this.slots) : super('library');
+  final List<ExtensionSlotDto> slots;
 }
 
 sealed class ExtensionReview extends ExtensionFinding {
@@ -313,7 +349,8 @@ class OpenExtension extends ExtensionEvent {
 }
 
 class OpenExtensionSettings extends ExtensionEvent {
-  const OpenExtensionSettings();
+  const OpenExtensionSettings([this.copy]);
+  final ExtensionCopy? copy;
 }
 
 /// Replies and clicks both belong to one review, even when two successive
@@ -326,6 +363,11 @@ sealed class ExtensionAnswer extends ExtensionEvent {
 class ExtensionInspected extends ExtensionAnswer {
   const ExtensionInspected(super.request, this.review);
   final ExtensionFinding review;
+}
+
+class ChooseExtension extends ExtensionAnswer {
+  const ChooseExtension(super.request, this.slot);
+  final ExtensionSlotDto slot;
 }
 
 class ChooseExtensionRights extends ExtensionAnswer {
@@ -367,7 +409,7 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
   void show(ExtensionPage page) =>
       s.dialog = ExtensionDialog._(page, fromSettings);
   if (event is OpenExtensionSettings && s.dialog is SettingsDialog) {
-    return show(const LookingForExtension());
+    return show(LookingForExtension(copy: event.copy));
   }
   if (event is OpenExtension) {
     if (s.dialog != null) return;
@@ -383,6 +425,13 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
   }
   final page = d.page;
   switch (event) {
+    case ChooseExtension(:final slot):
+      if (page is! ExtensionLibrary || !page.slots.contains(slot)) return;
+      if (slot.installed case final copy?) {
+        show(LookingForExtension(copy: copy));
+      } else if (slot.damage != null) {
+        show(LookingForExtension(damaged: slot.name));
+      }
     case ChooseExtensionRights(:final choices):
       if (page is IncomingExtension && page.matches && page.allowed) {
         show(
@@ -395,7 +444,7 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
           ),
         );
       } else if (page is InstalledExtension) {
-        if (page.copy.pane != null) {
+        if (page.copy.pane != null || page.copy.command != null) {
           show(InstalledExtension(page.copy, choices.edit(on: false)));
         } else if (choices.valid) {
           show(ChangingExtension(page.copy, choices.edit(on: false), null));
@@ -431,7 +480,7 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
         case (.turnOn || .turnOff, InstalledExtension(:final copy, edit: null)):
           show(ChangingExtension(copy, null, action == ExtensionAction.turnOn));
         case (.showInstalled, IncomingExtension(:final installed?)):
-          show(LookingForExtension(statusName: installed.name));
+          show(LookingForExtension(copy: installed));
         case (.removal, InstalledExtension(:final copy)):
           show(LookingForExtension(remove: copy));
         case (.again, ExtensionProblem p)
@@ -459,7 +508,7 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
         case (.changed, _) when page is! ExtensionProblem:
           show(ExtensionProblem(.changed, lookup));
         case (.done, ChangingExtension(:final copy)):
-          show(LookingForExtension(statusName: copy.name));
+          show(LookingForExtension(copy: copy));
         case (.done, CheckingExtension(:final review)):
           if (review is IncomingExtension) {
             return show(InstalledExtension(review.copy));

@@ -1,11 +1,11 @@
 #include "subtitle_text.h"
+#include "subtitle_surface.h"
 
 #include <ass/ass.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_SFNT_NAMES_H
 #include FT_TRUETYPE_TABLES_H
-#include <gst/video/video.h>
 extern "C" {
 #include <libavcodec/avcodec.h>
 }
@@ -43,40 +43,23 @@ std::string family_name(FT_Face face) {
 // The masks come in painting order, with inverse alpha in the low byte.
 // Flutter wants premultiplied colour. The last row has no stride padding.
 bool paint(const ASS_Image* image, guint8* out, int width, int height, int lift) {
-  // Group the covered lines, including their outlines and nearby lines.
-  // Bucket by bottom edge so joining them costs one sweep up the picture,
-  // regardless of the number or painting order of the masks.
-  std::vector<int> tops(lift ? height + 1 : 0, height);
+  Lift placement(height, lift);
   for (auto* part = image; part; part = part->next) {
     if (!part->w || !part->h) continue;
     if (part->w < 0 || part->h < 0 || part->stride < part->w ||
         part->dst_x < 0 || part->dst_x > width - part->w ||
         part->dst_y < 0 || part->dst_y > height - part->h || !part->bitmap)
       return false;
-    if (lift) {
-      auto& top = tops[part->dst_y + part->h];
-      top = std::min(top, part->dst_y);
-    }
+    placement.include(part->dst_y, part->h);
   }
-  int block = height;
-  if (lift) {
-    const int controls = height - lift;
-    int bottom = height;
-    for (; bottom > 0; --bottom) {
-      if (tops[bottom] == height) continue;
-      if (bottom <= controls &&
-          (block == height || bottom + height / 40 < block)) break;
-      block = std::min(block, tops[bottom]);
-    }
-    lift = std::min(lift, block - bottom);
-  }
+  placement.finish();
   for (; image; image = image->next) {
     if (!image->w || !image->h) continue;
     const auto colour = image->color;
     const unsigned rgba[] = {colour >> 24, (colour >> 16) & 255,
                              (colour >> 8) & 255, 255};
     const unsigned opacity = 255 - (colour & 255);
-    const int top = image->dst_y - (image->dst_y >= block ? lift : 0);
+    const int top = placement.top(image->dst_y);
     for (int y = 0; y < image->h; ++y) {
       const auto* mask = image->bitmap + size_t(y) * image->stride;
       auto* pixel = out + 4 * ((top + y) * width + image->dst_x);
@@ -113,7 +96,8 @@ class Renderer final : public Text {
     if (library) ass_library_done(library);
   }
 
-  bool init(Format format, const std::string& header, const Fonts& fonts) {
+  bool init(Format format, const std::string& header, const Fonts& fonts,
+            std::string* script = nullptr) {
     if (header.size() > header_limit || !g_path_is_absolute(fonts.fallback.c_str()) ||
         !g_file_test(fonts.fallback.c_str(), G_FILE_TEST_IS_REGULAR))
       return false;
@@ -124,8 +108,7 @@ class Renderer final : public Text {
     for (const auto& face : fonts.faces)
       ass_add_font(library, "reading", face.data(), face.size());
     renderer = ass_renderer_init(library);
-    track = ass_new_track(library);
-    if (!renderer || !track) return false;
+    if (!renderer) return false;
     ass_set_cache_limits(renderer, 0, 64);
     std::string family = fonts.faces.empty() ? "DejaVu Sans" : fonts.family;
 #if defined(_WIN32)
@@ -137,6 +120,14 @@ class Renderer final : public Text {
 #endif
     ass_set_fonts(renderer, fonts.fallback.c_str(), family.c_str(), provider,
                   nullptr, 0);
+    if (script) {
+      // The core removed embedded fonts, graphics and comments and
+      // checked the size of both the header and the complete script.
+      track = ass_read_memory(library, script->data(), script->size(), nullptr);
+      return track && track->n_events > 0;
+    }
+    track = ass_new_track(library);
+    if (!track) return false;
     const char* name = nullptr;
     switch (format) {
       case Format::srt: name = "subrip"; break;
@@ -144,6 +135,8 @@ class Renderer final : public Text {
       case Format::mp4: name = "mov_text"; mp4 = true; break;
       case Format::ass:
       case Format::ssa: break;  // Already Matroska dialogue chunks.
+      case Format::pgs:
+      case Format::vobsub:
       case Format::unknown: return false;
     }
     if (name) {
@@ -212,18 +205,9 @@ class Renderer final : public Text {
     changed = change != 0 || refresh || lift != previous_lift;
     previous_lift = lift;
     if (!changed || !image) return true;
-    const size_t size = size_t(width) * height * 4;
-    auto* pixels = static_cast<guint8*>(g_try_malloc0(size));
-    if (!pixels) return false;
-    g_autoptr(GstBuffer) buffer = gst_buffer_new_wrapped(pixels, size);
-    if (!paint(image, pixels, width, height, lift)) return false;
-    GST_BUFFER_PTS(buffer) = place * GST_MSECOND;
-    GstVideoInfo info;
-    if (!gst_video_info_set_format(&info, GST_VIDEO_FORMAT_RGBA, width, height))
-      return false;
-    g_autoptr(GstCaps) caps = gst_video_info_to_caps(&info);
-    sample = gst_sample_new(buffer, caps, nullptr, nullptr);
-    return sample != nullptr;
+    return surface(width, height, place * GST_MSECOND, sample, [&](guint8* pixels) {
+      return paint(image, pixels, width, height, lift);
+    });
   }
 
  private:
@@ -267,6 +251,12 @@ std::unique_ptr<Text> Text::open(Format format, const std::string& header,
                                  const Fonts& fonts) {
   auto result = std::make_unique<Renderer>();
   if (!result->init(format, header, fonts)) return nullptr;
+  return result;
+}
+
+std::unique_ptr<Text> Text::script(std::string bytes, const Fonts& fonts) {
+  auto result = std::make_unique<Renderer>();
+  if (!result->init(Format::ass, {}, fonts, &bytes)) return nullptr;
   return result;
 }
 }  // namespace subtitles

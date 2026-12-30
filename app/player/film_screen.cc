@@ -125,15 +125,15 @@ struct Feed final : LaliaFeed {
   }
 };
 
-class FilmScreen final : public PlayerScreen {
+class Plane {
  public:
-  int64_t id() override {
-    // Once, after preroll. The runner takes this even on a late reply.
+  int64_t id() {
+    // Once, after preroll or track listing. Even late replies own a feed.
     const LaliaFeed* feed = new Feed(frames_);
     return reinterpret_cast<int64_t>(feed);
   }
 
-  bool show(GstSample* sample) override {
+  bool show(GstSample* sample) {
     auto frame = std::make_unique<Frame>();
     if (sample && !frame->map(sample)) return false;
     std::lock_guard<std::mutex> lock(frames_->mutex);
@@ -144,6 +144,19 @@ class FilmScreen final : public PlayerScreen {
 
  private:
   const std::shared_ptr<Frames> frames_ = std::make_shared<Frames>();
+};
+
+class FilmScreen final : public PlayerScreen {
+ public:
+  int64_t id() override { return picture_.id(); }
+  bool show(GstSample* sample) override { return picture_.show(sample); }
+  int64_t subtitle_id() override { return subtitles_.id(); }
+  bool subtitle(GstSample* sample, std::function<void()>) override {
+    return subtitles_.show(sample);
+  }
+
+ private:
+  Plane picture_, subtitles_;
 };
 }  // namespace
 

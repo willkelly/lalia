@@ -1,9 +1,11 @@
 import 'dart:async';
-import 'dart:ui' show SemanticsAction;
+import 'dart:typed_data';
+import 'dart:ui' show PointerDeviceKind, SemanticsAction;
 
 import 'package:flutter/material.dart'
     show
         AppLifecycleState,
+        debugOnRebuildDirtyWidget,
         Focus,
         Rect,
         Size,
@@ -31,11 +33,409 @@ import 'support/fonts.dart';
 import 'support/quiet_bridge.dart';
 
 void main() {
+  testWidgets(
+    'a private command at 320 pixels waits for Submit and preserves a newer draft',
+    (tester) async {
+      const copy = ExtensionCopyDto(
+        requestsPost: false,
+        name: 'metric',
+        command: 'units',
+        publisher: 'Ada',
+        digest: 'unit-test',
+        bytes: 123,
+      );
+      Uint8List package(String name) => Uint8List.fromList([
+        for (var i = 0; i < 32; i++) i,
+        ...name.codeUnits,
+      ]);
+      final bridge = ExtensionBridge()
+        ..installed = copy
+        ..commandPackage = package('dice')
+        ..show(0);
+      // Only the separate blocked-exit test holds draft writes open.
+      bridge.answerSave.complete();
+      RustLib.initMock(api: bridge);
+      addTearDown(RustLib.dispose);
+      final core = await FrbCore.openLocal(dataDir: 'unused');
+      final store = await pumpApp(
+        tester,
+        size: const Size(320, 680),
+        core: core,
+        disposeAtEnd: false,
+      );
+      const chat = '#general';
+      try {
+        await tester.pumpAndSettle();
+        // The author can claim any package, even one not installed here.
+        const publisher =
+            'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f';
+        Future<void> checkClaim(String name) async {
+          final claim =
+              'The author says the extension $name wrote this. Publisher: $publisher';
+          final via = find.text('via $name');
+          expect(via, findsOneWidget);
+          expect(find.textContaining(publisher), findsNothing);
+          expect(find.bySemanticsLabel(claim), findsOneWidget);
+          expect(tester.getRect(via).right, lessThanOrEqualTo(320));
+          final mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await mouse.addPointer(location: tester.getCenter(via));
+          await tester.pumpAndSettle();
+          final hint = find.text(claim, findRichText: true);
+          expect(hint, findsOneWidget);
+          final box = tester.getRect(hint);
+          expect(box.left, greaterThanOrEqualTo(0));
+          expect(box.right, lessThanOrEqualTo(320));
+          await mouse.removePointer();
+          await tester.pumpAndSettle();
+        }
+
+        await checkClaim('dice');
+        final longest = 'w' * 32;
+        bridge
+          ..commandPackage = package(longest)
+          ..show(1)
+          ..news();
+        await tester.pumpAndSettle();
+        await checkClaim(longest);
+        expect(store.state.core.rows.single.text, 'revision 1');
+        bridge.show(2);
+        bridge.extensionRun = ExtensionRunDto(
+          grant: BigInt.one,
+          instance: BigInt.two,
+          copy: copy,
+          phase: ExtensionPhaseDto.waitingCapacity,
+          choices: commandAccess(quietChat).edit(submit: true, on: true),
+          marked: const [],
+        );
+        bridge.news();
+        await tester.pumpAndSettle();
+        expect(find.text('via $longest'), findsNothing);
+        expect(
+          find.bySemanticsLabel(RegExp('The author says the extension')),
+          findsNothing,
+        );
+        expect(store.state.core.rows.single.text, 'revision 2');
+        final field = composer(chat);
+        await tester.enterText(field, '/units 3 km');
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('/units · metric · Private result\nAda'),
+          findsOneWidget,
+        );
+        expect(bridge.submissions, isEmpty);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        final sent = bridge.submissions.single;
+        expect(sent.copy, copy);
+        expect(sent.argument, '3 km');
+        expect(sent.channel, quietChat);
+        expect(
+          find.textContaining('Other extensions are busy.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Dismiss'));
+        await tester.pumpAndSettle();
+        expect(bridge.submissions.last.argument, isNull);
+        expect(bridge.submissions.last.submission, sent.submission);
+        bridge.replies.single.complete(
+          const ExtensionAnswerDto(title: 'late', lines: ['late']),
+        );
+        await tester.pumpAndSettle();
+        expect(store.state.privateCard, isNull);
+        for (final edit in [true, false]) {
+          await tester.enterText(field, '/units 3 km');
+          await tester.pumpAndSettle();
+          await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+          await tester.pumpAndSettle();
+          if (edit) await tester.enterText(field, 'my newer draft');
+          bridge.replies.last.complete(
+            const ExtensionAnswerDto(title: 'Units', lines: ['3 km = 3,000 m']),
+          );
+          await tester.pumpAndSettle();
+          final use = find.widgetWithText(TextButton, 'Use as draft');
+          expect(tester.widget<TextButton>(use).onPressed != null, !edit);
+          await tester.tap(edit ? find.text('Dismiss') : use);
+          await tester.pumpAndSettle();
+          expect(
+            store.state.conv(chat).draft,
+            edit ? 'my newer draft' : '3 km = 3,000 m',
+          );
+        }
+        expect(store.state.commandHistory, isEmpty);
+        expect(bridge.done, isEmpty);
+        expect(typingGoesTo(tester, chat), isTrue);
+        expect(store.state.privateCard, isNull);
+        await tester.enterText(field, '/units 999 km');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(bridge.submissions.last.argument, '999 km');
+        final lines = [for (var i = 0; i < 8; i++) '$i${'x' * 127}'];
+        bridge.replies.last.complete(
+          ExtensionAnswerDto(title: 'Full result', lines: lines),
+        );
+        await tester.pumpAndSettle();
+        for (final label in ['Full result', 'Dismiss', 'Use as draft']) {
+          final part = find.textContaining(label);
+          await tester.ensureVisible(part);
+          await tester.pumpAndSettle();
+          expect(part.hitTestable(), findsOneWidget);
+        }
+        await tester.tap(find.text('Use as draft'));
+        await tester.pumpAndSettle();
+        expect(store.state.conv(chat).draft, lines.join('\n'));
+        expect(store.state.privateCard, isNull);
+        expect(typingGoesTo(tester, chat), isTrue);
+
+        const dice = ExtensionCopyDto(
+          requestsPost: true,
+          name: 'dice',
+          command: 'roll',
+          publisher: 'Sam',
+          digest: 'roll-test',
+          bytes: 123,
+        );
+        bridge.installed = dice;
+        bridge.extensionRun = ExtensionRunDto(
+          grant: BigInt.from(3),
+          instance: BigInt.from(4),
+          copy: dice,
+          phase: ExtensionPhaseDto.waitingOpen,
+          choices: commandAccess(
+            quietChat,
+          ).edit(submit: true, postAnswer: true, on: true),
+          marked: const [],
+        );
+        bridge.news();
+        await tester.pumpAndSettle();
+        await tester.enterText(field, '/roll help');
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(bridge.submissions.last.argument, 'help');
+        bridge.replies.last.complete(
+          const ExtensionAnswerDto(title: 'Dice', lines: ['Write it like 4d6']),
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Private result · dice'), findsOneWidget);
+        expect(find.text('Send this answer'), findsNothing);
+        expect(find.text('Use as draft'), findsOneWidget);
+        await tester.tap(find.text('Dismiss'));
+        await tester.pumpAndSettle();
+        expect(store.state.conv(chat).draft, '/roll help');
+        await tester.enterText(field, '/roll 4d6');
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('/roll · dice · Posts as you\nSam'),
+          findsOneWidget,
+        );
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        final roll = bridge.submissions.last;
+        expect(roll.postAnswer, isTrue);
+        expect(roll.retry, isFalse);
+        expect(roll.argument, '4d6');
+        bridge.replies.last.complete(
+          const ExtensionAnswerDto(
+            title: 'Dice',
+            lines: ['4d6: 14'],
+            posted: false,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Use as draft'), findsNothing);
+        await tester.tap(find.text('Send this answer'));
+        await tester.pumpAndSettle();
+        final retry = bridge.submissions.last;
+        expect(retry.retry, isTrue);
+        expect(retry.submission, roll.submission);
+        expect(retry.window, roll.window);
+        expect(retry.argument, roll.argument);
+        bridge.replies.last.complete(
+          const ExtensionAnswerDto(title: '', lines: [], posted: true),
+        );
+        await tester.pumpAndSettle();
+        expect(store.state.conv(chat).draft, isEmpty);
+        expect(store.state.privateCard, isNull);
+        expect(store.state.commandHistory, isEmpty);
+        expect(bridge.done, isEmpty);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await store.close();
+        await core.close();
+      }
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'only the changed pane rebuilds; a displaced grant keeps its draft',
+    (tester) async {
+      const second = ExtensionCopyDto(
+        requestsPost: false,
+        name: 'tasks',
+        pane:
+            'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:tasks:home',
+        publisher: 'Ada',
+        digest: 'tasks',
+        bytes: 8405,
+      );
+      final bridge = ExtensionBridge()..installed = _list;
+      bridge.otherCopies.add(second);
+      RustLib.initMock(api: bridge);
+      addTearDown(RustLib.dispose);
+      final core = await FrbCore.openLocal(dataDir: 'unused');
+      final store = await pumpApp(
+        tester,
+        size: const Size(1800, 800),
+        core: core,
+        disposeAtEnd: false,
+      );
+      final b = second.pane!;
+      ExtensionFrameDto frame(
+        ExtensionCopyDto copy,
+        int instance,
+        int revision, {
+        ExtensionPhaseDto phase = ExtensionPhaseDto.on_,
+      }) {
+        final id = BigInt.from(instance);
+        final rev = BigInt.from(revision);
+        final view = bridge.paneViews[copy.pane];
+        return ExtensionFrameDto(
+          instance: id,
+          revision: rev,
+          run: ExtensionRunDto(
+            grant: copy == _list ? BigInt.one : BigInt.two,
+            instance: id,
+            copy: copy,
+            phase: phase,
+            choices: noAccess.edit(channel: quietChat, pane: true, on: true),
+            marked: const [],
+            drawing: view?.$2 == null || phase != ExtensionPhaseDto.on_
+                ? null
+                : ExtensionDrawingDto(
+                    exposure: view!.$1,
+                    revision: rev,
+                    rows: [
+                      [
+                        ExtensionLeafDto(
+                          role: .field,
+                          key: 1,
+                          label: '${copy.name} $revision',
+                          checked: false,
+                          enabled: true,
+                        ),
+                      ],
+                    ],
+                  ),
+          ),
+        );
+      }
+
+      Future<void> publish(
+        ExtensionFrameDto first,
+        ExtensionFrameDto other,
+      ) async {
+        bridge.frames = [first, other];
+        bridge.news();
+        await tester.pumpAndSettle();
+      }
+
+      Finder field(String key) => find.descendant(
+        of: byId(ident('pane', key)),
+        matching: find.byType(TextField),
+      );
+      try {
+        await tester.pumpAndSettle();
+        await publish(frame(_list, 1, 1), frame(second, 2, 1));
+        store.dispatch(const ShowPage(_key));
+        await tester.pumpAndSettle();
+        store.dispatch(ShowPage(b));
+        await tester.pumpAndSettle();
+        expect(bridge.visibility.last.$2, [_key, b]);
+        await publish(frame(_list, 1, 2), frame(second, 2, 2));
+        await tester.enterText(field(b), 'never sent');
+        await tester.pumpAndSettle();
+        final before = store.runFor(second);
+        final aField = tester.element(field(_key));
+        final bField = tester.element(field(b));
+        var changed = 0, unchanged = 0;
+        final previous = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, built) {
+          if (element == aField) changed++;
+          if (element == bField) unchanged++;
+        };
+        try {
+          await publish(
+            frame(_list, 1, 3),
+            ExtensionFrameDto(instance: BigInt.two, revision: BigInt.two),
+          );
+        } finally {
+          debugOnRebuildDirtyWidget = previous;
+        }
+        expect(changed, greaterThan(0));
+        expect(unchanged, 0);
+        expect(store.runFor(second), same(before));
+        expect(tester.element(field(b)), same(bField));
+        final expired = tester.widget<TextField>(field(b)).onSubmitted!;
+        await publish(
+          frame(_list, 1, 4),
+          frame(second, 2, 3, phase: .waitingCapacity),
+        );
+        expect(
+          find.textContaining('Other extensions are busy.'),
+          findsOneWidget,
+        );
+        await publish(frame(_list, 1, 5), frame(second, 3, 1));
+        await publish(frame(_list, 1, 6), frame(second, 3, 2));
+        expect(
+          tester.widget<TextField>(field(b)).controller!.text,
+          'never sent',
+        );
+        expect(tester.widget<TextField>(field(_key)).controller!.text, isEmpty);
+        await publish(
+          frame(_list, 1, 7, phase: .failed),
+          ExtensionFrameDto(instance: BigInt.from(3), revision: BigInt.two),
+        );
+        expect(find.text('never sent'), findsOneWidget);
+        expired('never sent');
+        await tester.pumpAndSettle();
+        expect(bridge.actions, isEmpty);
+        await tester.enterText(field(b), 'B only');
+        await tester.testTextInput.receiveAction(TextInputAction.done);
+        await tester.pumpAndSettle();
+        expect(bridge.recipients, [(b, BigInt.from(3))]);
+        expect(bridge.actions.single.control, 1);
+        expect(bridge.actions.single.text, 'B only');
+        expect(tester.widget<TextField>(field(b)).controller!.text, isEmpty);
+        store.dispatch(CloseItem(b));
+        await tester.pumpAndSettle();
+        expect(bridge.visibility.last.$2, [_key]);
+        store.dispatch(const CloseItem(_key));
+        await tester.pumpAndSettle();
+        expect(bridge.visibility.last.$2, isEmpty);
+        expect(
+          bridge.visibility.map((v) => v.$1),
+          orderedEquals(
+            List.generate(bridge.visibility.length, (i) => BigInt.from(i + 1)),
+          ),
+        );
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await store.close();
+        await core.close();
+      }
+    },
+  );
+
   testWidgets('a shared calendar signs only a current, confirmed change', (
     tester,
   ) async {
     await tester.runAsync(loadFontsForPictures);
     const copy = ExtensionCopyDto(
+      requestsPost: false,
       name: 'dates',
       pane:
           'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:dates:home',
@@ -75,6 +475,7 @@ void main() {
         ExtensionSpaceDto? space,
       }) async {
         bridge.extensionRun = ExtensionRunDto(
+          grant: BigInt.one,
           instance: BigInt.one,
           copy: copy,
           phase: ExtensionPhaseDto.on_,
@@ -394,6 +795,7 @@ void main() {
           var revision = 0;
           Future<void> publish({bool details = false}) async {
             bridge.extensionRun = ExtensionRunDto(
+              grant: BigInt.one,
               instance: BigInt.one,
               copy: _directory,
               phase: ExtensionPhaseDto.on_,
@@ -652,6 +1054,7 @@ void main() {
 const _key =
     'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:list:home';
 const _directory = ExtensionCopyDto(
+  requestsPost: false,
   name: 'directory',
   pane:
       'extension:93b6c2cd97e6d5e13528e96145af603864c66e0367f1342e5a72018cdf4a4d71:directory:home',
@@ -666,6 +1069,7 @@ const _directory = ExtensionCopyDto(
   ),
 );
 const _list = ExtensionCopyDto(
+  requestsPost: false,
   name: 'list',
   pane: _key,
   publisher: 'Ada',
@@ -706,11 +1110,13 @@ Future<void> _pane(
     ExtensionListDto? list,
   }) async {
     bridge.extensionRun = ExtensionRunDto(
+      grant: BigInt.one,
       instance: BigInt.one,
       copy: _list,
       phase: phase,
       space: space,
       choices: ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: true,
         channel: quietChat,
@@ -1313,6 +1719,7 @@ Future<void> _check(
   expect(rows, hasLength(3));
   expect(rows.first.outside?.name, 'Mira');
   const copy = ExtensionCopyDto(
+    requestsPost: false,
     name: 'cinema',
     publisher: 'Mira',
     digest: 'checked',
@@ -1343,9 +1750,11 @@ Future<void> _check(
   bridge
     ..omitRows = true
     ..extensionRun = ExtensionRunDto(
+      grant: BigInt.one,
       instance: BigInt.one,
       copy: copy,
       choices: ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: true,
         channel: quietChat,
@@ -1381,9 +1790,11 @@ Future<void> _check(
   bridge
     ..installed = copy
     ..extensionRun = ExtensionRunDto(
+      grant: BigInt.two,
       instance: BigInt.two,
       copy: copy,
       choices: ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: false,
         channel: quietChat,
@@ -1404,14 +1815,17 @@ Future<void> _check(
   expect(find.text('Turn on'), findsOneWidget);
   bridge
     ..extensionRun = ExtensionRunDto(
+      grant: BigInt.from(3),
       instance: BigInt.from(3),
       copy: const ExtensionCopyDto(
+        requestsPost: false,
         name: 'cinema',
         publisher: 'Mira',
         digest: 'different',
         bytes: 42,
       ),
       choices: ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: true,
         channel: quietChat,

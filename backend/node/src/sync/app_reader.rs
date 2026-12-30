@@ -91,6 +91,46 @@ pub struct View<T = Preview> {
     chat: AudienceId,
     queue: Arc<Mutex<Option<Question<T>>>>,
     last: Arc<Mutex<Option<ReadingAt>>>,
+    lane: Option<ReadLane>,
+}
+
+/// A client can share a fair read budget across views. Clones of one
+/// lane serialize even when a cancelled view is replaced before its
+/// transaction has closed. Ordinary independent readers have no lane.
+#[derive(Clone)]
+pub struct ReadLane {
+    budget: Arc<tokio::sync::Semaphore>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl ReadLane {
+    pub fn new(budget: Arc<tokio::sync::Semaphore>) -> Self {
+        Self {
+            budget,
+            turn: Arc::default(),
+        }
+    }
+
+    fn read<T>(
+        &self,
+        stop: &tokio_util::sync::CancellationToken,
+        read: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        // This is the blocking reader task, never the caller or writer.
+        // Acquire the local turn first so a second view of the same data
+        // cannot take a place away from somebody else.
+        let _guards = tokio::runtime::Handle::current().block_on(async {
+            tokio::select! {
+                _ = stop.cancelled() => Err(AfterStop("closing")),
+                permit = async {
+                    let turn = self.turn.lock().await;
+                    let permit = self.budget.acquire().await.map_err(|_| AfterStop("closing"))?;
+                    Ok((turn, permit))
+                } => permit,
+            }
+        })?;
+        read()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -139,6 +179,11 @@ impl<T> Drop for View<T> {
 }
 
 impl<T: Send + 'static> View<T> {
+    pub fn in_lane(mut self, lane: ReadLane) -> Self {
+        self.lane = Some(lane);
+        self
+    }
+
     /// Compare within this view, before asking and again before using an
     /// answer. Follow `Node::watch_state` while exposed. Ordinary arrivals
     /// advance the cursor even when the drawing can stay as it is.
@@ -212,6 +257,12 @@ impl<T: Send + 'static> View<T> {
             return answer;
         }
         let mut queue = self.queue.lock().unwrap();
+        let work: Work<T> = if let Some(lane) = self.lane.clone() {
+            let stop = state.readers.clone();
+            Box::new(move |node, chat, current| lane.read(&stop, || work(node, chat, current)))
+        } else {
+            work
+        };
         let previous = queue.replace(Question {
             work: Some((work, probe)),
             reply,
@@ -306,6 +357,7 @@ impl Node {
             chat,
             queue: Arc::default(),
             last: Arc::default(),
+            lane: None,
         }
     }
 

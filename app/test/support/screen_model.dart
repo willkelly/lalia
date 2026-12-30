@@ -352,6 +352,9 @@ class Held {
       } else if (at < 0) {
         panes.add(next);
       } else {
+        // A notification can replace this chat and the same gesture bring
+        // it back before the next look.
+        opened.removeWhere((line, _) => line.chat == chat);
         panes[at] = next;
       }
     }

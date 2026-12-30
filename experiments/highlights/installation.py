@@ -13,25 +13,28 @@ from silverblue import digest
 HERE = Path(__file__).resolve().parent
 
 
-def compile_caller(path, messages, prepare=False, source="installation.rs"):
+def compile_caller(path, messages, prepare=False, source="installation.rs", test_api=None):
     def library(name):
         archive, = (Path(file) for row in messages if row["reason"] == "compiler-artifact"
                     and row["target"]["name"] == name
                     for file in row["filenames"] if file.endswith(".rlib"))
         return archive
 
-    api = library("lalia_api")
+    installed = library("lalia_api")
+    api = test_api or installed
     command = ["rustc", "--edition=2024", "-Dwarnings", HERE / source,
-               "-o", path, "--extern", f"lalia_api={api}", "-L", api.parent / "deps"]
+               "-o", path, "--extern", f"lalia_api={api}", "-L", installed.parent / "deps"]
     for row in messages:
         if row["reason"] == "build-script-executed":
             for link in row["linked_paths"]:
                 command.extend(["-L", link])
     if prepare:
         command.extend(["--cfg", "prepare"])
+        for name in ("lalia_node", "hex"):
+            command.extend(["--extern", f"{name}={library(name)}"])
     else:
         command.extend(["--extern", f"tokio={library('tokio')}"])
-    if source == "visible.rs":
+    if source in ("visible.rs", "parallel.rs"):
         for name in ("lalia_highlight_desktop", "lalia_release"):
             command.extend(["--extern", f"{name}={library(name)}"])
     subprocess.run(command, check=True)
@@ -46,6 +49,8 @@ def fixtures(folder):
     (folder / "example.lalia").write_bytes(example)
     signed_list = (passive.ROOT / "backend/release/vectors/list.txt").read_bytes()
     (folder / "list.lalia").write_bytes(signed_list + (HERE / "list.wat").read_bytes())
+    reducing = (passive.ROOT / "backend/release/vectors/reducing-list.txt").read_bytes()
+    (folder / "collision.lalia").write_bytes(reducing + (HERE / "reducing-list.wat").read_bytes())
 
     # Another disposable publisher signs the very same component. Neither
     # its package nor a mismatched signature may reach the launcher.
@@ -130,7 +135,7 @@ def check(worker, pin):
         app = folder / "lalia-app"
         fixtures(folder)
         compile_caller(setup, passive.artifacts("test-support"), prepare=True)
-        subprocess.run([setup, "--with-list"], cwd=folder, check=True)
+        subprocess.run([setup, "--collision"], cwd=folder, check=True)
         shutil.copy(worker, folder / "spare")
         if digest(folder / "spare") != pin:
             sys.exit("Worker changed since pinning")
@@ -143,10 +148,10 @@ def check(worker, pin):
                 (folder / worker.name).unlink()
                 (folder / "profile").rename(folder / "first-profile")
                 (folder / "downloads").rename(folder / "first-downloads")
-                header = passive.ROOT / "backend/release/vectors/reducing-list.txt"
-                (folder / "list.lalia").write_bytes(
-                    header.read_bytes() + (HERE / "reducing-list.wat").read_bytes())
-                subprocess.run([setup, "--with-list"], cwd=folder, check=True)
+                (folder / "list.lalia").rename(folder / "drawing.lalia")
+                (folder / "collision.lalia").rename(folder / "list.lalia")
+                (folder / "drawing.lalia").rename(folder / "collision.lalia")
+                subprocess.run([setup, "--collision"], cwd=folder, check=True)
             interruptions(folder, app, worker)
             for action in ("install", "replace", "remove"):
                 if action == "remove":

@@ -29,7 +29,7 @@ class SubtitleChoices {
     final code = sound?.language;
     if (!_known(code) || sound!.commentary) return null;
     if (track == null) return SubtitleChoices(bySound: {code!: null});
-    if (!_known(track.language) || track.commentary) return null;
+    if (track.local || !_known(track.language) || track.commentary) return null;
     final choice = (
       language: track.language!,
       forced: track.forced,
@@ -56,23 +56,31 @@ class SubtitleChoices {
   int start(SoundTrack? sound, List<SubtitleTrack> tracks) {
     final code = sound?.language;
     if (!_known(code) || sound!.commentary) return 0;
-    final ordinary = tracks.where((t) => t.playable && !t.commentary);
+    final embedded = tracks.where((t) => t.file == null);
+    final ordinary = embedded.where((t) => t.playable && !t.commentary);
     final saved = bySound[code];
     if (saved != null) {
-      final matches = _inLanguage(
-        ordinary.where((t) => t.forced == saved.forced),
-        saved.language,
-      );
-      if (matches.isNotEmpty) {
-        return matches
-                .where((t) => t.hearing == saved.hearing)
-                .firstOrNull
-                ?.number ??
-            matches.first.number;
+      for (final source in [
+        ordinary,
+        tracks.where(
+          (t) => t.file != null && !t.local && t.playable && !t.commentary,
+        ),
+      ]) {
+        final matches = _inLanguage(
+          source.where((t) => t.forced == saved.forced),
+          saved.language,
+        );
+        if (matches.isNotEmpty) {
+          return matches
+                  .where((t) => t.hearing == saved.hearing)
+                  .firstOrNull
+                  ?.number ??
+              matches.first.number;
+        }
       }
     }
     if (!bySound.containsKey(code) || saved?.forced == false) {
-      final defaults = tracks.where((t) => t.isDefault);
+      final defaults = embedded.where((t) => t.isDefault);
       if (defaults.length == 1) {
         final t = defaults.single;
         if (t.playable &&

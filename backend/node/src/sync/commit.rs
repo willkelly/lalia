@@ -404,9 +404,10 @@ impl State {
     pub(super) fn authority_changed(&mut self, roster_changed: bool) {
         let read = self.store.sync().expect("sync store");
         let trust = read.trust();
-        self.app_grant.observe(trust, self.local);
-        self.extension_read
-            .take_if(|(chat, _)| !app_writer::can_read(trust, self.local, *chat));
+        self.app_grants.observe(trust, self.local);
+        self.extension_reads.retain(|&chat, active| {
+            active.receiver_count() > 0 && app_writer::can_read(trust, self.local, chat)
+        });
         let roster = trust.roster();
         if roster_changed {
             self.meetings.retain(roster, self.local);

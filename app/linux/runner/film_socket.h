@@ -21,7 +21,7 @@ class FilmSocket final : public FilmStream {
   GSource* probe(std::function<void(bool)> done) override {
     // The core reads at its own pace. A stalled header must leave both
     // the main loop and the seek workers free.
-    if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0 || !request(0, sizeof(header)))
+    if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0 || !request(0, header_size))
       return nullptr;
     ready = std::move(done);
     g_autoptr(GSource) source = g_unix_fd_source_new(fd, G_IO_IN);
@@ -70,11 +70,11 @@ class FilmSocket final : public FilmStream {
   std::function<void(bool)> ready;
 
   GIOStatus read_header() {
-    auto n = recv(fd, header + received, sizeof(header) - received, 0);
+    auto n = recv(fd, header + received, header_size - received, 0);
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return G_IO_STATUS_AGAIN;
     if (n <= 0) return G_IO_STATUS_ERROR;
     received += n;
-    if (received < sizeof(header)) return G_IO_STATUS_AGAIN;
+    if (received < header_size) return G_IO_STATUS_AGAIN;
     return fcntl(fd, F_SETFL, 0) == 0 ? G_IO_STATUS_NORMAL : G_IO_STATUS_ERROR;
   }
 };

@@ -355,13 +355,19 @@ class ChannelPlayerDevice
         ),
       );
     }
-    return (texture: _need<int>(answer, 'subtitle_texture'), tracks: tracks);
+    return (
+      texture: _need<int>(answer, 'subtitle_texture'),
+      tracks: tracks,
+      languages: _need<String?>(answer, 'subtitle_languages') ?? '',
+    );
   }
 
   @override
   Future<void> subtitle(
     int player, {
     required int track,
+    SubtitleSource? source,
+    int offsetMs = 0,
     required int width,
     required int height,
     required int lift,
@@ -370,6 +376,10 @@ class ChannelPlayerDevice
   }) => _call<void>('subtitle', {
     'player': player,
     'track': track,
+    if (source != null) 'opening': source.opening,
+    if (source != null) 'file': source.revision,
+    'stream': ?source?.stream,
+    if (offsetMs != 0) 'offset_ms': offsetMs,
     'width': width,
     'height': height,
     'lift': lift,

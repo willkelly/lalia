@@ -23,6 +23,7 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import '../core/frb/api/extension_window.dart' show ExtensionPhaseDto;
 import '../core/links.dart';
 import '../core/note_desk.dart';
 import '../core/outside.dart';
@@ -488,7 +489,7 @@ class PaneView extends StatelessWidget {
   }
 
   Widget _vacancy(String key) {
-    final names = store.state.slotChoices(preview: false);
+    final names = store.state.slotChoices();
     return ListView(
       primary: false,
       children: [

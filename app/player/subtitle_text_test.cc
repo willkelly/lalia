@@ -1,6 +1,7 @@
 // In-memory pixels only. The faces in this check are the public assets.
 #include "subtitle_text.h"
 #include "subtitle_packets.h"
+#include "subtitle_pictures.h"
 
 #include <gst/video/video.h>
 #ifdef __linux__
@@ -77,6 +78,20 @@ void plain(Format format, const Fonts& fonts) {
   g_assert_cmpint(draw(*text, 640, 100, 360).white, ==, ink.white);
   g_assert_true(draw(*text).pixels == ink.pixels);
   g_assert_cmpint(draw(*text, 1280).white, >, 2 * ink.white);
+#if defined(__APPLE__) || defined(_WIN32)
+  // The desktop packs use portable C libass. Measure just the render and
+  // blend, before the check copies or inspects any pixels.
+  const auto start = g_get_monotonic_time();
+  g_assert_true(text->draw(3840, 2160, 100, 1000, changed, sample));
+  const auto elapsed = g_get_monotonic_time() - start;
+  g_assert_true(changed);
+  g_assert_nonnull(sample);
+  static gint64 slowest = 0;
+  slowest = std::max(slowest, elapsed);
+  g_print("Subtitle 3840x2160: %" G_GINT64_FORMAT " us, slowest %" G_GINT64_FORMAT
+          " us\n", elapsed, slowest);
+  g_clear_pointer(&sample, gst_sample_unref);
+#endif
   g_assert_cmpint(draw(*text, 640, 200).white, >, 2 * ink.white);
   g_assert_true(text->draw(640, 360, 200, 3000, changed, sample));
   g_assert_true(changed);
@@ -96,6 +111,174 @@ void plain(Format format, const Fonts& fonts) {
     g_assert_cmpint(line.left, >=, margin);
     g_assert_cmpint(line.right, <, 640 - margin);
   }
+}
+
+void pictures() {
+  // Only the type and state are needed by the packet store.
+  auto start = [](unsigned char state) {
+    std::string bytes(14, '\0');
+    bytes[0] = 0x16;
+    bytes[2] = 11;
+    bytes[10] = state;
+    return bytes;
+  };
+  PicturePackets saved;
+  PicturePackets::Cursor cursor;
+  auto at = [&](uint64_t time) { return saved.take(1, time, true, cursor); };
+  for (int pass = 0; pass < 2; ++pass) {
+    PictureOrder order;
+    saved.add(1, 1, order.next(1), start(0x80));
+    saved.add(1, 1, order.next(1), "second");
+    saved.add(1, 1, order.next(1), "second");
+    saved.add(1, 2, order.next(2), "third");
+  }
+  g_assert_true(at(0).packets.empty());
+  auto first = at(1);
+  g_assert_true(first.reset && first.packets.size() == 3);
+  g_assert_true(*first.packets[1].data == "second");
+  g_assert_true(*first.packets[2].data == "second");
+  auto same = at(1);
+  g_assert_true(!same.reset && same.packets.empty());
+  auto more = at(2);
+  g_assert_true(!more.reset && more.packets.size() == 1);
+  g_assert_true(*more.packets[0].data == "third");
+  for (int i = 3; i <= 15; ++i) saved.add(1, i, 0, "update");
+  cursor = {};
+  g_assert_cmpuint(at(14).packets.size(), ==, 16);
+  g_assert_cmpuint(at(15).packets.size(), ==, 1);  // Playing through.
+  cursor = {};
+  g_assert_true(at(15).packets.empty());  // Jumping there.
+  saved.add(1, 16, 0, start(0x40));
+  saved.add(1, 17, 0, "palette");
+  g_assert_cmpuint(at(17).packets.size(), ==, 2);
+  saved.add(1, 18, 0, std::string(PicturePackets::maximum + 1, 'x'));
+  auto broken = at(18);
+  g_assert_true(broken.reset && broken.packets.empty());
+  saved.add(1, 19, 0, "update");
+  g_assert_true(at(19).packets.empty());
+  saved.add(1, 20, 0, start(0x80));
+  g_assert_cmpuint(at(20).packets.size(), ==, 1);
+  for (int i = 21; i <= 40; ++i) saved.add(1, i, 0, "update");
+  auto many = at(40);
+  g_assert_true(!many.reset && many.more && many.packets.size() == 16);
+  auto rest = at(40);
+  g_assert_true(!rest.reset && !rest.more && rest.packets.size() == 4);
+  saved.add(1, 40, 1, "late part");
+  auto late = at(40);
+  g_assert_true(!late.reset && late.packets.size() == 1);
+  cursor = {};
+  g_assert_true(at(40).packets.empty());
+  saved.add(2, 3, 0, "old");
+  saved.add(2, 6, 0, "new");
+  saved.add(2, 9, 0, "later");
+  cursor = {};
+  auto dvd = saved.take(2, 8, false, cursor);
+  g_assert_true(dvd.reset && dvd.packets.size() == 1);
+  g_assert_cmpuint(dvd.packets[0].start, ==, 6);
+  g_assert_true(*dvd.packets[0].data == "new");
+  // A missing DVD packet must end even a picture with no stop. The
+  // demuxer may have brought it before the lookup, or may fill it later.
+  for (bool early : {false, true}) {
+    PicturePackets disc;
+    disc.add(1, 1, 0, "first", true);
+    if (early) disc.add(1, 2, 0, "second");
+    disc.add(1, 2, 0, {}, true);
+    cursor = {};
+    g_assert_cmpuint(disc.take(1, 1, false, cursor).packets.size(), ==, 1);
+    if (!early) {
+      g_assert_true(disc.take(1, 2, false, cursor).packets.empty());
+      disc.add(1, 2, 0, "second");
+    }
+    auto next = disc.take(1, 2, false, cursor);
+    g_assert_cmpuint(next.packets.size(), ==, 1);
+    g_assert_true(*next.packets[0].data == "second");
+  }
+  // The indexed start wins, then the pad fills the gap and finishes
+  // that same display set, all at one timestamp.
+  PicturePackets split;
+  split.add(1, 1, 0, start(0x80), true);
+  split.add(1, 1, 1, {}, true);
+  split.add(1, 1, 0, "ignored");
+  split.add(1, 1, 1, "middle");
+  split.add(1, 1, 2, "end");
+  cursor = {};
+  auto filled = split.take(1, 1, true, cursor);
+  g_assert_cmpuint(filled.packets.size(), ==, 3);
+  g_assert_true(*filled.packets[0].data == start(0x80));
+  g_assert_true(*filled.packets[1].data == "middle");
+  g_assert_true(*filled.packets[2].data == "end");
+  // An indexed acquisition may have earlier neighbours at the same
+  // time. The demuxer's numbering must not splice the two sets.
+  for (bool early : {false, true}) {
+    PicturePackets both;
+    auto demux = [&] {
+      both.add(1, 1, 0, start(0x80));
+      both.add(1, 1, 1, "old");
+      both.add(1, 1, 2, start(0x40));
+      both.add(1, 1, 3, "current");
+    };
+    if (early) demux();
+    both.add(1, 1, 0, start(0x40), true);
+    both.add(1, 1, 1, "current", true);
+    if (!early) demux();
+    cursor = {};
+    auto group = both.take(1, 1, true, cursor);
+    g_assert_true(group.reset && group.packets.size() == 2);
+    g_assert_true(*group.packets.front().data == start(0x40));
+    g_assert_true(*group.packets.back().data == "current");
+    cursor = {};
+    cursor.earliest = 10;
+    g_assert_true(both.take(1, 9, true, cursor).packets.empty());
+    both.add(1, 11, 0, "after the gap");
+    g_assert_true(both.take(1, 11, true, cursor).packets.empty());
+    both.add(1, 12, 0, start(0x40));
+    g_assert_cmpuint(both.take(1, 12, true, cursor).packets.size(), ==, 1);
+  }
+
+  PicturePackets full;
+  full.protect(1);
+  const auto maximum = PicturePackets::maximum;
+  for (int track = 1; track <= 4; ++track)
+    for (int i = 1; i <= 4; ++i)
+      full.add(track, i, 0, std::string(maximum, 'x'));
+  auto kept = [&](int track, uint64_t time) {
+    PicturePackets::Cursor fresh;
+    auto batch = full.take(track, time, false, fresh);
+    return !batch.packets.empty() && batch.packets[0].start == time;
+  };
+  for (int i = 1; i <= 4; ++i) g_assert_true(kept(i, 1));
+  full.add(5, 1, 0, "one more");
+  g_assert_true(kept(1, 1) && kept(5, 1));
+  g_assert_cmpint(kept(2, 1) + kept(3, 1) + kept(4, 1), ==, 2);
+  full.add(1, 0, 0, "looked up");
+  g_assert_false(kept(1, 1));
+  g_assert_true(kept(1, 0) && kept(1, 2) && kept(1, 4));
+  // A decoder can keep its small snapshot through eviction.
+  cursor = {};
+  auto drawing = full.take(1, 2, false, cursor);
+  full.add(1, 5, 0, std::string(maximum, 'z'));
+  g_assert_cmpuint(drawing.packets.size(), ==, 1);
+  g_assert_cmpuint(drawing.packets[0].data->size(), ==, maximum);
+  g_assert_false(kept(1, 2));
+
+  // An earlier jump can leave the acquisition in memory after its
+  // clear or palette update goes. Never play across that gap.
+  PicturePackets gap;
+  gap.add(1, 2, 0, std::string(maximum, 'c'));
+  gap.add(1, 1, 0, start(0x80), true);
+  gap.add(1, 3, 0, "palette");
+  for (int i = 4; i <= 6; ++i) gap.add(1, i, 0, std::string(maximum, 'x'));
+  cursor = {};
+  g_assert_cmpuint(gap.take(1, 1, true, cursor).packets.size(), ==, 1);
+  auto missing = gap.take(1, 2, true, cursor);
+  g_assert_true(missing.reset && missing.packets.empty());
+  cursor = {};
+  g_assert_true(gap.take(1, 3, true, cursor).packets.empty());
+  cursor = {};
+  g_assert_true(gap.take(1, 2, false, cursor).packets.empty());
+  gap.add(1, 2, 0, "recovered");
+  cursor = {};
+  g_assert_cmpuint(gap.take(1, 3, true, cursor).packets.size(), ==, 3);
 }
 
 void packets(const Fonts& fonts) {
@@ -145,6 +328,23 @@ void packets(const Fonts& fonts) {
   g_assert_false(full.header(1));
 }
 
+void ssa(const Fonts& fonts) {
+  const std::string header =
+      "[Script Info]\nScriptType: v4.00\nPlayResX: 640\nPlayResY: 360\n"
+      "[V4 Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, Alignment\n"
+      "Style: Sign,DejaVu Sans,40,255,5\n[Events]\n"
+      "Format: Marked, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
+  auto text = Text::open(Format::ssa, header, fonts);
+  g_assert_nonnull(text.get());
+  g_assert_true(text->add("1,0,Sign,,0,0,0,,Red sign", 0, 3000));
+  auto file = Text::script(header +
+      "Dialogue: Marked=0,0:00:00.00,0:00:03.00,Sign,,0,0,0,,Red sign\n", fonts);
+  g_assert_nonnull(file.get());
+  const auto ink = draw(*text);
+  g_assert_cmpint(ink.red, >, 50);
+  g_assert_true(draw(*file).pixels == ink.pixels);
+}
+
 Ink styled(const Fonts& fonts, const std::string& face) {
   const std::string header =
       "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
@@ -157,6 +357,11 @@ Ink styled(const Fonts& fonts, const std::string& face) {
   g_assert_nonnull(text.get());
   g_assert_true(text->add("1,0,Sign,,0,0,0,,Wide iii", 0, 3000));
   auto ink = draw(*text);
+  auto file = Text::script(header +
+      "Dialogue: 0,0:00:00.00,0:00:03.00,Sign,,0,0,0,,Wide iii\n", fonts);
+  g_assert_nonnull(file.get());
+  g_assert_true(draw(*file).pixels == ink.pixels);
+  g_assert_null(Text::script(header, fonts).get());
   g_assert_cmpint(ink.left, <, 24);
   g_assert_cmpint(ink.red, >, 50);
   g_assert_cmpint(ink.white, ==, 0);
@@ -221,6 +426,7 @@ int main(int argc, char** argv) {
     g_assert_nonnull(opened.get());
   }
   const auto fallback = reading_line(fonts);
+  ssa(fonts);
   four_lines(fonts);
   g_assert_true(reading_line(reading_fonts).pixels != fallback.pixels);
   reading_fonts.reading({"no name"});
@@ -229,6 +435,7 @@ int main(int argc, char** argv) {
   for (auto format : {Format::srt, Format::mp4, Format::webvtt})
     plain(format, fonts);
   packets(fonts);
+  pictures();
   auto long_line = Text::open(Format::srt, {}, fonts);
   std::string words;
   // Even narrow fallback glyphs must need more than one line.

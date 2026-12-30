@@ -19,6 +19,8 @@ import tempfile
 PLAYER = "LaliaPlayer"
 # Under Frameworks, codesign treats a dotted directory as a nested bundle.
 PLUGINS = "plugins"
+SUBTITLES = "liblalia_subtitles.dylib"
+TRANSPORT = {"libgstmpegtsdemux.dylib", "libgstvideoparsersbad.dylib"}
 FRAMEWORKS = "@executable_path/../Frameworks"
 FROM_RUNNER = f"{FRAMEWORKS}/{PLAYER}/"
 DYLIB = re.compile(r"lib[A-Za-z0-9_.+-]+\.dylib")
@@ -199,7 +201,11 @@ def embed(prefix, executable, frameworks, modules):
     if not names or len(set(names)) != len(names) or any(
             not re.fullmatch(r"libgst[A-Za-z0-9_]+\.dylib", name) for name in names):
         refuse(f"expected distinct plugin filenames in {modules}")
-    pending = {Path(PLUGINS, name): sdk_file(plugins, name) for name in names}
+    # The SDK copies lack the Blu-ray DTS change. Never fall back to them.
+    pending = {Path(PLUGINS, name): sdk_file(lib / "lalia-plugins" if name in TRANSPORT else plugins, name)
+               for name in names}
+    # Loaded on demand: a broken subtitle installation must not prevent launch.
+    pending[Path(SUBTITLES)] = sdk_file(modules.parent.resolve(strict=True), SUBTITLES)
     targets = archs(executable)
     if not targets or not targets <= {"arm64", "x86_64"}:
         refuse(f"{executable}: unsupported architectures {sorted(targets)}")
@@ -262,7 +268,8 @@ def embed(prefix, executable, frameworks, modules):
 
 def check_endpoints(arch, exports, core, runner):
     """Check both ends in one architecture at a time."""
-    for name in ("lalia_take_voice", "lalia_take_film_stream", "lalia_take_picked_sound"):
+    for name in ("lalia_take_voice", "lalia_take_film_stream", "lalia_take_picked_sound",
+                 "lalia_film_subtitles_through", "lalia_subtitle_file", "lalia_subtitle_dvd"):
         if "_" + name not in exports or name.encode() + b"\0" not in runner:
             refuse(f"{arch}: missing {name} in the core or runner")
     # The picture feed uses the generated synchronous dispatcher. Its method
@@ -289,11 +296,11 @@ def verify(app):
     plugins = runtime / PLUGINS
     names = (Path(__file__).resolve().parents[2] / "linux/runner/gst-plugins.txt").read_text().splitlines()
     names = [name.replace("pulseaudio", "osxaudio").replace(".so", ".dylib") for name in names]
-    names.extend(("libgstvideoparsersbad.dylib", "libgstapplemedia.dylib"))
+    names.append("libgstapplemedia.dylib")
     modules = {plugins / name for name in names}
     if runtime.is_symlink() or plugins.is_symlink() or set(plugins.iterdir()) != modules:
         refuse("expected the full production plugin list")
-    pending = modules | {runner}
+    pending = modules | {runner, runtime / SUBTITLES}
     seen = set()
     while pending:
         path = pending.pop()

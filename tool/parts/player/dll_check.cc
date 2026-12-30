@@ -161,6 +161,16 @@ void play(MediaBus& bus, const char* path, bool keep_feed) {
                               {"size", int64_t(film.bytes.size())},
                               {"revision", int64_t{0}}});
   check(opened["audio"] == PlayerValue(std::string("available")), "mixed audio");
+  const bool available = !std::getenv("LALIA_MISSING_RENDERER");
+  check((opened["has_subtitles"] == PlayerValue(true)) == available,
+        "optional subtitle renderer");
+  if (available) {
+    const auto listed = call("subtitleTracks");
+    const auto* overlay = reinterpret_cast<const LaliaFeed*>(
+        std::get<int64_t>(listed.at("subtitle_texture")));
+    check(overlay && listed.count("subtitle_languages"), "independent subtitle feed");
+    overlay->release(overlay);
+  }
   const auto* feed = reinterpret_cast<const LaliaFeed*>(
       std::get<int64_t>(opened.at("texture")));
   check(feed, "feed");
@@ -221,7 +231,10 @@ int main(int argc, char** argv) {
   check(argc >= 3, "player_dll_check ABSOLUTE-EXE-FOLDER FILM...");
   static MediaBus bus([] {});
   bus.route(MediaBus::Route::Mixed);
-  check(lalia_player_start_windows(post, take, argv[1], &bus), "start DLL");
+  LaliaPlayerSubtitles captions{};
+  captions.file = [](uint64_t, uint32_t, uint32_t, void*, LaliaSubtitleScript,
+                     LaliaSubtitleLine) { return false; };
+  check(lalia_player_start_windows(post, take, argv[1], &bus, &captions), "start DLL");
   for (int i = 2; i < argc; ++i) play(bus, argv[i], i % 2 == 0);
   std::puts("PASS: player DLL, mixed 440 Hz, preroll, seek and retained pixels");
   std::_Exit(0);  // As in the runner, the control loop lives until exit.

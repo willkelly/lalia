@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
 PLAYER = ROOT / "target/player/bin"
 PLUGINS = ROOT / "app/linux/runner/gst-plugins.txt"
+TRANSPORT = {"gstmpegtsdemux.dll", "gstvideoparsersbad.dll"}
+SUBTITLE_EXPORTS = ("lalia_film_subtitles_through", "lalia_subtitle_file", "lalia_subtitle_dvd")
 # What a Linux desktop with GTK 3 and sound has. Everything else must be in the bundle.
 SYSTEM = re.compile(r"(ld-linux-x86-64|lib(c|m|dl|pthread|rt|gcc_s|stdc\+\+|gtk-3|gdk-3|gdk_pixbuf-2\.0"
                     r"|glib-2\.0|gobject-2\.0|gio-2\.0|gmodule-2\.0|cairo|cairo-gobject|pango-1\.0"
@@ -43,7 +45,7 @@ SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+
                    # GStreamer comes with the app, for the player and voice.
                    r"|_?gst_\w+|GST_\w+"
                    # What the runner takes from the Rust library, by these names.
-                   r"|lalia_take_(film|voice|app_sound|frame)|lalia_film_subtitles")
+                   r"|lalia_take_(film|voice|app_sound|frame)|lalia_film_subtitles_through|lalia_subtitle_(file|dvd)")
 GLIBC = (2, 35)
 MACOS = (14, 0)
 # Part of every Windows 10 and 11, also of Windows N, which has no Media
@@ -205,7 +207,8 @@ def check_diagnostics(system, exports):
         refuse(f"{system}: cannot find lalia_take_voice in the core exports")
     expected = WINDOWS_LOGS if system == "windows" else set()
     ordinary = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_film", "lalia_take_film_stream",
-                "lalia_take_picked_sound", "lalia_take_frame", "lalia_private_profiles", "lalia_film_subtitles"}
+                "lalia_take_picked_sound", "lalia_take_frame", "lalia_private_profiles",
+                "lalia_film_subtitles_through", "lalia_subtitle_file", "lalia_subtitle_dvd"}
     actual = {name for name in names if name.startswith("lalia_")} - ordinary
     if different := sorted(actual ^ expected):
         refuse(f"{system}: wrong diagnostic exports: {', '.join(different)}")
@@ -245,13 +248,17 @@ def stage_player(app, sdk, player=PLAYER):
     existing = dlls(app.rglob("*"))
     libraries = dlls((sdk / "bin").iterdir())
     plugins = dlls((sdk / "lib/gstreamer-1.0").iterdir())
-    files = {"lalia_player.dll": player / "lalia_player.dll"}
-    if not files["lalia_player.dll"].is_file():
-        refuse(f"{player}: missing lalia_player.dll")
+    rebuilt = dlls((sdk / "lib/lalia-plugins").glob("*.dll"))
+    files = {}
+    for name in ("lalia_player.dll", "lalia_subtitles.dll"):
+        if not (player / name).is_file():
+            refuse(f"{player}: missing {name}")
+        files[name] = player / name
     for name in player_plugins():
-        if name not in plugins:
+        source = rebuilt if name in TRANSPORT else plugins
+        if name not in source:
             refuse(f"{sdk}: missing plug-in {name}")
-        files[f"gstreamer-1.0/{name}"] = plugins[name]
+        files[f"gstreamer-1.0/{name}"] = source[name]
     todo = list(files.values())
     while todo:
         path = todo.pop()
@@ -266,6 +273,9 @@ def stage_player(app, sdk, player=PLAYER):
                 refuse(f"{path.name} needs {name}, missing from {sdk / 'bin'}")
             files[name] = libraries[name]
             todo.append(libraries[name])
+    for dll, _, _, _ in desktop_notices.FONT_LIBS.values():
+        if dll not in files:
+            refuse(f"subtitle renderer is missing {dll}")
     dlls([*existing.values(), *files.values()])
     if (app / "gstreamer-1.0").exists():
         refuse(f"{app}: player plug-in folder already exists")
@@ -286,6 +296,10 @@ def check_player(app, files):
     runner = (app / "lalia.exe").read_bytes().lower()
     if b"lalia_player.dll" not in runner and "lalia_player.dll".encode("utf-16-le") not in runner:
         refuse("lalia.exe does not name lalia_player.dll")
+    exports = set(windows_exports(app / "lalia_api.dll"))
+    for name in SUBTITLE_EXPORTS:
+        if name not in exports or name.encode() + b"\0" not in runner:
+            refuse(f"missing {name} in the core or runner")
 
 
 WINDOWS_BUILD_FILES = (".lib", ".exp", ".pdb")
@@ -557,8 +571,10 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
             check_windows(unpacked / "lalia", player)
             subprocess.run([sys.executable, "-B", ROOT / "tool/windows-player.py", unpacked / "lalia"], check=True)
         elif edition == "macos-media":
+            import player_checks
             check_fonts(unpacked / "Lalia.app")
             check_macos_media(unpacked / "Lalia.app")
+            player_checks.mac(unpacked / "Lalia.app", sdk, PLAYER)
         desktop_notices.check(edition, unpacked, player=player, sdk=sdk)
 
 

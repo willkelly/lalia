@@ -17,23 +17,84 @@ class _SavedReview {
 }
 
 extension SavedExtensions on Store {
+  List<CommandRecipient>? _commandRecipients() {
+    final window = paneHost;
+    if (window == null) return _extensionHost == null ? null : const [];
+    return [
+      for (final run in window.runs)
+        if (window.commandChat(run) case final chat?)
+          (
+            session: window.session,
+            grant: run.grant,
+            post: run.choices.postAnswer,
+            copy: run.copy,
+            channel: run.choices.channel,
+            chat: chat,
+          ),
+    ];
+  }
+
+  void _commandStep(PrivateQuestion? before, PrivateQuestion? after) {
+    final window = _extensionHost?.extensionWindow;
+    if (window == null || before == after) return;
+    ExtensionSubmissionDto request(PrivateQuestion q, String? argument) =>
+        ExtensionSubmissionDto(
+          window: _commandWindow,
+          submission: _submission,
+          grant: q.recipient.grant,
+          postAnswer: q.recipient.post,
+          retry: q.retry && argument != null,
+          copy: q.recipient.copy,
+          channel: q.recipient.channel,
+          argument: argument,
+        );
+    if (after != null && after.retry) {
+      unawaited(_answerCommand(window, after, request(after, after.argument)));
+      return;
+    }
+    if (before != null && before.recipient.session == window.session) {
+      window.submit(request(before, null)).ignore();
+    }
+    if (after == null) return;
+    _submission += BigInt.one;
+    unawaited(_answerCommand(window, after, request(after, after.argument)));
+  }
+
+  Future<void> _answerCommand(
+    ExtensionWindow window,
+    PrivateQuestion question,
+    ExtensionSubmissionDto request,
+  ) async {
+    CardAnswer? result;
+    bool? posted;
+    try {
+      if (question.recipient.session == window.session) {
+        final answer = await window.submit(request);
+        posted = answer?.posted;
+        if (answer != null) result = (title: answer.title, lines: answer.lines);
+      }
+    } on Object {
+      // Never include the argument or guest text in diagnostics.
+    }
+    if (!_disposed && _state.privateCard?.question == question) {
+      dispatch(CardAnswered(question, result, posted: posted));
+    }
+  }
+
   bool get extensionsAvailable =>
       _extensionHost != null && _state.coreStopped == null;
-  String? markedBy(Row row) =>
-      extensionsAvailable && _extensionHost!.extensionWindow.marked(row)
-      ? extensionRun?.copy.name
+  String? markedBy(Row row) => extensionsAvailable
+      ? _extensionHost!.extensionWindow.markedBy(row)
       : null;
   Map<String, String> get extensionChannels =>
       _extensionHost?.extensionWindow.channels ?? const {};
-  ExtensionRunDto? get extensionRun => _extensionHost?.extensionWindow.run;
+  ExtensionRunDto? get extensionRun => paneHost?.runs.singleOrNull;
   ExtensionWindow? get paneHost =>
       extensionsAvailable && !_disposed && _exit == null
       ? _extensionHost!.extensionWindow
       : null;
-  ExtensionRunDto? runFor(ExtensionCopy copy) {
-    final current = extensionRun;
-    return current?.copy == copy ? current : null;
-  }
+  ExtensionRunDto? runFor(ExtensionCopy copy) =>
+      paneHost?.runs.where((run) => run.copy == copy).singleOrNull;
 
   bool get hasExtensionControls => _review?.decision != null;
   ExtensionChoices? get savedChoices => _review?.saved;
@@ -115,14 +176,13 @@ extension SavedExtensions on Store {
     }
 
     // A named copy outside the pinned example remains removable.
-    Future<ExtensionFinding> controls([ExtensionCopy? expected]) async {
-      final installed = expected == null ? null : InstalledExtension(expected);
+    Future<ExtensionFinding> controls(ExtensionCopy expected) async {
       if (!current()) throw ExtensionFailureDto.changed;
       try {
-        final result = await window.settings();
-        if (!current()) throw ExtensionFailureDto.changed;
-        if (result == null) return installed ?? const AbsentExtension(null);
-        if (installed != null && expected != result.installed) return installed;
+        final result = await window.settings(expected);
+        if (!current() || expected != result.installed) {
+          throw ExtensionFailureDto.changed;
+        }
         review.saved = result.choices;
         review.reason = result.reason;
         review.ownBytes = result.ownBytes;
@@ -130,13 +190,16 @@ extension SavedExtensions on Store {
         review.decision = result.decision;
         return InstalledExtension(result.installed);
       } on ExtensionFailureDto catch (error) {
-        if (installed != null) return installed;
         if (error != ExtensionFailureDto.unavailable || !current()) rethrow;
-        final slot = await window.damaged();
-        if (!current()) rethrow;
-        review.decision = slot.decision;
-        return DamagedExtension(slot.name, slot.reason);
+        return InstalledExtension(expected);
       }
+    }
+
+    Future<ExtensionFinding> damaged(String name) async {
+      final slot = await window.damaged(name);
+      if (!current() || slot.name != name) throw ExtensionFailureDto.changed;
+      review.decision = slot.decision;
+      return DamagedExtension(slot.name, slot.reason);
     }
 
     try {
@@ -146,18 +209,17 @@ extension SavedExtensions on Store {
       if (page is ChangingExtension) {
         if (decision == null) return scheduleMicrotask(() => say(.changed));
         if (page.choices case final choices?) {
-          final run = runFor(page.copy);
-          final live = run?.phase == ExtensionPhaseDto.on_
-              ? run?.choices
-              : null;
+          // The grant stays on while its worker waits for a place.
+          final live = runFor(page.copy)?.choices;
           await window.change(
+            page.copy,
             decision,
             choices.edit(
               on: choices.increasesSpaceOnly(live) && live == review.saved,
             ),
           );
         } else {
-          await window.switchRun(decision, page.on!);
+          await window.switchRun(page.copy, decision, page.on!);
         }
         return say(.done);
       }
@@ -173,7 +235,11 @@ extension SavedExtensions on Store {
         final installed = await window.confirm(
           decision,
           choices?.edit(on: page.start || choices.on_ && choices.enabled),
-          expected.name,
+          switch (expected) {
+            IncomingExtension(:final installed) => installed,
+            RemoveExtension(:final copy) => copy,
+            DamagedExtension() => null,
+          },
         );
         final copy = expected is IncomingExtension ? expected.copy : null;
         if (installed != copy) return say(.failed);
@@ -187,11 +253,24 @@ extension SavedExtensions on Store {
         if (!current()) return;
         answer = RemoveExtension(result.installed);
         review.decision = result.decision;
+      } else if (page.copy case final copy?) {
+        answer = await controls(copy);
+      } else if (page.damaged case final name?) {
+        answer = await damaged(name);
       } else if (page.statusName case final name?) {
         final copy = await window.status(name);
         answer = copy == null ? AbsentExtension(name) : await controls(copy);
       } else if (review.card == null) {
-        answer = await controls();
+        final slots = await window.library();
+        if (!current()) return;
+        answer = switch (slots) {
+          [] => const AbsentExtension(null),
+          [final slot] when slot.installed != null => await controls(
+            slot.installed!,
+          ),
+          [final slot] when slot.damage != null => await damaged(slot.name),
+          _ => ExtensionLibrary(slots),
+        };
       } else {
         final original = review.card!;
         final card = first ? original : _currentCard(original);
@@ -201,7 +280,10 @@ extension SavedExtensions on Store {
         if (!current()) return;
         review.decision = result.decision;
         final previous = review.saved = result.previous;
-        final prior = previous?.sources == null && previous?.dated == null
+        final prior =
+            previous?.sources == null &&
+                previous?.dated == null &&
+                previous?.submit == null
             ? previous ?? noAccess
             : noAccess;
         final channel = previous == null || previous.channel.isEmpty
@@ -219,15 +301,16 @@ extension SavedExtensions on Store {
           poster: (name: result.author, device: result.device),
           installed: old,
           allowed: result.decision != null,
-          choices:
-              result.incoming.sources?.review(previous) ??
-              result.incoming.dated?.review(previous, selected) ??
-              prior.edit(
-                channel: selected,
-                read: !pane && (requested || prior.read),
-                mark: !pane && (requested || prior.mark),
-                pane: pane && (requested || prior.pane),
-              ),
+          choices: result.incoming.command != null
+              ? commandAccess(selected)
+              : result.incoming.sources?.review(previous) ??
+                    result.incoming.dated?.review(previous, selected) ??
+                    prior.edit(
+                      channel: selected,
+                      read: !pane && (requested || prior.read),
+                      mark: !pane && (requested || prior.mark),
+                      pane: pane && (requested || prior.pane),
+                    ),
         );
       }
       if (!current()) return;

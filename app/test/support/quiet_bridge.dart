@@ -141,6 +141,7 @@ class QuietBridge extends Fake implements RustLibApi {
     final (show, windows) = _shown.current;
     _number += BigInt.one;
     return SessionFrameDto(
+      extensionRuns: const [],
       number: _number,
       showNumber: show,
       stateRev: _number,

@@ -417,6 +417,7 @@ fn chat_wire_all_variants_roundtrip_unknown_fields_and_unknown_tag(tc: TestCase)
     };
     let variants = vec![
         ChatPayload::Post {
+            label: Default::default(),
             posted_time_ms: ts,
             text: txt.clone(),
             reply_to: Some(target),
@@ -997,6 +998,7 @@ fn two_replicas_converge_under_any_permutation_duplicates_skew_and_roster_change
                     dev,
                     ev,
                     payload: ChatPayload::Post {
+                        label: Default::default(),
                         posted_time_ms,
                         text: format!("post-{i}"),
                         reply_to: None,
@@ -1223,6 +1225,7 @@ impl ChatMachine {
             ev,
             None,
             ChatPayload::Post {
+                label: Default::default(),
                 posted_time_ms: posted,
                 text: format!("msg-{}", ev.as_bytes()[0]),
                 reply_to: None,
@@ -1296,6 +1299,7 @@ impl ChatMachine {
             post_ev,
             None,
             ChatPayload::Post {
+                label: Default::default(),
                 posted_time_ms: self.now_ms,
                 text: "late post".to_owned(),
                 reply_to: None,
@@ -1475,6 +1479,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
         ev_id(1),
         None,
         ChatPayload::Post {
+            label: Default::default(),
             posted_time_ms: 9000,
             text: "A".to_owned(),
             reply_to: None,
@@ -1494,6 +1499,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
         ev_id(2),
         None,
         ChatPayload::Post {
+            label: Default::default(),
             posted_time_ms: 2000,
             text: "B".to_owned(),
             reply_to: None,
@@ -1514,6 +1520,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
         ev_id(2),
         Some(2),
         ChatPayload::Post {
+            label: Default::default(),
             posted_time_ms: 2000,
             text: "B".to_owned(),
             reply_to: None,
@@ -1533,6 +1540,7 @@ fn persisted_arrival_preserves_timeline_order_across_restart() {
         ev_id(1),
         Some(1),
         ChatPayload::Post {
+            label: Default::default(),
             posted_time_ms: 9000,
             text: "A".to_owned(),
             reply_to: None,
@@ -1664,6 +1672,7 @@ fn seam_c2_reply_orders_cycles_withdrawn_first_and_cbor_compat() {
         payload,
     };
     let post = |posted_time_ms, reply_to| ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms,
         text: "reply-b".into(),
         reply_to,

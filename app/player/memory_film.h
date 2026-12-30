@@ -37,7 +37,7 @@ class MemoryFilm final : public FilmStream {
   }
 
   GSource* probe(std::function<void(bool)> done) override {
-    if (!request(0, sizeof(header))) return nullptr;
+    if (!request(0, header_size)) return nullptr;
     // Only the owning context can dispatch this source or destroy it on
     // close. The reader can only make it ready, including after destruction.
     static GSourceFuncs functions = {
@@ -53,7 +53,7 @@ class MemoryFilm final : public FilmStream {
           auto done = std::move(film.done_);
           const bool ok = film.endpoint_->received.load();
           if (ok)
-            std::memcpy(film.header, film.endpoint_->bytes, sizeof(film.header));
+            std::memcpy(film.header, film.endpoint_->bytes, film.header_size);
           done(ok);  // May destroy the film.
           return G_SOURCE_REMOVE;
         },
@@ -63,16 +63,17 @@ class MemoryFilm final : public FilmStream {
     struct Read {
       std::shared_ptr<Endpoint> endpoint;
       GSource* source;
+      guint32 size;
       ~Read() { g_source_unref(source); }
     };
-    auto* read = new Read{endpoint_, g_source_ref(source)};
+    auto* read = new Read{endpoint_, g_source_ref(source), header_size};
     g_autoptr(GThread) worker = g_thread_try_new(
         "film-header",
         [](gpointer data) -> gpointer {
           std::unique_ptr<Read> read(static_cast<Read*>(data));
           auto& e = *read->endpoint;
           e.received.store(e.api.receive_exact(e.api.state, e.bytes,
-                                               sizeof(e.bytes)));
+                                               read->size));
           g_source_set_ready_time(read->source, 0);
           return nullptr;
         },

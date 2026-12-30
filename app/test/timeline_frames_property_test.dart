@@ -171,6 +171,7 @@ WindowDto _window(WindowDto w) => WindowDto(
 SessionFrameDto _values(SessionFrameDto f) {
   final c = f.channels;
   return SessionFrameDto(
+    extensionRuns: f.extensionRuns,
     number: f.number,
     showNumber: f.showNumber,
     stateRev: f.stateRev,
@@ -669,19 +670,29 @@ void main() {
       expect(before.files, isEmpty);
       final file = File('${dir.path}/a.txt');
       await file.writeAsString('a');
-      await doAddDraftFile(
+      final draft = await doAddDraftFile(
         sessionId: sid,
         number: await doNextDraftFile(sessionId: sid),
         chatIdHex: session.defaultChatIdHex,
         path: file.path,
         original: false,
       );
-      final after = (await reader.next())!.frame;
-      expect(
-        (after.showNumber, after.stateRev),
-        (before.showNumber, before.stateRev),
-      );
-      expect(after.files!.map((f) => f.file.name), ['a.txt']);
+      expect(draft, isNotNull);
+      // Another answer can wake the reader before the file driver has
+      // published the new row. None of them changes the show or revision.
+      var visible = false;
+      while (true) {
+        final after = (await reader.next())!.frame;
+        expect(
+          (after.showNumber, after.stateRev),
+          (before.showNumber, before.stateRev),
+        );
+        if (!visible && after.files!.isEmpty) continue;
+        expect(after.files!.map((f) => f.file.name), ['a.txt']);
+        visible = true;
+        if (after.reading.isEmpty) break;
+      }
+      await reader.missesNothing();
     } finally {
       await closeSession(sessionId: sid);
       await dir.delete(recursive: true);

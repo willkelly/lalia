@@ -4,6 +4,7 @@
 
 mod bridge;
 mod channels;
+mod commands;
 #[cfg(feature = "highlight-trial")]
 mod extension_points;
 pub mod extension_window;
@@ -53,7 +54,9 @@ pub use bridge::{
 };
 pub mod files;
 pub mod search;
+pub mod subtitles;
 pub mod voice;
+use commands::{edit_command, post_command};
 use files::attachments;
 use folders::{FolderViewDto, FoldersDto};
 #[cfg(feature = "test-support")]
@@ -242,7 +245,7 @@ struct ShowSpec {
     #[cfg(feature = "installed-extensions")]
     extension_revision: u64,
     #[cfg(feature = "installed-extensions")]
-    extension_pane: Option<String>,
+    extension_panes: (u64, Vec<String>),
     windows: BTreeMap<Address, (WindowRequestDto, Result<Parsed, NotParsed>)>,
     /// The chats that somebody can see now.
     looking_at: BTreeSet<AudienceId>,
@@ -281,6 +284,7 @@ struct SessionRuntime {
     mention_call: AtomicU64,
     mentions: Mutex<search::MentionList>,
     badge: Mutex<lalia_node::sync::search::Badge>,
+    subtitles: Mutex<subtitles::Openings>,
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     films: crate::film::Films,
 }
@@ -367,6 +371,8 @@ pub struct ItemRowDto {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatBodyDto {
+    /// The author's package claim on the original message line only.
+    pub command_package: Option<Vec<u8>>,
     pub can_erase: bool,
     pub text: String,
     /// Each sign that Discord has for a channel, such as `<#123>`, once.
@@ -684,7 +690,7 @@ pub struct WindowDto {
 #[derive(Debug, Clone)]
 pub struct SessionFrameDto {
     pub number: u64,
-    pub extension_run: Option<extension_window::ExtensionRunDto>,
+    pub extension_runs: Vec<extension_window::ExtensionFrameDto>,
     pub show_number: u64,
     pub state_rev: u64,
     /// The last frame that may have changed earlier hits or their readers.
@@ -1154,6 +1160,8 @@ fn get_session(session_id: u64) -> Result<Arc<SessionRuntime>, String> {
 #[frb(ignore)]
 #[derive(Default)]
 struct Reader {
+    #[cfg(feature = "installed-extensions")]
+    extension_views: BTreeMap<u64, u64>,
     /// Of the last frame, or 0 before the first.
     number: u64,
     history: BTreeMap<AudienceId, TimelineToken>,
@@ -1313,12 +1321,17 @@ impl SessionRuntime {
         let (windows, store_error) =
             self.windows(show.windows, &channels, &mut reader.windows, taken);
         #[cfg(feature = "installed-extensions")]
-        let extension_run = {
+        let extension_runs = {
             reader.extension_revision = show.extension_revision;
-            extensions::observe(self, reader, show.number, &show.looking_at, &channels)
+            if !taken {
+                reader.extension_views.clear();
+            }
+            let runs = extensions::observe(self, reader, show.number, &show.looking_at, &channels);
+            reader.extension_views = runs.iter().map(|f| (f.instance, f.revision)).collect();
+            runs
         };
         #[cfg(not(feature = "installed-extensions"))]
-        let extension_run = None;
+        let extension_runs = Vec::new();
         // The windows themselves can uncover damage and withdraw a name.
         let after = *names.borrow();
         if after != writer_revisions.1 {
@@ -1347,7 +1360,7 @@ impl SessionRuntime {
         }
         Ok(Some(SessionFrameDto {
             number: reader.number,
-            extension_run,
+            extension_runs,
             show_number: show.number,
             state_rev: channels.revision,
             mention_history: reader.mention_history,
@@ -1709,42 +1722,6 @@ pub fn do_close_poll(
             closed,
         },
     )
-}
-
-/// Without the names it is only good for comparing, which leaves them out.
-fn post_command(
-    text: String,
-    reply_to: Option<MessageRef>,
-    attachments: Option<Vec<AttachmentRef>>,
-    names: Option<&Directory>,
-    poll: Option<Poll>,
-) -> ChatCommand {
-    let members = names.map(|names| recipients(&text, names));
-    ChatCommand::Post {
-        text,
-        reply_to,
-        requested_ms: None,
-        attachments,
-        link_preview: None,
-        mentioned_member_ids: members.filter(|m| !m.is_empty()),
-        poll,
-    }
-}
-
-fn edit_command(
-    target: MessageRef,
-    text: String,
-    base: Option<[u8; 32]>,
-    names: Option<&Directory>,
-) -> ChatCommand {
-    ChatCommand::Edit {
-        target,
-        mentioned_member_ids: names.map(|names| recipients(&text, names)),
-        text,
-        link_preview: None,
-        origin: None,
-        base,
-    }
 }
 
 /// `base_fp_hex` is the SHA-256 of the text that the person saw. If the message
@@ -2416,6 +2393,7 @@ pub fn stop_session(session_id: u64) -> Result<(), String> {
         return Ok(());
     };
     rt.closed_tx.send_replace(true);
+    rt.subtitles.lock().unwrap().close();
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     rt.films.close();
     #[cfg(any(feature = "highlight-trial", feature = "desktop-extensions"))]
@@ -2436,6 +2414,7 @@ pub fn close_session(session_id: u64) -> Result<(), String> {
     // Retain closure even when a recovery caller has obtained the session
     // but has not yet subscribed to its close signal.
     rt.closed_tx.send_replace(true);
+    rt.subtitles.lock().unwrap().close();
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     rt.films.close();
     #[cfg(any(feature = "highlight-trial", feature = "desktop-extensions"))]

@@ -256,6 +256,7 @@ fn check_saved_views() {
         })
         .unwrap();
     let post = ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: 1,
         text: "read".into(),
         reply_to: None,

@@ -18,15 +18,20 @@ class ExtensionWindow {
   Future<void> _closed = Future.value();
   Future<BigInt>? _opening;
   BigInt? _unclosed;
-  ExtensionRunDto? _run;
-  ExtensionRunDto? get run {
-    final current = _run;
-    if (current == null || current.instance <= _forgotten) return null;
+  List<ExtensionRunDto> _runs = const [];
+  Iterable<ExtensionRunDto> get runs sync* {
+    for (final current in _runs) {
+      if (!_forgotten.contains(current.grant)) yield _status(current);
+    }
+  }
+
+  ExtensionRunDto _status(ExtensionRunDto current) {
     // Off can finish before the next frame arrives. Keep the choices but
     // never offer another Off on the strength of that delayed frame.
-    if (current.instance <= _retired &&
+    if (_retired.contains(current.grant) &&
         current.phase != ExtensionPhaseDto.failed) {
       return ExtensionRunDto(
+        grant: current.grant,
         instance: current.instance,
         copy: current.copy,
         choices: current.choices,
@@ -39,30 +44,57 @@ class ExtensionWindow {
 
   ChannelsViewDto? _channels;
   Map<String, String> _directoryChannels = const {};
+  Map<String, String> _commandChannels = const {};
+  String? commandChat(ExtensionRunDto run) =>
+      _stopping.containsValue(run.grant) ||
+          run.choices.submit != true ||
+          !run.choices.on_ ||
+          run.phase == ExtensionPhaseDto.off ||
+          run.phase == ExtensionPhaseDto.stopping ||
+          run.phase == ExtensionPhaseDto.failed ||
+          run.phase == ExtensionPhaseDto.waitingHistory
+      ? null
+      : _commandChannels[run.choices.channel];
+
+  Future<ExtensionAnswerDto?> submit(ExtensionSubmissionDto request) =>
+      submitExtensionCommand(sessionId: session, request: request);
   String? directoryChannel(String id) => _directoryChannels[id];
   Map<String, String> get channels => Map.unmodifiable({
     for (final c in _channels?.channels ?? const <ChannelViewDto>[])
       if (c.kind == 'channel' && c.status.state == StateDto.ready)
         c.idHex: c.name,
   });
-  Map<(String, String), String> _marks = const {};
-  BigInt _retired = BigInt.zero;
-  BigInt _forgotten = BigInt.zero;
+  final _marks = <BigInt, Map<(String, String), String>>{};
+  final _retired = <BigInt>{};
+  final _forgotten = <BigInt>{};
   final _stopping = <Object, BigInt>{};
-  final _shown = <String>{};
+  final _shown = <String, Object>{};
+  BigInt _visibility = BigInt.zero;
 
-  void resume(String key) {
-    if (_shown.add(key)) resumeExtension(sessionId: session, key: key).ignore();
+  // Reparenting can mount a new pane before the old slot is disposed.
+  // Replacing its owner preserves its position in the admission queue.
+  void visible(String key, Object owner, bool shown) {
+    if (shown) {
+      final alreadyShown = _shown.containsKey(key);
+      _shown[key] = owner;
+      if (alreadyShown) return;
+    } else {
+      if (_shown[key] != owner) return;
+      _shown.remove(key);
+    }
+    resumeExtension(
+      sessionId: session,
+      exposure: _visibility += BigInt.one,
+      keys: _shown.keys.toList(),
+    ).ignore();
   }
 
   ExtensionRunDto? pane(String key) {
-    final current = run;
-    if (current == null ||
-        current.copy.pane != key ||
-        _stopping.containsValue(current.instance)) {
-      return null;
-    }
-    return current;
+    return runs
+        .where(
+          (run) => run.copy.pane == key && !_stopping.containsValue(run.grant),
+        )
+        .singleOrNull;
   }
 
   // Reserve the following number for withdrawal. If Flutter mounts a new
@@ -119,30 +151,46 @@ class ExtensionWindow {
   /// Only called for accepted frames, after the adapter fills omitted rows.
   /// A status is complete even when the message page is a delta.
   void accept(SessionFrameDto frame, String Function(String) chat) {
-    final next = frame.extensionRun;
     _channels = frame.channels;
-    _run = next;
+    _runs = [for (final entry in frame.extensionRuns) entry.run!];
+    final live = _runs.map((run) => run.grant).toSet();
+    _retired.retainAll(live);
+    _forgotten.retainAll(live);
+    _commandChannels = runs.any((run) => run.copy.command != null)
+        ? {for (final id in channels.keys) id: chat(id)}
+        : const {};
     _directoryChannels =
-        next?.choices.sources?.channels == true &&
-            next?.phase == ExtensionPhaseDto.on_
+        runs.any(
+          (run) =>
+              run.choices.sources?.channels == true &&
+              run.phase == ExtensionPhaseDto.on_,
+        )
         ? {
             for (final c in frame.channels.channels)
               if (c.kind == 'channel' && c.status.state != StateDto.noAccess)
                 c.idHex: chat(c.idHex),
           }
         : const {};
-    _marks = const {};
-    if (next == null ||
-        next.phase != ExtensionPhaseDto.on_ ||
-        !next.choices.read ||
-        !next.choices.mark ||
-        next.marked.isEmpty) {
-      return;
+    _marks.clear();
+    for (final run in runs) {
+      if (run.phase == ExtensionPhaseDto.on_ &&
+          run.choices.read &&
+          run.choices.mark &&
+          run.marked.isNotEmpty) {
+        _marks[run.instance] = _markedRows(frame, run, chat);
+      }
     }
+  }
+
+  Map<(String, String), String> _markedRows(
+    SessionFrameDto frame,
+    ExtensionRunDto next,
+    String Function(String) chat,
+  ) {
     final channel = next.choices.channel;
     final shown = chat(channel);
     final ids = next.marked.toSet();
-    _marks = {
+    return {
       for (final window in frame.windows)
         if (window.feature == FeatureDto.chat &&
             window.item == null &&
@@ -157,26 +205,29 @@ class ExtensionWindow {
     };
   }
 
-  bool marked(Row row) {
-    final instance = _run?.instance;
-    return instance != null &&
-        instance > _retired &&
-        !_stopping.containsValue(instance) &&
-        row.gap == null &&
-        row.eventId != null &&
-        _marks[(row.chat, row.eventId!)] == row.text;
+  String? markedBy(Row row) {
+    if (row.gap != null || row.eventId == null || _marks.isEmpty) return null;
+    final names = [
+      for (final run in runs)
+        if (run.phase == ExtensionPhaseDto.on_ &&
+            !_stopping.containsValue(run.grant) &&
+            _marks[run.instance]?[(row.chat, row.eventId!)] == row.text)
+          run.copy.name,
+    ];
+    return names.isEmpty ? null : names.join(', ');
   }
 
   /// Dismissal can invalidate the decision before Rust sees it. In that
   /// case a current grant keeps its marks. Never suppress a later run.
   Future<T> _stoppingRun<T>(
+    ExtensionCopyDto? copy,
     Future<T> Function() action, {
     required bool forget,
   }) async {
-    final instance = run?.instance;
-    if (instance == null) return action();
+    final grant = runs.where((run) => run.copy == copy).singleOrNull?.grant;
+    if (grant == null) return action();
     final token = Object();
-    _stopping[token] = instance;
+    _stopping[token] = grant;
     var retire = true;
     try {
       return await action();
@@ -185,8 +236,10 @@ class ExtensionWindow {
       rethrow;
     } finally {
       _stopping.remove(token);
-      if (retire && instance > _retired) _retired = instance;
-      if (retire && forget && instance > _forgotten) _forgotten = instance;
+      if (retire && _runs.any((run) => run.grant == grant)) {
+        _retired.add(grant);
+        if (forget) _forgotten.add(grant);
+      }
     }
   }
 
@@ -238,7 +291,7 @@ class ExtensionWindow {
   Future<ExtensionCopyDto?> confirm(
     BigInt decision,
     ExtensionChoicesDto? choices,
-    String name,
+    ExtensionCopyDto? previous,
   ) {
     Future<ExtensionCopyDto?> apply() async {
       final panel = await _panel();
@@ -257,33 +310,48 @@ class ExtensionWindow {
       );
     }
 
-    return name == run?.copy.name ? _stoppingRun(apply, forget: true) : apply();
+    return _stoppingRun(previous, apply, forget: true);
   }
 
-  Future<ExtensionSettingsDto?> settings() async =>
-      reviewExtensionSettings(sessionId: session, panel: await _panel());
+  Future<List<ExtensionSlotDto>> library() async =>
+      extensionLibrary(sessionId: session, panel: await _panel());
 
-  Future<ExtensionDiscardDto> damaged() async =>
-      reviewDamagedExtension(sessionId: session, panel: await _panel());
+  Future<ExtensionSettingsDto> settings(ExtensionCopyDto copy) async =>
+      selectExtensionSettings(
+        sessionId: session,
+        panel: await _panel(),
+        copy: copy,
+      );
 
-  Future<void> change(BigInt decision, ExtensionChoicesDto choices) {
+  Future<ExtensionDiscardDto> damaged(String name) async =>
+      selectDamagedExtension(
+        sessionId: session,
+        panel: await _panel(),
+        name: name,
+      );
+
+  Future<void> change(
+    ExtensionCopyDto copy,
+    BigInt decision,
+    ExtensionChoicesDto choices,
+  ) {
     Future<void> apply() async => changeExtension(
       sessionId: session,
       panel: await _panel(),
       decision: decision,
       choices: choices,
     );
-    return choices.on_ ? apply() : _stoppingRun(apply, forget: true);
+    return choices.on_ ? apply() : _stoppingRun(copy, apply, forget: true);
   }
 
-  Future<void> switchRun(BigInt decision, bool on) {
+  Future<void> switchRun(ExtensionCopyDto copy, BigInt decision, bool on) {
     Future<void> apply() async => switchExtension(
       sessionId: session,
       panel: await _panel(),
       decision: decision,
       on_: on,
     );
-    return on ? apply() : _stoppingRun(apply, forget: false);
+    return on ? apply() : _stoppingRun(copy, apply, forget: false);
   }
 
   void dismiss() {

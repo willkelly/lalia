@@ -191,6 +191,31 @@ int CheckPictureBuffers() {
   }
 
   const LaliaFeed feed{Stream::Take, Stream::Drop, Stream::Listen, Stream::Release};
+  {
+    // The raster thread holds the frame while the window closes. Keep
+    // premultiplied RGBA until Flutter has sampled the semi-transparent edge.
+    const uint8_t edge[] = {128, 64, 32, 128};
+    Stream s;
+    Stream::Handle overlay{feed, &s};
+    s.Put(edge);
+    {
+      PictureBuffer subtitles(&overlay.feed);
+      const auto& drawing = subtitles.Newest();
+      std::thread window([&] { subtitles.Close(); });
+      window.join();
+      check(s.released == 1 && s.dropped == 0 && drawing.valid(),
+            "window close leaves the current subtitle drawing alive");
+      if (drawing.valid()) {
+        const auto* p = drawing.rgba.get();
+        check(p[0] == 128 && p[1] == 64 && p[2] == 32 && p[3] == 128,
+              "subtitle edge over black");
+        const int white = 255 - p[3];
+        check(p[0] + white == 255 && p[1] + white == 191 && p[2] + white == 159,
+              "subtitle edge over white");
+      }
+    }
+    check(s.dropped == 1, "return the last subtitle drawing only once");
+  }
   // No texture, a texture before a picture, and one with a picture already.
   for (bool first : {false, true}) {
     Stream s;

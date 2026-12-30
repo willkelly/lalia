@@ -3,6 +3,8 @@ use flate2::{Compression, write::ZlibEncoder};
 use hegel::{Hegel, Settings, generators as gs};
 use std::io::Write;
 
+mod pictures;
+
 struct Film {
     bytes: Vec<u8>,
     here: usize,
@@ -49,11 +51,24 @@ fn compressed(text: &[u8]) -> Vec<u8> {
 }
 
 fn film(flags: u8, pack: u8, direct: bool, times: &[(u64, u64)]) -> Film {
+    with_packets(b"S_TEXT/WEBVTT", flags, pack, direct, times, |time| {
+        format!("line {time}").into_bytes()
+    })
+}
+
+fn with_packets(
+    codec: &[u8],
+    flags: u8,
+    pack: u8,
+    direct: bool,
+    times: &[(u64, u64)],
+    packet: impl Fn(u64) -> Vec<u8>,
+) -> Film {
     let mut fields = vec![
         n(0xd7, 42),
         n(0x73c5, 912),
         n(0x83, 17),
-        element(0x86, b"S_TEXT/WEBVTT"),
+        element(0x86, codec),
         n(0x55aa, u64::from(flags & 1)),
         n(0x55ab, u64::from(flags >> 1 & 1)),
         n(0x55af, u64::from(flags >> 2 & 1)),
@@ -77,20 +92,27 @@ fn film(flags: u8, pack: u8, direct: bool, times: &[(u64, u64)]) -> Film {
     for &(time, duration) in times {
         let cluster = segment.len() as u64;
         let stamp = n(0xe7, time + 1);
-        let mut position = vec![n(0xf7, 42), n(0xf1, cluster), n(0xb2, duration)];
+        let mut position = vec![n(0xf7, 42), n(0xf1, cluster)];
+        if duration != u64::MAX {
+            position.push(n(0xb2, duration));
+        }
         if direct {
             position.push(n(0xf0, stamp.len() as u64));
         }
         index.push(join(0xbb, &[n(0xb3, time), join(0xb7, &position)]));
         // Track 42, signed time -1, no lacing.
         let mut data = vec![0xaa, 0xff, 0xff, 0];
-        let line = format!("line {time}");
+        let line = packet(time);
         match pack {
-            1 => data.extend(compressed(line.as_bytes())),
-            2 => data.extend(time.to_string().as_bytes()),
-            _ => data.extend(line.as_bytes()),
+            1 => data.extend(compressed(&line)),
+            2 => data.extend(line.strip_prefix(b"line ").unwrap()),
+            _ => data.extend(line),
         }
-        let group = join(0xa0, &[element(0xa1, &data), n(0x9b, duration)]);
+        let group = if duration == u64::MAX {
+            element(0xa3, &data)
+        } else {
+            join(0xa0, &[element(0xa1, &data), n(0x9b, duration)])
+        };
         segment.extend(join(0x1f43b675, &[stamp, group]));
     }
     let pointer = seek(segment.len() as u64);
@@ -107,6 +129,31 @@ fn film(flags: u8, pack: u8, direct: bool, times: &[(u64, u64)]) -> Film {
     }
 }
 
+#[tokio::test]
+async fn a_delayed_line_can_begin_before_the_first_picture_after_a_jump() {
+    const MS: u64 = 1_000_000;
+    let file = film(0, 0, true, &[(9_000, 2_000)]);
+    let head = head(&file).await.unwrap();
+    // The player first sees this part of the film at 10 s. The demuxer
+    // starts there, so only the index can supply the line beginning at 9 s.
+    let picture = 10_000 * MS;
+    let delay = 3_000 * MS;
+    let Some(Lookup::Lines(lines)) = head.lines_before(&file, 42, picture - delay, picture).await
+    else {
+        panic!()
+    };
+    let showing = |now| {
+        let at = now - delay;
+        lines
+            .iter()
+            .find(|line| line.start_ns <= at && at - line.start_ns < line.duration_ns.unwrap())
+            .map(|line| line.bytes.as_slice())
+    };
+    assert_eq!(showing(picture), None);
+    assert_eq!(showing(picture + 2_000 * MS), Some(&b"line 9000"[..]));
+    assert_eq!(showing(picture + 4_000 * MS), None);
+}
+
 #[test]
 fn the_index_finds_exactly_the_lines_still_showing_after_a_jump() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -115,6 +162,7 @@ fn the_index_finds_exactly_the_lines_still_showing_after_a_jump() {
         let pack = tc.draw(gs::integers::<u8>().max_value(2));
         let direct = tc.draw(gs::booleans());
         let place = tc.draw(gs::integers::<u64>().max_value(40));
+        let through = tc.draw(gs::integers::<u64>().min_value(place).max_value(40));
         let times: Vec<_> = (0..12)
             .map(|i| (i * 3, tc.draw(gs::integers::<u64>().max_value(40))))
             .collect();
@@ -122,7 +170,7 @@ fn the_index_finds_exactly_the_lines_still_showing_after_a_jump() {
         let expected: Vec<_> = times
             .iter()
             .copied()
-            .filter(|&(time, duration)| time <= place && place < time + duration)
+            .filter(|&(time, duration)| duration != 0 && time <= through && place < time + duration)
             .map(|(time, duration)| Line {
                 start_ns: time * 1_000_000,
                 duration_ns: Some(duration * 1_000_000),
@@ -140,14 +188,16 @@ fn the_index_finds_exactly_the_lines_still_showing_after_a_jump() {
             assert_eq!(track.forced, flags & 1 != 0);
             assert_eq!(track.hearing_impaired, flags & 2 != 0);
             assert_eq!(track.commentary, flags & 4 != 0);
-            assert!(head.lines_before(&file, 1, 0).await.is_none());
-            let Some(Lookup::Lines(lines)) = head.lines_before(&file, 42, place * 1_000_000).await
+            assert!(head.lines_before(&file, 1, 0, 0).await.is_none());
+            let Some(Lookup::Lines(lines)) = head
+                .lines_before(&file, 42, place * 1_000_000, through * 1_000_000)
+                .await
             else {
                 panic!()
             };
             assert_eq!(lines, expected);
             file.here -= 1;
-            assert!(head.lines_before(&file, 42, 0).await.is_none());
+            assert!(head.lines_before(&file, 42, 0, 0).await.is_none());
         });
     })
     .settings(Settings::new().test_cases(100))
@@ -181,7 +231,8 @@ fn empty_defaults_and_unreadable_neighbours_leave_unambiguous_marks() {
             panic!()
         };
         assert_eq!(only.number, number);
-        assert!(only.text && !only.forced && !only.hearing_impaired && !only.commentary);
+        assert!(only.kind == Some(Kind::Text));
+        assert!(!only.forced && !only.hearing_impaired && !only.commentary);
         bad[1] = n(0xd7, number);
         assert!(check(bad).is_none());
         assert!(check(vec![n(0xd7, 101), n(0xd7, 101)]).is_none());
@@ -204,7 +255,9 @@ fn short_and_changed_elements_never_read_beyond_the_film() {
         runtime.block_on(async {
             if let Some(head) = head(&file).await {
                 assert!(head.tracks.len() <= 100);
-                if let Some(Lookup::Lines(lines)) = head.lines_before(&file, 42, 4_000_000).await {
+                if let Some(Lookup::Lines(lines)) =
+                    head.lines_before(&file, 42, 2_000_000, 4_000_000).await
+                {
                     assert!(lines.len() <= 256);
                     assert!(lines.iter().all(|l| l.bytes.len() <= TEXT));
                 }
@@ -251,7 +304,8 @@ async fn one_cluster_can_hold_two_signs_and_a_later_line_without_positions() {
     file.bytes.extend(join(0x1c53bb6b, &[point(1), point(3)]));
     file.here = file.bytes.len();
     head.end = file.size();
-    let Some(Lookup::Lines(lines)) = head.lines_before(&file, 42, 10_000_000).await else {
+    let Some(Lookup::Lines(lines)) = head.lines_before(&file, 42, 1_000_000, 3_000_000).await
+    else {
         panic!()
     };
     assert_eq!(lines.len(), 3);
@@ -265,36 +319,45 @@ async fn the_latest_overlaps_fit_and_excess_bytes_are_refused() {
     let times: Vec<_> = (0..300).map(|i| (i, 500)).collect();
     let mut file = film(0, 0, true, &times);
     let head = head(&file).await.unwrap();
-    let Some(Lookup::Lines(lines)) = head.lines_before(&file, 42, 300_000_000).await else {
+    let Some(Lookup::Lines(lines)) = head.lines_before(&file, 42, 300_000_000, 300_000_000).await
+    else {
         panic!()
     };
     assert_eq!(lines.len(), 256);
     assert_eq!(lines[0].bytes, b"line 44");
     assert_eq!(lines[255].bytes, b"line 299");
+    let Some(Lookup::Lines(lines)) = head.lines_before(&file, 42, 4_000_000, 300_000_000).await
+    else {
+        panic!()
+    };
+    assert_eq!(lines.len(), 256);
+    for (i, line) in lines.iter().enumerate() {
+        assert_eq!(line.start_ns, i as u64 * 1_000_000);
+    }
     let size = head.cues.unwrap() as usize + 4;
     for length in [file.size() as u32, (16 << 20) + 1] {
         file.bytes[size..size + 4].copy_from_slice(&(0x10000000 | length).to_be_bytes());
         assert!(matches!(
-            head.lines_before(&file, 42, 0).await,
+            head.lines_before(&file, 42, 0, 0).await,
             Some(Lookup::TooLarge)
         ));
     }
     assert!(
         Packing::Zlib
-            .unpack(&compressed(&vec![0; TEXT + 1]))
+            .unpack(&compressed(&vec![0; TEXT + 1]), TEXT)
             .is_none()
     );
     assert_eq!(
         Packing::Zlib
-            .unpack(&compressed(&vec![1; TEXT]))
+            .unpack(&compressed(&vec![1; TEXT]), TEXT)
             .unwrap()
             .len(),
         TEXT
     );
     let mut data = compressed(b"words");
     data.pop();
-    assert!(Packing::Zlib.unpack(&data).is_none());
+    assert!(Packing::Zlib.unpack(&data, TEXT).is_none());
     let mut data = compressed(b"words");
     data.push(0);
-    assert!(Packing::Zlib.unpack(&data).is_none());
+    assert!(Packing::Zlib.unpack(&data, TEXT).is_none());
 }

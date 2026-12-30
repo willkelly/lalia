@@ -31,6 +31,36 @@ void invalid(String draft) {
 }
 
 void main() {
+  property('only the submitted argument belongs to a private command', (tc) {
+    final tail = tc.draw(text(maxSize: 80));
+    final input = '/UnItS\t $tail';
+    ComposerCommand parse(String text) =>
+        parseCommand(text, extensions: const ['units', 'msg', 'help']);
+    invalid(input);
+    if (RegExp(r'[\n\v\f\r\x85\u2028\u2029]').hasMatch(tail)) {
+      expect(parse(input), isA<InvalidCommand>());
+    } else {
+      expect(
+        parse(input),
+        isA<PrivateCommand>()
+            .having((c) => c.word, 'word', 'units')
+            .having((c) => c.argument, 'argument', ' $tail'),
+      );
+    }
+    expect(parse('/$input'), isA<PlainText>());
+    expect(parse('/msg Sam hi'), isA<MsgCommand>());
+    expect(parse('/msg'), isA<InvalidCommand>());
+    expect(parse('/help units'), isA<HelpCommand>());
+    expect(
+      parse('/unknown'),
+      isA<InvalidCommand>().having(
+        (c) => c.message,
+        'error',
+        'No such command.',
+      ),
+    );
+  });
+
   test('only a slash at the very start introduces a command', () {
     for (final draft in ['', '  ', ' /help ', '\t/msg Sam hi', 'x\n/join #a']) {
       plain(draft, draft);

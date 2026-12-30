@@ -157,7 +157,7 @@ void drag_received(GtkWidget* view, GdkDragContext* context, gint x, gint y,
 void path_chosen(GtkDialog* dialog, gint response, gpointer data) {
   auto* call = FL_METHOD_CALL(data);
   if (response == GTK_RESPONSE_ACCEPT &&
-      g_str_equal(fl_method_call_get_name(call), "openFiles")) {
+      gtk_file_chooser_get_select_multiple(GTK_FILE_CHOOSER(dialog))) {
     auto* paths = gtk_file_chooser_get_filenames(GTK_FILE_CHOOSER(dialog));
     g_autoptr(FlValue) list = fl_value_new_list();
     for (auto* item = paths; item; item = item->next) {
@@ -242,7 +242,8 @@ void choose_path(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   const char* method = fl_method_call_get_name(call);
   GtkFileChooserAction action;
   const char* title;
-  const bool multiple = g_str_equal(method, "openFiles");
+  const bool subtitles = g_str_equal(method, "openSubtitles");
+  const bool multiple = subtitles || g_str_equal(method, "openFiles");
   const bool refresh = g_str_equal(method, "refreshPrimary");
   if (g_str_equal(method, "copyImage")) {
     if (copy_image(fl_method_call_get_args(call)))
@@ -307,7 +308,8 @@ void choose_path(FlMethodChannel*, FlMethodCall* call, gpointer data) {
     return;
   } else if (multiple || g_str_equal(method, "open")) {
     action = GTK_FILE_CHOOSER_ACTION_OPEN;
-    title = multiple ? "Choose files to share" : "Choose a file to share";
+    title = subtitles ? "Choose subtitles" :
+            multiple ? "Choose files to share" : "Choose a file to share";
   } else if (g_str_equal(method, "save")) {
     action = GTK_FILE_CHOOSER_ACTION_SAVE;
     title = "Choose where to save a copy";

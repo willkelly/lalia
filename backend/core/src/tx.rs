@@ -540,6 +540,16 @@ pub enum CommandSource {
 }
 
 impl crate::CoreStore {
+    /// Before a command has a body there is no fingerprint to compare.
+    /// Even a damaged receipt occupies the ID. Only T2 can confirm a replay.
+    pub fn post_id_used(&self, chat: AudienceId, action_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sent WHERE chat=?1 AND operation='post' AND action_id=?2)",
+            params![chat.as_bytes(), action_id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// The shared T2 command transaction. Stage only after all six checks
     /// and `decide`, then commit the entry and receipt together.
     /// `waiting` is as in [`TxPlan`]: it stays on this device and is no part of the fingerprint.

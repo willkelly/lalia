@@ -4,7 +4,7 @@ use super::*;
 use features::{AppBody, AppWrite, Shape};
 use lalia_node::search::{Place, Words};
 use lalia_node::sync::app_reader::{
-    Applied, Chunk, Lists, Operation, Preview, Selection, Update, View, observe::Step,
+    Applied, Chunk, Lists, Operation, Preview, ReadLane, Selection, Update, View, observe::Step,
 };
 use lalia_node::sync::readers::ReaderKind;
 use lalia_node::{AppFeature, FeatureLabel, WindowRow};
@@ -1602,6 +1602,125 @@ fn a_bridge_can_read_but_cannot_install_a_writer() {
         assert!(install(&member).is_err(), "granted archived channel");
         bridge.shutdown().await.unwrap();
         member.shutdown().await.unwrap();
+    });
+}
+
+#[test]
+fn parallel_grants_share_a_minute_but_only_with_the_same_package() {
+    use lalia_node::sync::app_writer::{AppAction, AppRefuse, Grant};
+    async fn save(grant: &Arc<Grant>, id: String) {
+        let result = grant.click(id, AppAction::Start).await.unwrap();
+        assert!(
+            matches!(
+                result,
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ),
+            "fresh save: {result:?}"
+        );
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let node = &h.peers[0].node;
+        let here = Channel.a();
+        let there = Bridged.a();
+        for chat in [here, there] {
+            node.acknowledge_readers(chat, ReaderKind::Lists)
+                .await
+                .unwrap();
+        }
+        let access = node.watch_access().unwrap();
+        let reads = |chat| access.extension_read(chat).unwrap();
+        let first = reads(Some(here));
+        let second = reads(Some(here));
+        let other = reads(Some(there));
+        let directory = reads(None);
+        for watch in [&first, &second, &other, &directory] {
+            assert_eq!(watch.has_changed().ok(), Some(false));
+        }
+        let package = [[7; 32].as_slice(), b"list"].concat();
+        let a = access.grant_app(here, package.clone(), 1).unwrap();
+        let b = access.grant_app(there, package.clone(), 1).unwrap();
+        let c = access
+            .grant_app(here, [[7; 32].as_slice(), b"other"].concat(), 1)
+            .unwrap();
+        let d = access
+            .grant_app(here, [[8; 32].as_slice(), b"list"].concat(), 1)
+            .unwrap();
+        assert!(access.grant_app(here, package.clone(), 2).is_err());
+        let before = b.reading().unwrap();
+        let outside = c.reading().unwrap();
+        a.cancel_pending().unwrap();
+        assert_eq!(b.reading(), Some(before));
+        assert_eq!(c.reading(), Some(outside));
+        for i in 0..119 {
+            save(if i % 3 == 0 { &a } else { &b }, format!("press-{i}")).await;
+        }
+        let limited = CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Limited));
+        let (left, right) = tokio::join!(
+            a.click("left".into(), AppAction::Start),
+            b.click("right".into(), AppAction::Start)
+        );
+        let outcomes = [left.unwrap(), right.unwrap()];
+        assert!(outcomes.contains(&limited), "{outcomes:?}");
+        assert!(outcomes.iter().any(|o| matches!(
+            o,
+            CommandOutcome::Done {
+                replayed: false,
+                ..
+            }
+        )));
+        let usage = |chat| node.app_space(chat, &package, false).unwrap().0;
+        assert_eq!(a.used_bytes(), usage(here));
+        assert_eq!(b.used_bytes(), usage(there));
+        assert!(a.used_bytes() < b.used_bytes());
+        a.revoke().unwrap();
+        b.revoke().unwrap();
+        drop((a, b));
+        let fresh = access.grant_app(here, package.clone(), 1).unwrap();
+        assert_eq!(fresh.used_bytes(), usage(here));
+        assert_eq!(
+            fresh.click("again".into(), AppAction::Start).await.unwrap(),
+            limited
+        );
+        assert!(matches!(
+            fresh
+                .click("press-0".into(), AppAction::Start)
+                .await
+                .unwrap(),
+            CommandOutcome::Done { replayed: true, .. }
+        ));
+        fresh.revoke().unwrap();
+        let next = access.grant_app(there, package.clone(), 2).unwrap();
+        assert_eq!(next.used_bytes(), usage(there));
+        assert_eq!(
+            next.click("format".into(), AppAction::Start).await.unwrap(),
+            limited
+        );
+        save(&c, "other-name".into()).await;
+        save(&d, "other-publisher".into()).await;
+
+        let c_before = c.reading().unwrap();
+        let d_before = d.reading().unwrap();
+        let next_before = next.reading().unwrap();
+        let mut lost = h.head.next();
+        lost.barred = Some((Channel, 1));
+        let mut restored = lost.next();
+        restored.barred = None;
+        node.apply_roster(lost.signed()).await.unwrap();
+        node.apply_roster(restored.signed()).await.unwrap();
+        assert!(first.has_changed().is_err() && second.has_changed().is_err());
+        assert!(!other.has_changed().unwrap() && !directory.has_changed().unwrap());
+        assert_ne!(c.reading().unwrap(), c_before);
+        assert_ne!(d.reading().unwrap(), d_before);
+        assert_eq!(next.reading(), Some(next_before));
+        for p in &h.peers {
+            p.node.shutdown().await.unwrap();
+        }
     });
 }
 
@@ -3855,6 +3974,34 @@ fn only_the_latest_question_in_a_view_is_answered() {
             let node = &h.peers[i].node;
             let view = Arc::new(node.app_view(Channel.a()));
             let expected = node.app_preview(Channel.a(), last).unwrap();
+            // A dropped receiver cannot release a transaction that is still
+            // on the reader thread. Its replacement shares the same lane.
+            let budget = Arc::new(tokio::sync::Semaphore::new(2));
+            let lane = ReadLane::new(budget.clone());
+            let a = node.app_view(Channel.a()).in_lane(lane.clone());
+            let b = node
+                .app_view(Channel.a())
+                .in_lane(ReadLane::new(budget.clone()));
+            let cancelled = Hold::at(&a, first, Step::Root);
+            drop(a);
+            assert!(cancelled.answer.await.is_err());
+            assert_eq!(budget.available_permits(), 1);
+            let other = Hold::at(&b, last, Step::Root);
+            assert_eq!(budget.available_permits(), 0);
+            let replacement = node.app_view(Channel.a()).in_lane(lane);
+            let mut queued = replacement.ask(last);
+            assert_eq!(other.finish().await.unwrap(), expected);
+            // Both places are now accounted for by the original transaction
+            // and this independent reader. The replacement cannot pass them.
+            let other = Hold::at(&b, first, Step::Root);
+            assert!(matches!(
+                queued.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            cancelled.release.send(()).unwrap();
+            assert_eq!(queued.await.unwrap().unwrap(), expected);
+            other.finish().await.unwrap();
+            assert_eq!(budget.available_permits(), 2);
             let mut publishing = Hold::at(&view, last, Step::Closed);
             let woke = listen(node, &view, &mut publishing.answer);
             publishing.release.send(()).unwrap();

@@ -18,7 +18,7 @@ cmake -S tool/parts/player -B target/player ${kind[@]+"${kind[@]}"} -DLIBS="$lib
     -DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE="$bin"
 cmake --build target/player --config Release
 echo "== films"
-"$bin/player_probe" app/linux/runner/gst-plugins.txt "$libs/lib/gstreamer-1.0" \
+"$bin/player_probe" app/linux/runner/gst-plugins.txt "$libs/lib/gstreamer-1.0" "$libs/lib/lalia-plugins" \
     tool/parts/player/films/* || status=1
 echo "== tempo"
 "$bin/tempo_check" 1 12 || status=1

@@ -17,6 +17,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "https://github.com/willkelly/lalia"
+DTS_PATCH = "tool/parts/bluray-dts.patch"
 EXTRA = ROOT / "tool/notice-supplements"
 MAC = EXTRA / "macos"
 MAC_GPL3 = EXTRA / "GPL-3.0.txt"
@@ -56,6 +57,7 @@ KIT_LIBRARIES = {
     "gst-plugins-base-1.0": ("gstapp-1.0-0 gstaudio-1.0-0 gstpbutils-1.0-0 gstriff-1.0-0 "
                             "gstrtp-1.0-0 gsttag-1.0-0 gstvideo-1.0-0"),
     "ffmpeg": "avcodec-61 avfilter-10 avformat-61 avutil-59 swresample-5 swscale-8",
+    "gst-plugins-bad-1.0": "gstcodecparsers-1.0-0 gstmpegts-1.0-0",
     "bzip2": "bz2", "libffi": "ffi-7", "glib": "glib-2.0-0 gmodule-2.0-0 gobject-2.0-0",
     "proxy-libintl": "intl-8", "libogg": "ogg-0", "opus": "opus-0", "orc": "orc-0.4-0",
     "pcre2": "pcre2-8-0", "libtheora": "theoradec-1 theoraenc-1",
@@ -64,20 +66,42 @@ KIT_LIBRARIES = {
 KIT_PLUGINS = {
     "gstreamer-1.0": "coreelements",
     "gst-plugins-base-1.0": "app audioconvert audioresample ogg opus theora videoconvertscale volume vorbis",
-    "gst-plugins-bad-1.0": "wasapi2",
+    "gst-plugins-bad-1.0": "wasapi2 mpegtsdemux videoparsersbad",
     "gst-plugins-good-1.0": "audioparsers autodetect avi isomp4 matroska vpx",
     "gst-libav-1.0": "libav",
 }
 KIT_DLLS = {f"{name}.dll": part for part, names in KIT_LIBRARIES.items() for name in names.split()}
 KIT_DLLS.update({f"gstreamer-1.0/gst{name}.dll": part for part, names in KIT_PLUGINS.items() for name in names.split()})
+# Both SDKs omit the FreeType license we use. These texts include the
+# archive names and digests inside Cerbero, and the component notices.
+FONT_CREDIT = "Portions of this software are copyright © 2024 The FreeType Project (www.freetype.org). All rights reserved."
+FONT_LIBS = {
+    "Library freetype-2.13.3": ("freetype-6.dll", "libfreetype.6.dylib", "FTL and the component licenses below",
+                               "5dec68aaa60b1664e86b1a06281b03d94f900cb9e2457c0c45f9577c067187ed"),
+    "Library fribidi-1.0.16": ("fribidi-0.dll", "libfribidi.0.dylib", "LGPL-2.1-or-later",
+                              "22289cd4c687271c942f7b2218771837fc93882f8f55aa8f3898565ef85e82d1"),
+    "Library harfbuzz-10.4.0": ("harfbuzz.dll", "libharfbuzz.0.dylib", "Old MIT and MIT",
+                               "d67584ae525fd26f35c43c9776e6c8b2197040cbb58412edf828e6e5455246c5"),
+    "Library libpng-1.6.56": ("png16.dll", "libpng16.16.56.0.dylib", "PNG Reference Library License",
+                             "9e1a1dd48fe14c6aebb333824b2da80357a867b2a40c0b686f43e77d58f5e3e4"),
+}
+SUBTITLE_SOURCES = {
+    "Library libass-0.17.5": "https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz "
+                             "SHA-256 2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc",
+    "Library libunibreak-8.0.1": "https://github.com/adah1972/libunibreak/releases/download/libunibreak_8_0_1/libunibreak-8.0.1.tar.gz "
+                                 "SHA-256 ac0dcc96c395bc86ff7f86f6b91d8b45bc8c39db775f3f1e73f947a11520737b",
+}
 FILM_SOURCES = {
+    **SUBTITLE_SOURCES,
+    "Library gst-plugins-bad-1.28.9": "https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.9.tar.xz "
+                                     "SHA-256 4a4e0b7bf84f868378c48f143a7ac3a98923b488a5b74f1a35ba46bc3c43f6b1",
     BAND: "https://breakfastquay.com/files/releases/rubberband-4.0.0.tar.bz2 "
           "SHA-256 af050313ee63bc18b35b2e064e5dce05b276aaf6d1aa2b8a82ced1fe2f8028e9",
     # The source kit includes FFmpeg and GLib, but omits the recipes and patches.
-    WINDOWS_GST: "https://gstreamer.freedesktop.org/data/pkg/src/1.28.9/cerbero-1.28.9.tar.xz "
-                 "SHA-256 42e900e79715aa224649cf031ffdf7da203bc2f96d02fa881dca1155fb18a595",
+    WINDOWS_GST: MAC_SDK_SOURCES["GStreamer 1.28.9 source archives"],
     "GStreamer 1.28.9 recipes and patches": "https://gitlab.freedesktop.org/gstreamer/cerbero/-/tree/1.28.9/recipes",
 }
+FILM_SOURCES.update(dict.fromkeys(FONT_LIBS, FILM_SOURCES[WINDOWS_GST]))
 VOICE = ["Library abseil-cpp-20240722.0", "Library opus-1.6.1", "Library rnnoise-0.2",
          "Library webrtc-audio-processing-2.1", "Library DeepFilterNet3-model"]
 NOTIFY = "Rust crate notify 8.2.2"
@@ -89,6 +113,8 @@ GST = {
     r"libgst(?:allocators|app|audio|pbutils|riff|rtp|tag|video)-1\.0\.so\.0": [BASE],
     r"libgst(?:app|audioconvert|audioresample|videoconvertscale|volume)\.so": [BASE],
     r"libgst(?:audioparsers|autodetect|avi|isomp4|matroska|pulseaudio)\.so": [GOOD],
+    r"libgst(?:mpegtsdemux|videoparsersbad)\.so": ["gst-plugins-bad-1.28.9"],
+    r"libgst(?:mpegts|codecparsers)-1\.0\.so\.0": ["gst-plugins-bad-1.28.9"],
     r"libgstlibav\.so": ["gst-libav-1.28.9"],
     r"libgstvpx\.so": [GOOD, "libvpx-1.17.0"],
     r"libgstogg\.so": [BASE, "libogg-1.3.6"],
@@ -184,13 +210,17 @@ def mac_text(notices, folder=ROOT / "target/libs/player/share/licenses"):
 
 def mac_sources():
     yield from MAC_SDK_SOURCES.items()
+    yield from SUBTITLE_SOURCES.items()
+    for part in FONT_LIBS:
+        yield part, FILM_SOURCES[part]
     for part, _, address, _, _ in mac_player():
         yield part, address
 
 
 def mac_parts(app, folder=MAC, gpl3=MAC_GPL3):
     runtime = app / "Contents/Frameworks/LaliaPlayer"
-    mapped = {}
+    mapped = {runtime / name: [part] for part, (_, name, _, _) in FONT_LIBS.items()}
+    mapped[runtime / "liblalia_subtitles.dylib"] = [LALIA, *SUBTITLE_SOURCES]
     for part, _, _, files, _ in mac_player(folder):
         for name in files:
             mapped.setdefault(runtime / name, []).append(part)
@@ -222,6 +252,11 @@ def describe(path, app, player, mac=None):
     if name in player:
         if name == "lalia_player.dll":
             return "Lalia's film player, including Rubber Band.", [LALIA, BAND]
+        if name == "lalia_subtitles.dll":
+            return "Lalia's subtitle renderer, including libass and libunibreak.", [LALIA, *SUBTITLE_SOURCES]
+        for part, (dll, _, _, _) in FONT_LIBS.items():
+            if name == dll:
+                return f"Subtitle renderer: {part}.", [part]
         if name not in KIT_DLLS:
             refuse(f"{name}: no reviewed GStreamer kit component")
         part = KIT_DLLS[name]
@@ -358,6 +393,8 @@ def sources(system):
     # On Windows it is flutter.bat, which only a full path starts.
     flutter = output(shutil.which("flutter"), "--version", "--machine")
     yield ENGINE, "https://github.com/flutter/flutter/tree/" + re.search(r'"frameworkRevision": "(\w+)"', flutter)[1]
+    if system in ("linux", "windows-films", "macos-media"):
+        yield DTS_PATCH, f"{revision}/{DTS_PATCH}"
     if system == "linux":
         version = output("dpkg-query", "--show", "--showformat=${source:Version}", "libc6-dev")
         yield GLIBC, f"https://launchpad.net/ubuntu/+source/glibc/{version}"
@@ -437,17 +474,25 @@ def texts_in(folder, system=None, *, player=(), sdk=None):
     elif windows_has_voice(system):
         reviewed = linux_licenses()
         check_libraries(folder / "lalia", header, entries, {name: reviewed[name] for name in VOICE}, player=player)
+    if system in ("windows-films", "macos-media"):
+        if FONT_CREDIT not in header:
+            refuse("missing FreeType credit")
+        for part, (_, _, terms, digest) in FONT_LIBS.items():
+            label, _, body = entries.get(part, "").partition("\n")
+            if label != f"License: {terms}" or hashlib.sha256(body.encode()).hexdigest() != digest:
+                refuse(f"{part}: missing or changed upstream notices")
+        known = linux_licenses()
+        extra = {part: known[part] for part in SUBTITLE_SOURCES}
     if system == "windows-films":
         terms, text = sdk_notices(sdk)
         lgpl = (sdk / "share/licenses" / LGPL21).read_text("utf-8").strip()
         if hashlib.sha256(lgpl.encode()).hexdigest() != LGPL21_SHA:
             refuse(f"{LGPL21}: changed LGPL 2.1 text")
-        expected = {BAND: linux_licenses()[BAND], WINDOWS_GST: (hashlib.sha256(text.encode()).hexdigest(), terms)}
+        expected = {**extra, BAND: known[BAND], WINDOWS_GST: (hashlib.sha256(text.encode()).hexdigest(), terms)}
         check_libraries(folder / "lalia", header, entries, expected, text_of(WINDOWS_GPL3), player)
     elif system == "macos-media":
         app = folder / "Lalia.app"
-        known = linux_licenses()
-        reviewed = {name: known[name] for name in (*VOICE, BAND)}
+        reviewed = {name: known[name] for name in (*VOICE, BAND, *extra)}
         for part, terms, _, _, notices in mac_player():
             reviewed[part] = hashlib.sha256(mac_text(notices).encode()).hexdigest(), terms
         check_libraries(app, header, entries, reviewed, text_of(MAC_GPL3), mac=mac_parts(app))
@@ -470,6 +515,8 @@ def sources_in(folder, system):
         if not re.fullmatch(r"https://[^/\s]+/\S+(?: SHA-256 [a-f0-9]{64})?", address):
             refuse(f"{part}: invalid source in SOURCES.txt")
         places[part] = address
+    if system in ("linux", "windows-films", "macos-media") and places.get(DTS_PATCH) != f"{places.get(LALIA)}/{DTS_PATCH}":
+        refuse(f"{DTS_PATCH}: missing or changed source in SOURCES.txt")
     if system == "windows-films":
         for part, address in FILM_SOURCES.items():
             if places.get(part) != address:
@@ -549,6 +596,9 @@ def sdk_notices(sdk):
     files = sorted((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.parts)
     notices = {}
     for path in files:
+        if path.relative_to(folder).parts[0] == "freetype":
+            # We supply FTL and the component notices from the source kit.
+            continue
         text = path.read_text("utf-8", "replace").strip()
         if text:
             # Keep upstream rules of '=' characters apart from our section breaks.
@@ -575,18 +625,32 @@ def film_notices(sdk):
     yield text
 
 
+def subtitle_notices(sdk, folder=EXTRA / "subtitles"):
+    for part, (_, _, terms, digest) in FONT_LIBS.items():
+        path = folder / (part.removeprefix("Library ") + ".txt")
+        if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            refuse(f"{part}: missing or changed source supplement")
+        yield section(part, f"License: {terms}")
+        yield path.read_text("utf-8")
+    yield from library_notices((sdk / "subtitle-licenses" / part.removeprefix("Library "), address)
+                               for part, address in SUBTITLE_SOURCES.items())
+
+
 def third_party(system, app, *, player=(), sdk=None):
     commit = os.environ.get("GITHUB_SHA")
     yield f"The source code of Lalia: {SOURCE}{f'/tree/{commit}' if commit else ''}\n\n"
     yield "Where the source of every other part is: SOURCES.txt\n\nThe programs and libraries here:\n\n"
     yield from parts(app, player, mac_parts(app) if system == "macos-media" else None)
+    if system in ("windows-films", "macos-media"):
+        yield f"\n{FONT_CREDIT}\n"
+        yield f"Lalia changes GStreamer's tsdemux to expose Blu-ray DTS. See {DTS_PATCH} in SOURCES.txt.\n"
     if windows_has_voice(system):
         yield "\nThe Windows trial includes the Rust voice engine, the voice libraries and the noise model below.\n"
     if system == "macos-media":
         yield ("\nFor the Mac player, see the GStreamer 1.28.9 source archives, recipes and patches in SOURCES.txt.\n"
                "GLib is in cerbero-1.28.9/sources/glib-2.82.4/glib-2.82.4.tar.xz\n"
                "(SHA-256 37dd0877fe964cd15e9a2710b044a1830fb1bd93652a6d0cb6b8b2dff187c709).\n"
-               "Lalia rebuilds the applemedia plug-in with GL and without Vulkan (tool/parts/applemedia.sh).\n"
+               "Lalia rebuilds the applemedia plug-in with GL and without Vulkan (tool/parts/media-plugins.sh).\n"
                "The SDK has no separate license files for gst-plugins-good and gst-libav. Their COPYING files\n"
                "give LGPL 2.1. The LGPL 2.1 text below comes from the SDK's ffmpeg directory and also\n"
                "matches COPYING in gst-plugins-bad, the source of applemedia.\n")
@@ -607,6 +671,8 @@ def third_party(system, app, *, player=(), sdk=None):
             yield f"By: {', '.join(package['authors']) or 'the authors named at the source'}. {APACHE}\n"
     if windows_has_voice(system):
         yield from library_notices(libraries(voice_only=True))
+    if system in ("windows-films", "macos-media"):
+        yield from subtitle_notices(sdk)
     if system == "windows-films":
         yield from film_notices(sdk)
     if system == "macos-media":
@@ -615,6 +681,7 @@ def third_party(system, app, *, player=(), sdk=None):
             yield section(part, f"License: {terms}")
             yield mac_text(notices)
     if system == "linux":
+        yield f"\nLalia changes GStreamer's tsdemux to expose Blu-ray DTS. See {DTS_PATCH} in SOURCES.txt.\n"
         yield from library_notices(libraries(), GPL3)
         yield section("GNU C library", "License: LGPL-2.1-or-later", "Source: https://sourceware.org/glibc/")
         yield text_of(Path("/usr/share/doc/libc6-dev/copyright"))

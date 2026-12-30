@@ -188,6 +188,7 @@ fn fact(label: FeatureLabel, key: MessageRef, bytes: Vec<u8>) -> Delivery {
 
 fn post(at: i64, text: String, reply_to: Option<MessageRef>) -> ChatPayload {
     ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: at,
         text,
         reply_to,

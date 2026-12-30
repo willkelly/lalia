@@ -322,9 +322,15 @@ impl Panel {
     pub fn revoke(&self) -> io::Result<()> {
         #[cfg(feature = "installed-extensions")]
         return self
-            .changing(|dialog, _, retire| {
+            .changing(|dialog, rt, retire| {
                 dialog.revoke();
-                let result = retire(None, &|| dialog.library.revoke_all());
+                let (runs, _) = rt.extensions.as_ref().unwrap().runner.snapshot();
+                let mut result = Ok(());
+                for run in runs {
+                    let name = &run.copy.name;
+                    result = result.and(retire(Some(name), &|| dialog.library.forget(name)));
+                }
+                result = result.and(retire(None, &|| dialog.library.revoke_all()));
                 Ok(result.map_err(ChangeError::Uncertain))
             })
             .map_err(ChangeError::into_io);
@@ -400,6 +406,14 @@ impl Panel {
             let mut grant = None;
             let check = dialog.confirm(&proposal, || {
                 available(rt)?;
+                if let Some(incoming) = &proposal.incoming {
+                    if !incoming.pinned() {
+                        return Err(io::Error::other("only the supplied example can run").into());
+                    }
+                    if !proposal.offered() {
+                        return Err(io::Error::other("different installation or publisher").into());
+                    }
+                }
                 if let Some(choices) = &choices {
                     grant = Some(choices.validate(rt, proposal.incoming.as_ref())?);
                 }

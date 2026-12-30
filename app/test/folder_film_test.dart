@@ -169,6 +169,9 @@ void main() {
         T pick<T>(List<T> from) => tc.draw(sampled(from));
         final (name, isFilm) = pick(const [
           ('a.mkv', true),
+          ('Clip.M2TS', true),
+          ('Camera.mts', true),
+          ('Clip.m2ts.txt', false),
           ('Trip.MP4', true),
           ('notes.pdf', false),
           ('song.flac', false),
@@ -481,6 +484,8 @@ void main() {
           );
         }
         await tester.pumpWidget(const SizedBox());
+        // Run the focus timer left by the last frame, even on the last draw.
+        await tester.pump(Duration.zero);
         store.dispose();
       });
       expect(seen, {

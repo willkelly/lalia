@@ -135,6 +135,7 @@ fn r_message(n: u64) -> MessageRef {
 fn r_post(n: u64, at: i64, parent: Option<u64>) -> AcceptedInput {
     let id = r_message(n);
     let bytes = encode(&ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: at,
         text: format!("post {n}"),
         reply_to: parent.map(r_message),
@@ -464,6 +465,7 @@ fn app_children_name_the_exact_winning_originals_and_leave_chat_counts_alone() {
         base_nr: None,
         base_fingerprint: None,
         command: ChatCommand::Post {
+            label: Default::default(),
             requested_ms: None,
             text: "Hello".into(),
             reply_to: None,
@@ -1647,6 +1649,7 @@ fn c12_single_item_100k_edits_linear_visits_under_3x_budget() {
         let tx = conn.transaction().unwrap();
         let author_b = encode(&AuthorId::Member(seed_member(1))).unwrap();
         let root_pl = encode(&ChatPayload::Post {
+            label: Default::default(),
             posted_time_ms: 1_000,
             text: "root".into(),
             reply_to: None,
@@ -1802,6 +1805,7 @@ fn t2_sent_preserves_original_nr_and_checks_base_fingerprint_conflict() {
             base_fingerprint: None,
             explicit_event_id: Some(seed_event(1)),
             command: ChatCommand::Post {
+                label: Default::default(),
                 requested_ms: Some(1_000),
                 text: "v1".to_owned(),
                 reply_to: None,
@@ -2558,6 +2562,7 @@ fn a_command_on_a_full_disk_says_so_and_saves_nothing() {
         base_fingerprint: None,
         explicit_event_id: Some(seed_event(1)),
         command: ChatCommand::Post {
+            label: Default::default(),
             requested_ms: Some(1_100),
             // More than the free part of any page.
             text: "x".repeat(20_000),
@@ -2598,6 +2603,7 @@ fn s7_real_t2_store_fault_rolls_back_entry_sent_and_draft_and_empty_finish_chunk
         base_fingerprint: None,
         explicit_event_id: Some(seed_event(1)),
         command: ChatCommand::Post {
+            label: Default::default(),
             requested_ms: Some(1_100),
             text: "should-roll-back".to_owned(),
             reply_to: None,

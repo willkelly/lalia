@@ -55,6 +55,7 @@ pub async fn post(
 
 pub fn post_body(text: String, reply: Option<MessageRef>, posted_time_ms: i64) -> ChatCommand {
     ChatCommand::Post {
+        label: Default::default(),
         text,
         reply_to: reply,
         requested_ms: Some(posted_time_ms),
@@ -68,6 +69,7 @@ pub fn post_body(text: String, reply: Option<MessageRef>, posted_time_ms: i64) -
 /// A message written now. The bodies above are imports with their own time.
 pub fn native(text: String, reply: Option<MessageRef>) -> ChatCommand {
     ChatCommand::Post {
+        label: Default::default(),
         text,
         reply_to: reply,
         requested_ms: None,

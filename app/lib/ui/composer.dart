@@ -151,6 +151,94 @@ class ComposerBar extends StatelessWidget {
     );
   }
 
+  Iterable<Widget> _commands(UiState s) sync* {
+    final epoch = s.commandEpoch;
+    final candidates = s.candidates(chat);
+    if (candidates.isNotEmpty) {
+      yield Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (s.commandChoice == null) const Text('Choose an extension:'),
+            for (final c in candidates)
+              if (s.commandChoice == c)
+                Text(
+                  '/${c.copy.command} · ${c.copy.name} · ${c.post ? 'Posts as you' : 'Private result'}\n${c.copy.publisher}',
+                )
+              else
+                TextButton(
+                  key: ValueKey((c, epoch)),
+                  onPressed: () {
+                    store.dispatch(
+                      ChooseCommand((
+                        recipient: c,
+                        text: s.conv(chat).draft,
+                        epoch: epoch,
+                      )),
+                    );
+                    focusNode.requestFocus();
+                  },
+                  child: Text(
+                    '${c.copy.name} · ${c.post ? 'Posts as you' : 'Private result'}\n${c.copy.publisher}',
+                  ),
+                ),
+          ],
+        ),
+      );
+    }
+    final card = s.privateCard;
+    if (card == null || card.question.recipient.chat != chat) return;
+    final copy = card.question.recipient.copy;
+    final post = card.posting;
+    final phase = store.runFor(copy)?.phase;
+    final waiting = phase == ExtensionPhaseDto.waitingOpen
+        ? null
+        : phase?.waitingReason;
+    yield Card(
+      key: ValueKey((card.question, epoch)),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '${post ? (card.answer == null ? 'Posting as you' : 'Not sent') : 'Private result'} · ${copy.name}\n${copy.publisher}',
+            ),
+            if (card.answer case final result?) ...[
+              Text(
+                isolated(result.title),
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
+              SelectableText(result.lines.map(isolated).join('\n')),
+            ] else
+              Text(waiting == null ? 'Working…' : 'On · Waiting · $waiting'),
+            Wrap(
+              children: [
+                if (card.answer != null)
+                  TextButton(
+                    onPressed: !s.canUseCard(card)
+                        ? null
+                        : () {
+                            store.dispatch(
+                              CloseCommand(card, epoch, use: true),
+                            );
+                            focusNode.requestFocus();
+                          },
+                    child: Text(post ? 'Send this answer' : 'Use as draft'),
+                  ),
+                TextButton(
+                  onPressed: () => store.dispatch(CloseCommand(card, epoch)),
+                  child: const Text('Dismiss'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   static double reasonHeight(UiState s, double scale) =>
       s.core.networkReceiveOnly || s.core.networkReadOnly == null
       ? 0
@@ -284,6 +372,7 @@ class ComposerBar extends StatelessWidget {
                         ),
                       ),
                     if (above > 0) _above(context, s, chat),
+                    if (edit == null) ..._commands(s),
                     if (error != null)
                       Semantics(
                         identifier: ident('command-error', chat),
@@ -598,6 +687,7 @@ class Composer extends StatelessWidget {
   void _submit(UiState shown, String active) => store.dispatch(
     Submit(
       active,
+      offer: shown.offerFor(active),
       nowMs: store.wallClock(),
       warned: active == chat ? shown.placeWarnings(chat) : const {},
     ),
@@ -1140,6 +1230,9 @@ class Composer extends StatelessWidget {
             ),
           ),
           Semantics(
+            key: s.candidates(chat).isEmpty
+                ? null
+                : ValueKey((s.commandEpoch, s.commandChoice?.grant)),
             identifier: ident('send', chat),
             container: true,
             child: OffButton(

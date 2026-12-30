@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/frb/api.dart' show AnswerDto, doConfirmReader;
@@ -30,6 +31,7 @@ class News {
 class SeenCore
     implements
         DraftStore,
+        PostedFiles,
         FilmStore,
         NotesCore,
         VoiceCore,
@@ -283,6 +285,10 @@ class SeenCore
 
   @override
   MatchWindow get matchWindow => inner.matchWindow;
+
+  @override
+  Future<Uint8List?> postedBytes(FileUse post) =>
+      _call('postedBytes', () => inner.postedBytes(post));
 
   @override
   Future<FoundPage?> findMessages(

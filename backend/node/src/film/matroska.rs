@@ -13,6 +13,7 @@ mod tests;
 
 const HEAD: usize = 1 << 20;
 const TEXT: usize = 64 << 10;
+const PICTURE: usize = 4 << 20;
 const CUES: u64 = 0x1c53bb6b;
 const CLUSTER: u64 = 0x1f43b675;
 
@@ -30,11 +31,19 @@ pub struct Track {
     pub hearing_impaired: bool,
     pub commentary: bool,
     pub webvtt: bool,
-    text: bool,
+    kind: Option<Kind>,
     packing: Option<Packing>,
 }
 
-/// A subtitle already under way at the new place, in stream time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Pgs,
+    VobSub,
+}
+
+/// A packet needed at the new place, in stream time. For pictures an
+/// empty byte vector marks the first packet missing after replay.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Line {
     pub start_ns: u64,
@@ -49,29 +58,30 @@ enum Packing {
 }
 
 impl Packing {
-    fn unpack(&self, data: &[u8]) -> Option<Vec<u8>> {
-        if data.len() > TEXT {
+    fn unpack(&self, data: &[u8], limit: usize) -> Option<Vec<u8>> {
+        if data.len() > limit {
             return None;
         }
         match self {
             Self::Plain => Some(data.to_vec()),
-            Self::Stripped(before) if before.len() + data.len() <= TEXT => {
+            Self::Stripped(before) if before.len() + data.len() <= limit => {
                 Some([before.as_slice(), data].concat())
             }
             Self::Stripped(_) => None,
             Self::Zlib => {
                 let mut decoder = Decompress::new(true);
-                let mut output = vec![0; TEXT + 1];
+                let mut output = vec![0; limit + 1];
                 let status = decoder
                     .decompress(data, &mut output, FlushDecompress::Finish)
                     .ok()?;
                 if status != Status::StreamEnd
                     || decoder.total_in() != data.len() as u64
-                    || decoder.total_out() > TEXT as u64
+                    || decoder.total_out() > limit as u64
                 {
                     return None;
                 }
                 output.truncate(decoder.total_out() as usize);
+                output.shrink_to_fit();
                 Some(output)
             }
         }
@@ -154,12 +164,13 @@ fn track(number: u64, mut fields: &[u8]) -> Option<Track> {
         codec,
         b"S_TEXT/WEBVTT" | b"D_WEBVTT/SUBTITLES" | b"D_WEBVTT/CAPTIONS"
     );
-    let text = normal_time
-        && (webvtt
-            || matches!(
-                codec,
-                b"S_TEXT/UTF8" | b"S_TEXT/ASS" | b"S_TEXT/SSA" | b"S_ASS" | b"S_SSA"
-            ));
+    let kind = match codec {
+        b"S_HDMV/PGS" => Some(Kind::Pgs),
+        b"S_VOBSUB" => Some(Kind::VobSub),
+        b"S_TEXT/UTF8" | b"S_TEXT/ASS" | b"S_TEXT/SSA" | b"S_ASS" | b"S_SSA" => Some(Kind::Text),
+        _ if webvtt => Some(Kind::Text),
+        _ => None,
+    };
     Some(Track {
         number,
         uid: uid.unwrap_or_default(),
@@ -167,7 +178,7 @@ fn track(number: u64, mut fields: &[u8]) -> Option<Track> {
         hearing_impaired,
         commentary,
         webvtt,
-        text,
+        kind: kind.filter(|_| normal_time),
         packing: encodings.map_or(Some(Packing::Plain), packing),
     })
 }

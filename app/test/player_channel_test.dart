@@ -396,6 +396,66 @@ void main() {
   });
 
   test(
+    'the player gets only the opening and revision of a separate file',
+    () async {
+      const names = 'en\teng\teng\tEnglish\n';
+      final draws = <Map<Object?, Object?>>[];
+      runner((call) {
+        if (call.method == 'subtitleTracks') {
+          return {
+            'subtitles': 0,
+            'subtitle_texture': 4,
+            'subtitle_languages': names,
+          };
+        }
+        if (call.method == 'subtitle') draws.add(call.arguments);
+        return null;
+      });
+      final device = ChannelPlayerDevice();
+      final list = await device.subtitleTracks(5);
+      expect(list.languages, names);
+      expect(list.tracks, isEmpty);
+      await device.subtitle(
+        5,
+        track: 0,
+        source: (opening: 11, revision: 23, stream: 0),
+        offsetMs: -300,
+        width: 640,
+        height: 360,
+        lift: 30,
+        size: 125,
+        serial: 9,
+      );
+      expect(draws.single, {
+        'player': 5,
+        'track': 0,
+        'opening': 11,
+        'file': 23,
+        'stream': 0,
+        'offset_ms': -300,
+        'width': 640,
+        'height': 360,
+        'lift': 30,
+        'size': 125,
+        'serial': 9,
+      });
+      await device.subtitle(
+        5,
+        track: 0,
+        width: 640,
+        height: 360,
+        lift: 30,
+        size: 125,
+        serial: 10,
+      );
+      expect(draws.last.containsKey('opening'), isFalse);
+      expect(draws.last.containsKey('file'), isFalse);
+      expect(draws.last.containsKey('stream'), isFalse);
+      expect(draws.last.containsKey('offset_ms'), isFalse);
+    },
+  );
+
+  test(
     'only the visible player draws and a failed layer leaves it playing',
     () async {
       final lists = <int, Completer<Object?>>{};

@@ -9,7 +9,52 @@ use lalia_proto::sync::Hour;
 use lalia_proto::sync_gate::FeatureLabel;
 use lalia_proto::wire::WireError;
 
+/// A fresh command answer needs the same live submission through commit.
+/// Called with the writer locked; do not wait for a lock held by a node caller.
+pub trait PostingConsent: Send + 'static {
+    fn hold(&self) -> Option<impl Sized + '_>;
+}
+
 impl Node {
+    /// A used post ID cannot request fresh random bytes, even privately.
+    pub fn can_draw(&self, chat: AudienceId, id: &str, post: bool) -> Result<bool> {
+        let s = self.state.lock()?;
+        Ok(!s.store.post_id_used(chat, id)?
+            && !s.stopped
+            && !s.work.read_failed
+            && if post {
+                s.can_save(chat)?
+            } else {
+                app_writer::can_read(s.store.sync()?.trust(), s.local, Some(chat))
+            })
+    }
+
+    /// Reuse the Chat transaction and its receipt, without an App budget.
+    /// None is a lookup only, e.g. after a lost reply.
+    pub async fn post_answer(
+        &self,
+        request: CommandRequest<crate::ChatCommand>,
+        consent: Option<impl PostingConsent>,
+    ) -> Result<CommandOutcome<crate::ChatRefuse>> {
+        ensure!(matches!(request.command, crate::ChatCommand::Post { .. }));
+        self.input(move |s| {
+            s.restage(|s| {
+                if s.store.post_id_used(request.chat, &request.action_id)? {
+                    return s.command::<crate::ChatFeature>(&request, &[]);
+                }
+                let denied = || Ok(CommandOutcome::Refused(CommandRefusal::NoAccess));
+                if s.stopped || s.work.read_failed || !s.can_save(request.chat)? {
+                    return denied();
+                }
+                let Some(_guard) = consent.as_ref().and_then(PostingConsent::hold) else {
+                    return denied();
+                };
+                s.command::<crate::ChatFeature>(&request, &[])
+            })
+        })
+        .await
+    }
+
     pub async fn command<F: FeatureDef>(
         &self,
         request: CommandRequest<F::Command>,

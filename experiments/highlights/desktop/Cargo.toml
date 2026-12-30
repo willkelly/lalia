@@ -6,13 +6,15 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [features]
-developer = []
+developer = ["dep:rustix"]
 installed = ["dep:rustix", "dep:sha2"]
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs"], optional = true }
 sha2 = { version = "0.10", optional = true }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
 win-custody = "=0.1.7"

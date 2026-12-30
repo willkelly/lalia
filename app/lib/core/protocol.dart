@@ -431,6 +431,7 @@ class Row {
     this.newer = false,
     this.textNewer = false,
     this.canErase = false,
+    this.commandPackage,
     this.files = const [],
     this.outside,
     required this.status,
@@ -521,6 +522,7 @@ class Row {
 
   /// The local writer verified this member's signed, unprotected Chat post.
   final bool canErase;
+  final ({String name, String publisher})? commandPackage;
 
   /// Caller-supplied milliseconds since the epoch; display only.
   final int? ts;

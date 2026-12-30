@@ -1,5 +1,5 @@
-//! One explicit activation under the install permission. This permission
-//! belongs to the host, so replacing a worker never resets its allowance.
+//! The host grants writing per package and channel. All channels of
+//! one package share a minute's allowance, even across replacement.
 use super::app_reader::dated::{Change as DatedChange, Month, Stamp};
 use super::*;
 use crate::{AppFeature, ChatAuthorId, CommandOutcome, CommandRequest};
@@ -29,19 +29,47 @@ impl Limits {
     }
 }
 
+// App uses the publisher key followed by the name. Neither the signed
+// file's digest nor the App format changes the identity for accounting.
 #[derive(Default)]
-pub(super) struct Permission {
+pub(super) struct Permissions(BTreeMap<Vec<u8>, Package>);
+
+#[derive(Default)]
+struct Package {
+    channels: BTreeMap<AudienceId, Permission>,
+    rate: Arc<Mutex<Rate>>,
+}
+
+struct Permission {
     current: Weak<Grant>,
     losses: u64,
 }
 
-impl Permission {
+impl Permissions {
     pub(super) fn observe(&mut self, trust: &Trust, local: DeviceId) {
-        if let Some(grant) = self.current.upgrade()
-            && !trust.rights(local, grant.chat).reads
-        {
-            self.losses += 1;
+        for package in self.0.values_mut() {
+            for (&chat, permission) in &mut package.channels {
+                if !trust.rights(local, chat).reads {
+                    permission.losses += 1;
+                }
+            }
         }
+    }
+
+    fn for_package(&mut self, key: &[u8]) -> &mut Package {
+        // Reclaim abandoned grants and expired counters on admission.
+        // Revoking the last channel must not refill the minute.
+        let now = Instant::now();
+        self.0.retain(|_, package| {
+            package.channels.retain(|_, p| p.current.strong_count() > 0);
+            if !package.channels.is_empty() {
+                return true;
+            }
+            let mut rate = package.rate.lock().unwrap();
+            rate.expire(now);
+            rate.pending > 0 || !rate.saved.is_empty()
+        });
+        self.0.entry(key.to_vec()).or_default()
     }
 }
 
@@ -51,22 +79,25 @@ pub struct Grant {
     chat: AudienceId,
     package: Vec<u8>,
     format: u32,
+    rate: Arc<Mutex<Rate>>,
     usage: Mutex<Usage>,
 }
 
-struct Usage {
+#[derive(Default)]
+struct Rate {
     pending: usize,
     saved: VecDeque<Instant>,
+}
+
+struct Usage {
     limits: Limits,
     counted: Option<u64>,
     used: u64,
     commits: u64,
 }
 
-impl Usage {
-    // Enqueued saves occupy slots until the writer settles them. Only
-    // the writer assigns a sequence number and knows the signed length.
-    fn reserve(&mut self, now: Instant) -> Result<(), AppRefuse> {
+impl Rate {
+    fn expire(&mut self, now: Instant) {
         while self
             .saved
             .front()
@@ -74,22 +105,32 @@ impl Usage {
         {
             self.saved.pop_front();
         }
+    }
+
+    // Enqueued saves occupy slots until the writer settles them.
+    fn reserve(&mut self, now: Instant) -> Result<(), AppRefuse> {
+        self.expire(now);
         if self.saved.len() + self.pending >= PER_MINUTE {
             return Err(AppRefuse::Limited);
         }
         self.pending += 1;
         Ok(())
     }
+}
 
-    fn finish(&mut self, committed: Option<Charge>, history: u64) {
-        self.pending -= 1;
+impl Grant {
+    fn finish(&self, committed: Option<Charge>, history: u64) {
+        let mut rate = self.rate.lock().unwrap();
+        rate.pending -= 1;
         if let Some(charge) = committed {
-            self.used = self.used - charge.removed + charge.added;
+            rate.saved.push_back(Instant::now());
+            drop(rate);
+            let mut usage = self.usage.lock().unwrap();
+            usage.used = usage.used - charge.removed + charge.added;
             // The same writer turn verified every credited winner and
             // committed the envelope. Its erase can advance the token.
-            self.counted = Some(history);
-            self.commits += 1;
-            self.saved.push_back(Instant::now());
+            usage.counted = Some(history);
+            usage.commits += 1;
         }
     }
 }
@@ -154,7 +195,7 @@ impl<R> Budget<R> {
 }
 
 impl State {
-    fn can_save(&self, chat: AudienceId) -> Result<bool> {
+    pub(super) fn can_save(&self, chat: AudienceId) -> Result<bool> {
         let read = self.store.sync()?;
         let trust = read.trust();
         let roster = trust.roster();
@@ -219,17 +260,13 @@ impl AccessWatch {
                 && can_read(state.store.sync()?.trust(), state.local, chat),
             "Cannot read this extension’s sources."
         );
-        if let Some((watched, active)) = &state.extension_read
-            && *watched == chat
-        {
-            return Ok(active.subscribe());
-        }
-        let (active, token) = watch::channel(());
-        state.extension_read = Some((chat, active));
-        Ok(token)
+        state
+            .extension_reads
+            .retain(|_, active| active.receiver_count() > 0);
+        Ok(state.extension_reads.entry(chat).or_default().subscribe())
     }
 
-    /// Only one installation can write. Other devices' versions affect
+    /// One writer per package and channel. Other devices' versions affect
     /// the native warning at Start, never the writer's channel rights.
     pub fn grant_app(&self, chat: AudienceId, package: Vec<u8>, format: u32) -> Result<Arc<Grant>> {
         self.grant_limited(chat, package, format, Limits::DEFAULT)
@@ -242,6 +279,17 @@ impl AccessWatch {
         format: u32,
         limits: Limits,
     ) -> Result<Arc<Grant>> {
+        self.grant_with(chat, package, format, limits, None::<fn()>)
+    }
+
+    fn grant_with(
+        &self,
+        chat: AudienceId,
+        package: Vec<u8>,
+        format: u32,
+        limits: Limits,
+        closed: Option<impl FnOnce()>,
+    ) -> Result<Arc<Grant>> {
         ensure!(limits.valid(), "Invalid save limits");
         let node = self.node.upgrade().ok_or(AfterStop("closed"))?;
         let mut state = node.state.lock()?;
@@ -249,8 +297,9 @@ impl AccessWatch {
             !state.stopped && !self.trust.has_changed()? && state.can_save(chat)?,
             "Cannot save in this channel."
         );
+        let installed = state.app_grants.for_package(&package);
         ensure!(
-            state.app_grant.current.upgrade().is_none(),
+            !installed.channels.contains_key(&chat),
             "A permission is already active."
         );
         let grant = Arc::new(Grant {
@@ -258,33 +307,42 @@ impl AccessWatch {
             chat,
             package,
             format,
+            rate: installed.rate.clone(),
             usage: Mutex::new(Usage {
-                pending: 0,
-                saved: VecDeque::new(),
                 limits,
                 counted: None,
                 used: 0,
                 commits: 0,
             }),
         });
-        state.app_grant = Permission {
-            current: Arc::downgrade(&grant),
-            losses: 0,
-        };
-        // Reserve the only writer before opening the snapshot; no caller
+        installed.channels.insert(
+            chat,
+            Permission {
+                current: Arc::downgrade(&grant),
+                losses: 0,
+            },
+        );
+        // Reserve this writer before opening the snapshot; no caller
         // can use it until we have counted and rechecked the channel.
         drop(state);
-        grant.count(&node, 0)?;
+        grant.count_with(&node, 0, closed)?;
         ensure!(self.current(), "Channel changed");
         Ok(grant)
     }
 }
 
 impl Grant {
+    fn generation(self: &Arc<Self>, state: &State) -> Option<u64> {
+        let installed = state.app_grants.0.get(&self.package)?;
+        let permission = installed.channels.get(&self.chat)?;
+        permission
+            .current
+            .ptr_eq(&Arc::downgrade(self))
+            .then_some(permission.losses)
+    }
+
     fn active(self: &Arc<Self>, state: &State, reading: u64) -> bool {
-        !state.stopped
-            && reading == state.app_grant.losses
-            && state.app_grant.current.ptr_eq(&Arc::downgrade(self))
+        !state.stopped && self.generation(state) == Some(reading)
     }
 
     fn count(self: &Arc<Self>, node: &Node, reading: u64) -> Result<()> {
@@ -355,10 +413,8 @@ impl Grant {
         let node = self.node.upgrade()?;
         let state = node.state.lock().ok()?;
         let read = state.store.sync().ok()?;
-        (!state.stopped
-            && state.app_grant.current.ptr_eq(&Arc::downgrade(self))
-            && read.trust().rights(state.local, self.chat).reads)
-            .then_some(state.app_grant.losses)
+        self.generation(&state)
+            .filter(|_| !state.stopped && read.trust().rights(state.local, self.chat).reads)
     }
 
     /// Returning acknowledges revocation. A late close cannot revoke a
@@ -375,11 +431,14 @@ impl Grant {
     fn invalidate(self: &Arc<Self>, revoke: bool) -> Result<()> {
         if let Some(node) = self.node.upgrade() {
             let mut state = node.state.lock()?;
-            if state.app_grant.current.ptr_eq(&Arc::downgrade(self)) {
+            if let Some(package) = state.app_grants.0.get_mut(&self.package)
+                && let Some(permission) = package.channels.get_mut(&self.chat)
+                && permission.current.ptr_eq(&Arc::downgrade(self))
+            {
                 if revoke {
-                    state.app_grant = Permission::default();
+                    package.channels.remove(&self.chat);
                 } else {
-                    state.app_grant.losses += 1;
+                    permission.losses += 1;
                 }
             }
         }
@@ -541,7 +600,7 @@ impl Grant {
             let Ok(place) = node.inputs.reserve().await else {
                 return refuse(AppRefuse::Unavailable);
             };
-            let reserved = self.usage.lock().unwrap().reserve(Instant::now());
+            let reserved = self.rate.lock().unwrap().reserve(Instant::now());
             // The writer settles the reservation even if the caller goes away.
             // A stale plan costs only the cleanup. Never plan it a second time.
             let grant = self.clone();
@@ -616,7 +675,7 @@ impl Grant {
                     ));
                 }
                 // The save owns the first place. Never spend it on upkeep.
-                let extra = self.usage.lock().unwrap().reserve(Instant::now());
+                let extra = self.rate.lock().unwrap().reserve(Instant::now());
                 if extra.is_ok() {
                     let mut erase = request.clone();
                     erase.action_id = format!("cleanup:{}", request.action_id);
@@ -626,10 +685,7 @@ impl Grant {
                     let result = self.write(s, &erase, extra, reading, Write::Automatic);
                     cleaned = matches!(&result, Ok((CommandOutcome::Done { .. }, _)));
                     let charge = result.as_ref().ok().and_then(|(_, charge)| *charge);
-                    self.usage
-                        .lock()
-                        .unwrap()
-                        .finish(charge, s.store.app_history_token(self.chat));
+                    self.finish(charge, s.store.app_history_token(self.chat));
                     if let Some(charge) = charge {
                         ensure!(
                             charge.removed == u64::try_from(bytes)?,
@@ -657,10 +713,7 @@ impl Grant {
         })();
         if reserved.is_ok() {
             let bytes = result.as_ref().ok().and_then(|(_, bytes)| *bytes);
-            self.usage
-                .lock()
-                .unwrap()
-                .finish(bytes, s.store.app_history_token(self.chat));
+            self.finish(bytes, s.store.app_history_token(self.chat));
         }
         // Preserve the first receipt even when the second command or
         // the lookup of its Start cannot return an answer.
@@ -882,10 +935,62 @@ mod tests {
 
     fn check_charges(node: &Node, grant: &Grant, saves: usize) {
         let actual = node.app_space(grant.chat, &grant.package, false).unwrap().0;
-        let usage = grant.usage.lock().unwrap();
-        assert_eq!(usage.used, actual);
-        assert_eq!(usage.pending, 0);
-        assert_eq!(usage.saved.len(), saves);
+        assert_eq!(grant.used_bytes(), actual);
+        let rate = grant.rate.lock().unwrap();
+        assert_eq!(rate.pending, 0);
+        assert_eq!(rate.saved.len(), saves);
+    }
+
+    #[test]
+    fn a_roster_can_arrive_while_granting_a_writer() {
+        let run = tokio::runtime::Runtime::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (node, grant) = run.block_on(installed(&dir.path().join("store.db")));
+        let chat = grant.chat;
+        let package = grant.package.clone();
+        drop(grant);
+        for (version, allowed) in [(2, true), (3, false)] {
+            let watch = node.watch_access().unwrap();
+            // Publish after the snapshot closes, before the count takes
+            // the state lock again. Only the second publication bars us.
+            let publish = || {
+                let readers: &[u8] = if allowed { &[1] } else { &[] };
+                let roster = peers::roster(version, &[(1, true)], readers);
+                run.block_on(node.apply_roster(roster)).unwrap();
+            };
+            let first = watch.grant_with(chat, package.clone(), 1, Limits::DEFAULT, Some(publish));
+            let reason = if allowed {
+                "Channel changed"
+            } else {
+                "App permission changed"
+            };
+            assert_eq!(first.err().unwrap().to_string(), reason);
+            assert!(!watch.current());
+            assert!(watch.trust.has_changed().unwrap());
+            {
+                let state = node.state.lock().unwrap();
+                assert!(!state.stopped);
+                assert_eq!(state.can_save(chat).unwrap(), allowed);
+            }
+            let fresh = node.watch_access().unwrap();
+            let second = fresh.grant_app(chat, package.clone(), 1);
+            assert!(fresh.current());
+            if allowed {
+                let writer = second.unwrap();
+                assert_eq!(writer.reading(), Some(0));
+                let other = fresh.grant_app(chat, package.clone(), 1);
+                assert_eq!(
+                    other.err().unwrap().to_string(),
+                    "A permission is already active."
+                );
+            } else {
+                assert_eq!(
+                    second.err().unwrap().to_string(),
+                    "Cannot save in this channel."
+                );
+            }
+        }
+        run.block_on(node.shutdown()).unwrap();
     }
 
     #[tokio::test]
@@ -980,7 +1085,9 @@ mod tests {
             }
         ));
         assert!(grant.used_bytes() < bytes);
-        check_charges(&node, &grant, 2);
+        // Regranting at the lower byte limit retains all seven earlier
+        // commits in this minute, in addition to the erase and save.
+        check_charges(&node, &grant, 9);
         node.shutdown().await.unwrap();
     }
 
@@ -1135,20 +1242,16 @@ mod tests {
     #[test]
     fn minute_ends_exactly_sixty_seconds_after_commit() {
         let start = Instant::now();
-        let mut usage = Usage {
+        let mut rate = Rate {
             saved: VecDeque::from([start; PER_MINUTE]),
             pending: 0,
-            counted: None,
-            used: 0,
-            commits: 0,
-            limits: Limits::DEFAULT,
         };
         let end = start + Duration::from_secs(60);
         assert_eq!(
-            usage.reserve(end - Duration::from_nanos(1)),
+            rate.reserve(end - Duration::from_nanos(1)),
             Err(AppRefuse::Limited)
         );
-        assert_eq!(usage.reserve(end), Ok(()));
-        assert!(usage.saved.is_empty());
+        assert_eq!(rate.reserve(end), Ok(()));
+        assert!(rate.saved.is_empty());
     }
 }

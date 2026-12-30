@@ -7,7 +7,7 @@ import '../api.dart';
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `attachments`, `draft`, `file_key`, `new`, `of`, `take_film`, `until_closed`
+// These functions are ignored because they are not marked as `pub`: `attachments`, `draft`, `file_key`, `film_subtitles`, `new`, `of`, `take_film`, `until_closed`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 /// Take a copy of a file, to be sent with the next message of this chat. It
@@ -117,6 +117,18 @@ Future<String?> doFileName({
 }) => RustLib.instance.api.crateApiFilesDoFileName(
   sessionId: sessionId,
   key: key,
+);
+
+/// A small attachment already here, at most 64 KiB. None if the post
+/// no longer names this file or the device cannot supply it.
+Future<Uint8List?> doPostedBytes({
+  required BigInt sessionId,
+  required FileKeyDto key,
+  required FileRefDto file,
+}) => RustLib.instance.api.crateApiFilesDoPostedBytes(
+  sessionId: sessionId,
+  key: key,
+  file: file,
 );
 
 /// Ends when this is no longer `known`. None once nobody reads the film.

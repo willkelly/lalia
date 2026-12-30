@@ -55,6 +55,7 @@ kinds! {
             Not("messages from outside", "only a bridge writes them"),
         ChatCommand::Post { poll: Some(_), .. } => Written("poll"),
         ChatCommand::Post {
+            label: lalia_node::PostLabel::NONE,
             text: _,
             reply_to: _,
             requested_ms: None,
@@ -63,6 +64,7 @@ kinds! {
             mentioned_member_ids: _,
             poll: None,
         } => Written("post"),
+        ChatCommand::Post { .. } => Written("command-answer"),
         // The base is only asked before the edit is written.
         ChatCommand::Edit {
             target: _, text: _, link_preview: None, origin: None, base: _, mentioned_member_ids: _,
@@ -241,6 +243,7 @@ fn folders(f: &FoldersDto) -> String {
 /// A damaged row has only its place.
 fn row(r: &ItemRowDto) -> String {
     let damaged = ChatBodyDto {
+        command_package: None,
         can_erase: false,
         newer: false,
         text_newer: false,
@@ -270,7 +273,7 @@ fn row(r: &ItemRowDto) -> String {
     format!(
         "{{\"id\":{},\"device\":{},\"author\":{},\"mine\":{},\"client\":{},\
          \"delivered\":{},\"text\":{},\"posted\":{},\"clamped\":{},\"arrival\":{},\
-         \"withdrawn\":{},\"edited\":{},\"names_me\":{},\"reply\":{},\"reactions\":{reactions}{}{}}}",
+         \"withdrawn\":{},\"edited\":{},\"package\":{},\"names_me\":{},\"reply\":{},\"reactions\":{reactions}{}{}}}",
         text(&r.id),
         text(&r.author_device_hex),
         text(&r.author),
@@ -283,6 +286,10 @@ fn row(r: &ItemRowDto) -> String {
         r.unread,
         r.status == RowStatusDto::Deleted,
         body.edited,
+        opt(body
+            .command_package
+            .as_ref()
+            .map(|bytes| text(&hex::encode(bytes)))),
         body.names_me,
         opt(body.reply_to.as_deref().map(text)),
         body.poll.as_ref().map(poll).unwrap_or_default(),
@@ -575,6 +582,9 @@ impl Peer {
                 Ok(self.shows.to_string())
             }
             ["post", chat, client, body, reply] => self.post(chat, client, body, reply, vec![]),
+            ["command-answer", chat, client, body, ""] => {
+                Self::committed(App::command_answer(id, chat, client, body))
+            }
             ["post-files", chat, client, body, reply, paths @ ..] if !paths.is_empty() => {
                 self.post_files([chat, client, body, reply], paths)
             }

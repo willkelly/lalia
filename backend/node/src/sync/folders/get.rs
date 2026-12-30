@@ -70,6 +70,17 @@ impl KnownShare {
 }
 
 impl Folders {
+    /// A list only answers for the exact version named by the current share.
+    pub(in crate::sync) fn current_list(
+        &self,
+        key: &ShareKey,
+        list: BlobHash,
+    ) -> Option<Arc<Vec<ListedFile>>> {
+        let view = self.view();
+        let known = view.known.as_ref()?.get(key)?;
+        (known.shown == Some(list)).then(|| known.files.clone())
+    }
+
     /// Only a list that matches the current share can establish removal.
     pub(in crate::sync) fn unlisted(&self, key: &ShareKey, list: BlobHash, hash: BlobHash) -> bool {
         let view = self.view();

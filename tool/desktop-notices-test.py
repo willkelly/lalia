@@ -24,6 +24,14 @@ class Licenses(unittest.TestCase):
             with self.subTest(system):
                 self.assertEqual(notices.unlicensed(found), [])
                 places = dict(notices.crate_sources(found, revision))
+                by_name = {p["name"]: p for p in found}
+                for name in ("chardetng", "encoding_rs", "core_detect", "multiversion_no_op"):
+                    package = by_name[name]
+                    files = {p.name: p for p in notices.texts_of(package)}
+                    self.assertIn("Permission is hereby granted", files["LICENSE-MIT"].read_text("utf-8"))
+                    self.assertIn("SHA-256", places[notices.crate(package)])
+                    if name == "encoding_rs":
+                        self.assertIn("Copyright © WHATWG", files["LICENSE-WHATWG"].read_text("utf-8"))
                 for package in found:
                     address = places[notices.crate(package)]
                     self.assertTrue(address.startswith("https://"), address)

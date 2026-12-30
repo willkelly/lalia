@@ -59,6 +59,13 @@ const COMMIT_BYTES: u64 = 100_000_000;
 /// The next list goes out at the latest when the last one is so old.
 const LIST_EACH_MS: i64 = 3_600_000;
 
+/// Finished reads whose hashes are not in the store yet.
+#[derive(Default)]
+struct Batch {
+    files: Vec<(SharedFile, Option<Placed>)>,
+    bytes: u64,
+}
+
 /// The folder that the person has chosen and not shared yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FirstLook {
@@ -1003,8 +1010,7 @@ impl Node {
         finished: Vec<SharedFile>,
         looks: u64,
     ) -> Result<()> {
-        let mut read = Vec::new();
-        let mut bytes = 0;
+        let mut batch = Batch::default();
         // All of them lie on the same one.
         let mut disk = String::new();
         let mut left = finished;
@@ -1024,15 +1030,16 @@ impl Node {
             }
             node.set_queued(key, Some((disk.clone(), whom != Whom::Nobody)));
             drop(node);
-            let turn = files.read_turn(&disk).await;
-            if let Some(node) = weak.upgrade() {
-                node.set_queued(key, None);
-            }
-            let placed = Self::read_or_drop(weak, &files, share, &file, &disk, &left).await?;
-            drop(turn);
+            let placed =
+                Self::read_or_drop(weak, &files, share, &file, &disk, &left, &mut batch).await;
             let Some(node) = weak.upgrade() else {
                 return Ok(());
             };
+            // Saving the batch can fail before we have the disk.
+            if placed.is_err() {
+                node.set_queued(key, None);
+            }
+            let placed = placed?;
             // The next round reads what the newest look has found.
             let is_over = || {
                 let now = node.driver.clock.now();
@@ -1043,42 +1050,67 @@ impl Node {
             let Some(placed) = placed else {
                 left.insert(at, file);
                 if is_over() {
-                    return node.save_read(key, read).await;
+                    return node.save_read(key, batch.files).await;
                 }
                 continue;
             };
+            node.folders.read_finished(&file.path).await;
             // Whoever has begun to wait since counts too.
-            let waits = node.who_waits(key);
-            let whom = waits.whom(&file.path);
-            let hurry = whom != Whom::Nobody && waits.wants_to_play(&file.path);
-            match placed {
+            let failed = match placed {
                 Ok(placed) => {
-                    bytes += file.size;
-                    read.push((file, placed));
+                    batch.bytes += file.size;
+                    batch.files.push((file, placed));
+                    None
                 }
                 Err(error) => {
                     tracing::info!("a shared file is not ready: {error:#}");
                     node.was_read(key, &file, false);
+                    Some(file.path)
                 }
-            }
-            let is_last = left.is_empty();
-            let is_full = read.len() >= COMMIT_FILES || bytes >= COMMIT_BYTES;
-            if is_last || is_full || whom != Whom::Nobody {
-                node.save_read(key, std::mem::take(&mut read)).await?;
-                bytes = 0;
-                if hurry && let Some(own) = node.folders.view().own.get_mut(key) {
-                    own.hurry = true;
-                }
-                node.files.view_changed();
-                let is_mine = matches!(whom, Whom::Me(_));
-                if !is_last || whom != Whom::Nobody {
-                    node.send_list(key, is_mine).await?;
-                }
-                if is_over() {
-                    return Ok(());
-                }
+            };
+            let waits = node.who_waits(key);
+            if node
+                .finish_batch(key, &mut batch, &waits, failed, left.is_empty())
+                .await?
+                && is_over()
+            {
+                return Ok(());
             }
         }
+    }
+
+    /// Save once if the batch is full, the round ends or somebody waits.
+    /// A failed read can also end a wait.
+    async fn finish_batch(
+        &self,
+        key: &ShareKey,
+        batch: &mut Batch,
+        waits: &waits::Waits,
+        failed: Option<String>,
+        is_last: bool,
+    ) -> Result<bool> {
+        let paths = || {
+            batch
+                .files
+                .iter()
+                .map(|(file, _)| &file.path)
+                .chain(&failed)
+        };
+        let whom = waits.first(paths()).map_or(Whom::Nobody, |(_, whom)| whom);
+        let is_full = batch.files.len() >= COMMIT_FILES || batch.bytes >= COMMIT_BYTES;
+        if !is_last && !is_full && whom == Whom::Nobody {
+            return Ok(false);
+        }
+        let hurry = whom != Whom::Nobody && paths().any(|path| waits.wants_to_play(path));
+        self.save_read(key, std::mem::take(batch).files).await?;
+        if hurry && let Some(own) = self.folders.view().own.get_mut(key) {
+            own.hurry = true;
+        }
+        self.files.view_changed();
+        if !is_last || whom != Whom::Nobody {
+            self.send_list(key, matches!(whom, Whom::Me(_))).await?;
+        }
+        Ok(true)
     }
 
     fn begins_reading(&self, key: &ShareKey, whom: Whom) {
@@ -1105,7 +1137,17 @@ impl Node {
         file: &SharedFile,
         disk: &str,
         left: &[SharedFile],
+        batch: &mut Batch,
     ) -> Result<Option<Result<Option<Placed>>>> {
+        // A blocking read can outlive its future. Stop it before releasing
+        // the turn, even if saving the batch or sending a list fails.
+        struct StopRead(Arc<AtomicBool>);
+        impl Drop for StopRead {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
         let key = (share.chat, share.share.clone());
         let is_dropped = Arc::new(AtomicBool::new(false));
         let goes_on = {
@@ -1121,8 +1163,11 @@ impl Node {
         };
         let mark = (file.size, file.time);
         let (root, at) = ((&share.root).into(), share.place(&file.path));
+        let mut turn = std::pin::pin!(files.read_turn(disk));
+        let mut held = None;
         let read = files.read_shared(root, at, disk.to_owned(), mark, goes_on);
         let mut read = std::pin::pin!(read);
+        let _stop = StopRead(is_dropped);
         let Some(node) = weak.upgrade() else {
             return Ok(None);
         };
@@ -1136,9 +1181,17 @@ impl Node {
                 let Some(node) = weak.upgrade() else {
                     return Ok(None);
                 };
-                let (gives_way, next) = node.gives_way(&key, disk, file, left);
+                // A wish can arrive or return after the read ended, even
+                // while another folder has the disk. Keep our turn and read.
+                let people = node.who_waits(&key);
+                if !batch.files.is_empty()
+                    && node.finish_batch(&key, batch, &people, None, false).await?
+                {
+                    continue;
+                }
+                let (gives_way, next) =
+                    node.gives_way(&key, disk, file, left, &people, held.is_some());
                 if gives_way {
-                    is_dropped.store(true, Ordering::Relaxed);
                     return Ok(None);
                 }
                 next
@@ -1150,7 +1203,13 @@ impl Node {
                 }
             };
             tokio::select! {
-                placed = &mut read => return Ok(Some(placed)),
+                guard = &mut turn, if held.is_none() => {
+                    held = Some(guard);
+                    if let Some(node) = weak.upgrade() {
+                        node.set_queued(&key, None);
+                    }
+                }
+                placed = &mut read, if held.is_some() => return Ok(Some(placed)),
                 _ = asked.changed() => {}
                 _ = waits.changed() => {}
                 () = next => {

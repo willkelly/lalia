@@ -13,6 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 pub mod matroska;
+pub mod subtitles;
 pub use crate::sync::files::FilmIndex;
 
 /// The most that the player asks for at once.

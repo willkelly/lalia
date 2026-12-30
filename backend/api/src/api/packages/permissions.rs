@@ -27,6 +27,12 @@ pub struct Rights {
     pub sources: Option<ExtensionSourcesDto>,
     #[n(4)]
     pub dated: Option<ExtensionDatedAccessDto>,
+    // Absent for all older records, preserving their canonical bytes.
+    #[n(5)]
+    pub submit: Option<bool>,
+    #[n(6)]
+    #[cbor(default, skip_if = "std::ops::Not::not")]
+    pub post_answer: bool,
 }
 
 impl From<Sources> for ExtensionSourcesDto {
@@ -52,6 +58,7 @@ impl ExtensionSourcesDto {
 impl Rights {
     pub(crate) fn enabled(self) -> bool {
         self.pane
+            || self.submit == Some(true)
             || self.read && self.mark
             || self.sources.is_some_and(|s| s.people || s.channels)
             || self.dated.is_some_and(|d| d.read)
@@ -62,6 +69,20 @@ impl Rights {
     }
 
     fn compatible(self, copy: &Details) -> bool {
+        if self.post_answer
+            && (self.submit != Some(true)
+                || !matches!(copy.interface, Interface::Command(word) if word.random_post))
+        {
+            return false;
+        }
+        if self.submit.is_some() {
+            return matches!(copy.interface, Interface::Command(_))
+                && !self.pane
+                && !self.read
+                && !self.mark
+                && self.sources.is_none()
+                && self.dated.is_none();
+        }
         if let Some(dated) = self.dated {
             return matches!(copy.interface, Interface::Dated { save } if !dated.save || save && dated.read)
                 && !self.read
@@ -70,7 +91,7 @@ impl Rights {
                 && self.sources.is_none();
         }
         match copy.interface {
-            Interface::Dated { .. } => false,
+            Interface::Dated { .. } | Interface::Command(_) => false,
             Interface::Highlight => !self.pane && self.sources.is_none(),
             Interface::Directory(request) => {
                 !self.pane
@@ -107,6 +128,9 @@ impl Choices {
 
     pub fn check(self, copy: &Details) -> io::Result<()> {
         let scoped = match self.chat {
+            Some(chat) if self.rights.submit.is_some() => {
+                chat.is_channel_id() && self.space_bytes == 0
+            }
             Some(chat) => {
                 chat.is_channel_id()
                     && self.rights.sources.is_none()
@@ -144,6 +168,12 @@ pub(crate) struct Saved {
 }
 
 pub(crate) const FORMAT: u32 = 1;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Switch {
+    Saved,
+    AlreadyOff,
+}
 
 impl Saved {
     pub fn new(
@@ -187,12 +217,20 @@ impl Saved {
         copy: &Details,
         on: bool,
         reason: Option<Reason>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Switch> {
         let mut current = library
             .saved(self.network, self.device, copy)
             .ok_or_else(|| io::Error::other("missing permissions"))?;
         if !self.same_grant(&current) {
             return Err(io::Error::other("permissions changed"));
+        }
+        // A failure belongs to the start that was admitted. An explicit
+        // Off supersedes it, but access loss must still clear the grant.
+        if !current.choices.on
+            && current.reason.is_none()
+            && reason.is_some_and(|why| why != Reason::AccessLost)
+        {
+            return Ok(Switch::AlreadyOff);
         }
         current.choices.on = on;
         current.reason = reason;
@@ -200,10 +238,19 @@ impl Saved {
             current.choices.rights = Rights {
                 sources: current.choices.rights.sources.map(|_| Default::default()),
                 dated: current.choices.rights.dated.map(|_| Default::default()),
+                submit: current.choices.rights.submit.map(|_| false),
                 ..Rights::default()
             };
         }
-        library.save(copy, &current)
+        library.save(copy, &current)?;
+        Ok(Switch::Saved)
+    }
+
+    #[cfg(feature = "installed-extensions")]
+    pub(super) fn enabled(&self, library: &Library, copy: &Details) -> bool {
+        library
+            .saved(self.network, self.device, copy)
+            .is_some_and(|s| s.choices.on && self.same_grant(&s))
     }
 }
 

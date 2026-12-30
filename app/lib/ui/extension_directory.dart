@@ -9,45 +9,59 @@ typedef _Place = ({
   bool archived,
   int? unread,
   bool message,
+  bool local,
+  bool dimmed,
 });
 
-mixin _Directory on _PaneState {
-  _Place? _place(ExtensionDestinationDto entry) {
-    final rights = widget.run.choices.sources;
-    final state = widget.pane.store.state;
-    if (rights == null || state.coreStopped != null) return null;
-    if (entry.person) {
-      if (!rights.people) return null;
-      final devices = [
-        for (final e
-            in (state.core.networkMembers ?? const <String, String>{}).entries)
-          if (e.value == entry.id) e.key,
-      ];
-      if (devices.isEmpty) return null;
-      final link = rights.presence ? Presence.of(state, devices) : null;
-      return (
-        id: entry.id,
-        name: state.memberName(state.memberEndpoint(devices)),
-        link: link == Presence.here ? null : link,
-        archived: false,
-        unread: null,
-        message: state.canMessage(entry.id),
-      );
-    }
-    if (!rights.channels) return null;
-    final id = widget.host.directoryChannel(entry.id);
-    if (id == null || state.core.denied(id)) return null;
-    final chat = state.chat(id);
-    if (chat == null || chat.kind != 'channel') return null;
+_Place? _destination(
+  Store store,
+  ExtensionWindow host,
+  ExtensionRunDto run,
+  ExtensionDestinationDto entry,
+) {
+  final rights = run.choices.sources;
+  final state = store.state;
+  if (rights == null || state.coreStopped != null) return null;
+  if (entry.person) {
+    if (!rights.people) return null;
+    final devices = [
+      for (final e
+          in (state.core.networkMembers ?? const <String, String>{}).entries)
+        if (e.value == entry.id) e.key,
+    ];
+    if (devices.isEmpty) return null;
+    final link = rights.presence ? Presence.of(state, devices) : null;
     return (
-      id: id,
-      name: state.labelName(id, chat.name),
-      link: null,
-      archived: chat.archived,
-      unread: rights.unread ? chat.unread : null,
-      message: false,
+      id: entry.id,
+      name: state.memberName(state.memberEndpoint(devices)),
+      link: link == Presence.here ? null : link,
+      archived: false,
+      unread: null,
+      message: state.canMessage(entry.id),
+      local: state.memberScope.localAccount == entry.id,
+      dimmed: false,
     );
   }
+  if (!rights.channels) return null;
+  final id = host.directoryChannel(entry.id);
+  if (id == null || state.core.denied(id)) return null;
+  final chat = state.chat(id);
+  if (chat == null || chat.kind != 'channel') return null;
+  return (
+    id: id,
+    name: state.labelName(id, chat.name),
+    link: null,
+    archived: chat.archived,
+    unread: rights.unread ? chat.unread : null,
+    message: false,
+    local: false,
+    dimmed: state.dimmed(id),
+  );
+}
+
+mixin _Directory on _PaneState {
+  _Place? _place(ExtensionDestinationDto entry) =>
+      _destination(widget.pane.store, widget.host, widget.run, entry);
 
   Future<void> _select(
     ExtensionDrawingDto drawing,
@@ -120,7 +134,6 @@ mixin _Directory on _PaneState {
     ExtensionDrawingDto drawing,
     ExtensionDirectoryDto directory,
   ) sync* {
-    final state = widget.pane.store.state;
     for (final (i, entry) in directory.entries.indexed) {
       final place = _place(entry);
       if (place == null) continue;
@@ -157,17 +170,14 @@ mixin _Directory on _PaneState {
                 style: Lalia.tabular.copyWith(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
-                  color: Lalia.nick(
-                    place.id,
-                    local: state.memberScope.localAccount == place.id,
-                  ),
+                  color: Lalia.nick(place.id, local: place.local),
                 ),
               )
             : Text(
                 place.name,
                 style: Lalia.tabular.copyWith(
                   fontSize: 15,
-                  color: place.archived || state.dimmed(place.id)
+                  color: place.archived || place.dimmed
                       ? Lalia.textFaint
                       : Lalia.text,
                 ),

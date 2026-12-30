@@ -461,12 +461,16 @@ impl Runner {
         match pane.offer(frame, &self.authority, rights) {
             Ok(Some(request)) => {
                 page.questions = vec![(Question::Directory(request), State::Waiting)];
+                self.revision
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             Ok(None) => {}
             Err(error) => {
                 pane.replace(vec![]);
                 pane.drawn(Err(error));
                 page.questions.clear();
+                self.revision
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return;
             }
         }

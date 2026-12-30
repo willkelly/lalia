@@ -100,10 +100,16 @@ List<_Entry> _directory(UiState state) {
 /// The same roster and names as Members. The row opens the native details
 /// and actions, without mounting a second dialog or taking typing focus.
 class PeopleColumn extends StatelessWidget {
-  const PeopleColumn({super.key, required this.state, required this.dispatch});
+  const PeopleColumn({
+    super.key,
+    required this.state,
+    required this.dispatch,
+    required this.fold,
+  });
 
   final UiState state;
   final ValueChanged<UiEvent> dispatch;
+  final Widget fold;
 
   @override
   Widget build(BuildContext context) {
@@ -120,55 +126,69 @@ class PeopleColumn extends StatelessWidget {
         color: Lalia.side,
         borderRadius: Lalia.tileCorners,
         clipBehavior: Clip.antiAlias,
-        child: ListView.builder(
-          primary: false,
-          padding: const EdgeInsets.all(Lalia.gap),
-          itemCount: people.length + 1,
-          itemBuilder: (context, index) {
-            if (index == 0) {
-              return Column(
-                children: [
-                  TextButton.icon(
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton.icon(
                     onPressed: available
                         ? () => dispatch(const OpenMembers())
                         : null,
                     icon: const Glyph(Icons.people_outline, size: 18),
                     label: const Text('People'),
                   ),
-                  if (!available)
-                    const Text('This network’s directory is unavailable.')
-                  else if (people.isEmpty)
-                    const Text('No people to show yet.'),
-                ],
-              );
-            }
-            final entry = people[index - 1];
-            final link = entry.link == Presence.here ? null : entry.link;
-            return Semantics(
-              key: ValueKey(entry.id),
-              container: true,
-              identifier: ident('people', entry.identity),
-              child: ListTile(
-                dense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: Lalia.gap,
                 ),
-                onTap: () => dispatch(OpenMembers(expand: entry.id)),
-                title: PersonRow(
-                  entry.name,
-                  presence: link,
-                  maxLines: 2,
-                  style: Lalia.tabular.copyWith(
-                    color: Lalia.nick(entry.identity, local: entry.own),
-                    fontSize: 15,
-                  ),
-                ),
-                subtitle: Text(
-                  [if (entry.own) 'You', ?link?.label].join(' · '),
-                ),
+                fold,
+              ],
+            ),
+            Expanded(
+              child: ListView.builder(
+                primary: false,
+                padding: const EdgeInsets.all(Lalia.gap),
+                itemCount: people.length + 1,
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    if (!available) {
+                      return const Text(
+                        'This network’s directory is unavailable.',
+                      );
+                    }
+                    if (people.isEmpty) {
+                      return const Text('No people to show yet.');
+                    }
+                    return const SizedBox.shrink();
+                  }
+                  final entry = people[index - 1];
+                  final link = entry.link == Presence.here ? null : entry.link;
+                  return Semantics(
+                    key: ValueKey(entry.id),
+                    container: true,
+                    identifier: ident('people', entry.identity),
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: Lalia.gap,
+                      ),
+                      onTap: () => dispatch(OpenMembers(expand: entry.id)),
+                      title: PersonRow(
+                        entry.name,
+                        presence: link,
+                        maxLines: 2,
+                        style: Lalia.tabular.copyWith(
+                          color: Lalia.nick(entry.identity, local: entry.own),
+                          fontSize: 15,
+                        ),
+                      ),
+                      subtitle: Text(
+                        [if (entry.own) 'You', ?link?.label].join(' · '),
+                      ),
+                    ),
+                  );
+                },
               ),
-            );
-          },
+            ),
+          ],
         ),
       ),
     );

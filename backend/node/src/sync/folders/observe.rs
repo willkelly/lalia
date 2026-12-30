@@ -22,6 +22,8 @@ impl Folders {
 
     pub(super) async fn has_read_shares(&self) {}
 
+    pub(super) async fn read_finished(&self, _: &str) {}
+
     pub(super) fn has_read(&self, _: u64, _: u64) {}
 
     pub(super) fn has_followed(&self) {}
@@ -121,6 +123,8 @@ mod drawn {
         Only(usize),
     }
 
+    type Finished = (String, oneshot::Sender<()>);
+
     #[derive(Default)]
     pub struct Probe {
         /// An invented disk at this root. None means the system has no ID.
@@ -132,6 +136,8 @@ mod drawn {
         /// A look waits for that.
         pub(in crate::sync) held: watch::Sender<bool>,
         hold_lists: Mutex<Option<oneshot::Receiver<()>>>,
+        /// After hashing a file, before deciding whether to save the batch.
+        read_finished: Mutex<Option<oneshot::Sender<Finished>>>,
         /// A reading of the lists waits for that.
         lists_held: watch::Sender<bool>,
         /// What is wanted follows one more list.
@@ -202,6 +208,16 @@ mod drawn {
             self.probe.lists_held.send_replace(false);
         }
 
+        pub async fn read_finished(&self, path: &str) {
+            let Some(tell) = locked(&self.probe.read_finished).take() else {
+                return;
+            };
+            let (resume, hold) = oneshot::channel();
+            if tell.send((path.to_owned(), resume)).is_ok() {
+                hold.await.ok();
+            }
+        }
+
         pub fn has_followed(&self) {
             self.probe.followed.send_replace(());
         }
@@ -256,6 +272,13 @@ mod drawn {
     }
 
     impl Node {
+        /// The next completed read waits for the test to let it return.
+        pub fn hold_finished_read(&self) -> oneshot::Receiver<(String, oneshot::Sender<()>)> {
+            let (tell, finished) = oneshot::channel();
+            *locked(&self.folders.probe.read_finished) = Some(tell);
+            finished
+        }
+
         pub fn set_folder_volume(&self, root: &Path, volume: Option<&[u8]>) {
             let mut volumes = locked(&self.folders.probe.volumes);
             volumes.insert(root.to_owned(), volume.map(<[u8]>::to_vec));

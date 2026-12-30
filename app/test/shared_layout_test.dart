@@ -10,17 +10,17 @@ import 'package:flutter/material.dart' show ButtonStyleButton, Text, ValueKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show integers, sampled;
-import 'package:lalia/core/core.dart' show LocalCore;
+import 'package:lalia/core/core.dart' show LocalCore, PostedFiles;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/appearance_file.dart';
 import 'package:lalia/ui/appearance_io.dart';
 import 'package:lalia/ui/channel_choices.dart';
 import 'package:lalia/ui/desktop_files.dart' show desktopPaths;
-import 'package:lalia/ui/message_file.dart' show fileSteps;
+import 'package:lalia/ui/keys.dart' show chatKeyHelp;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart' show Store;
 
-import 'support/app.dart' show click, pumpApp;
+import 'support/app.dart' show byId, click, pumpApp;
 import 'support/hegel.dart';
 import 'support/player.dart' show Staged;
 import 'support/screen_model.dart' show samplePane;
@@ -72,6 +72,17 @@ Future<void> _onHost(Future<void> Function() run) async {
 String _path(Directory root, String name) =>
     '${root.path}${Platform.pathSeparator}$name.lalia-layout';
 
+class _Posts extends Staged implements PostedFiles {
+  final reads = <FileUse>[];
+  Uint8List? bytes;
+
+  @override
+  Future<Uint8List?> postedBytes(FileUse post) async {
+    reads.add(post);
+    return bytes;
+  }
+}
+
 class _Chooser extends FileSelectorPlatform {
   _Chooser(this.ask);
   final Future<String?> Function(String) ask;
@@ -106,12 +117,13 @@ class _Profile extends Staged implements LocalCore {
     '$stateFile${Platform.pathSeparator}network-$network-$local.channels',
   );
 
-  void frame(int rev, {bool complete = true}) => out.add(
+  void frame(int rev, {bool complete = true, bool panes = false}) => out.add(
     Snapshot.fromJson({
       'rev': rev,
       'online': false,
       'network_id': network,
       'local_endpoint': local,
+      if (panes) ...{'draft_database': '9' * 64, 'pane_layout': null},
       'direct_messages': true,
       'network_members': {local: '1' * 64, if (complete) 'b' * 64: account},
       'routes': <String, Object?>{},
@@ -170,7 +182,8 @@ void main() {
       addTearDown(() => root.deleteSync(recursive: true));
       final original = File(_path(root, 'window'));
       const source = '''{"arrangement":"strip","extra":42,"columns":[
-       {"items":[{"part":"current-chat"}]},{"items":[{"slot":7}]}]}''';
+       {"items":[{"part":"current-chat"}]},{"items":[{"slot":7}]},
+       {"items":[{"part":"people"}]}]}''';
       original.writeAsStringSync(source);
       final messenger = tester.binding.defaultBinaryMessenger;
       final selector = FileSelectorPlatform.instance;
@@ -188,7 +201,6 @@ void main() {
       }
 
       Future<void> choose(String label, File file) async {
-        final before = store.state.dialog;
         final button = tester.widget<ButtonStyleButton>(
           find.ancestor(
             of: find.text(label),
@@ -201,27 +213,14 @@ void main() {
           return file.path;
         });
         try {
-          await tester.runAsync(() async {
-            final changed = Completer<void>();
-            void answer() {
-              if (store.state.dialog != before && !changed.isCompleted) {
-                changed.complete();
-              }
-            }
-
-            store.addListener(answer);
-            try {
-              button.onPressed!();
-              await changed.future;
-            } finally {
-              store.removeListener(answer);
-            }
-          });
+          final chooseFile = button.onPressed;
+          if (chooseFile is! Future<void> Function()) fail('Missing $label');
+          await tester.runAsync(chooseFile);
         } finally {
           chooser(null);
         }
         await tester.pumpAndSettle();
-        expect(requests, [file == original ? 'open' : 'save']);
+        expect(requests, [label == 'Open a file' ? 'open' : 'save']);
       }
 
       store.dispatch(const OpenSettings());
@@ -261,9 +260,9 @@ void main() {
       await choose('Open a file', original);
       expect(find.text('Changes apply this session only.'), findsOneWidget);
       original.deleteSync();
-      await click(tester, find.text('Chat 7'));
-      await tester.pumpAndSettle();
-      Finder option(String id) => find.byKey(ValueKey<(int, String?)>((7, id)));
+      expect(store.state.dialog, isNull);
+      final empty = store.state.items.singleWhere((i) => i.slot == 7).chat;
+      Finder option(String id) => find.byKey(ValueKey(('fill', empty, id)));
       String? label(String id) => tester
           .widget<Text>(
             find.descendant(of: option(id), matching: find.byType(Text)),
@@ -280,21 +279,29 @@ void main() {
       final copy = File(_path(root, 'copy'));
       await choose('Save a copy', copy);
       expect(copy.readAsStringSync(), source);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
       await choose('Save a copy', copy);
       expect(
         find.text('That name is taken. Choose another name.'),
         findsOneWidget,
       );
       expect(copy.readAsStringSync(), source);
-      await click(tester, find.text('Use'));
+      await click(tester, find.text('Keep'));
       await tester.pumpAndSettle();
       expect(store.state.activeSpace.layout!.file.bytes, utf8.encode(source));
       expect(store.state.items.singleWhere((i) => i.slot == 7).chat, two);
       expect(store.state.isOpen(one), isFalse);
-      expect(store.state.slotChoices(preview: false), {one: firstName});
+      expect(store.state.slotChoices(), {one: firstName});
+      await click(tester, byId('fold-people'));
+      await tester.pumpAndSettle();
+      expect(byId('show-people'), findsOneWidget);
       store.dispatch(const OpenSettings());
       store.dispatch(const OpenAppearance());
       await tester.pumpAndSettle();
+      final after = File(_path(root, 'after'));
+      await choose('Save a copy', after);
+      expect(after.readAsStringSync(), source);
       final export = File(_path(root, 'public'));
       await choose('Export my layout', export);
       expect(
@@ -302,24 +309,30 @@ void main() {
         layout([
           current,
           {'slot': 1},
+          {'part': 'people', 'collapsed': true},
         ]).file.bytes,
       );
       await click(tester, find.text('Undo'));
       await tester.pumpAndSettle();
       expect(store.state.activeSpace.layout, isNull);
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenAppearance());
+      await tester.pumpAndSettle();
+      await choose('Open a file', export);
+      final strip = tester.getSize(byId('show-people'));
+      await click(tester, find.text('Keep'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(byId('show-people')).width, strip.width);
+      expect(store.state.exportLayout(), export.readAsBytesSync());
       expect(store.state.voice?.mine?.join, BigInt.from(7));
       expect(core.done, isEmpty);
     }),
   );
 
-  test(
-    'a post preview keeps the bytes opened once and closes on access loss',
-    () => _onHost(() async {
-      final root = Directory.systemTemp.createTempSync('layout-post-');
-      addTearDown(() => root.deleteSync(recursive: true));
-      final path = File(_path(root, 'window'));
+  testWidgets(
+    'a trial retains the original bytes after losing the post or chat',
+    (tester) async {
       final bytes = layout([current, 'people']).file.bytes;
-      path.writeAsBytesSync(bytes);
       final named = NamedFile(
         name: 'window.lalia-layout',
         hash: 'a' * 64,
@@ -331,10 +344,10 @@ void main() {
         part: 0,
         file: named,
         state: FileUseState.saved,
-        savedPath: path.path,
+        savedPath: '/does/not/exist',
       );
-      final core = Staged();
-      final store = Store(core, clientId: 'post');
+      final core = _Posts()..bytes = bytes;
+      final store = await pumpApp(tester, core: core);
       void frame(int rev, {bool denied = false, bool saved = true}) =>
           core.out.add(
             Snapshot(
@@ -360,64 +373,38 @@ void main() {
               },
             ),
           );
-      try {
-        frame(1);
-        store.dispatch(const SelectChat('#general'));
-        Future<LayoutPreview> open() async {
-          final ready = Completer<void>();
-          void check() {
-            if (store.state.dialog case AppearanceDialog(
-              preview: null,
-              notice: null,
-            )) {
-              return;
-            }
-            if (!ready.isCompleted) ready.complete();
-          }
-
-          store.addListener(check);
-          try {
-            fileSteps(
-              store,
-              use,
-              null,
-            ).singleWhere((s) => s.label == 'Preview layout').press!();
-            await ready.future;
-          } finally {
-            store.removeListener(check);
-          }
-          if (store.state.dialog case AppearanceDialog(
-            preview: final preview?,
-          )) {
-            return preview;
-          }
-          if (store.state.dialog case AppearanceDialog(notice: final notice?)) {
-            fail(notice);
-          }
-          fail('Missing attachment preview');
-        }
-
-        final shown = await open();
-        path.writeAsStringSync('changed');
-        frame(2, saved: false);
-        expect(shown.layout.file.bytes, bytes);
-        store.dispatch(UseLayout(shown));
-        expect(store.state.activeSpace.layout!.file.bytes, bytes);
-        store.dispatch(const UndoLayout());
-        path.writeAsBytesSync(bytes);
-        frame(3);
-        final again = await open();
-        frame(4, denied: true);
-        expect(store.state.dialog, isA<StatusDialog>());
-        store.dispatch(const Escape());
-        store.dispatch(UseLayout(again));
-        expect(store.state.activeSpace.layout, isNull);
-        expect(store.state.offersLayout(use), isFalse);
-      } finally {
-        await store.close();
-        await core.close();
+      Future<LayoutTrial> open() async {
+        await tester.pumpAndSettle();
+        await click(tester, find.text('Preview'));
+        await tester.pumpAndSettle();
+        expect(store.state.dialog, isNull);
+        return store.state.trial!;
       }
-    }),
+
+      frame(1);
+      store.dispatch(const SelectChat('#general'));
+      final shown = await open();
+      core.bytes = null;
+      frame(2, saved: false);
+      expect(shown.layout.file.bytes, bytes);
+      await tester.pumpAndSettle();
+      await click(tester, find.text('Keep'));
+      expect(store.state.activeSpace.layout!.file.bytes, bytes);
+      expect(core.reads, [use]);
+      store.dispatch(const UndoLayout());
+      core.bytes = bytes;
+      frame(3);
+      final again = await open();
+      frame(4, denied: true);
+      await tester.pumpAndSettle();
+      expect(store.state.trial, same(again));
+      expect(store.state.activeChat, startsWith('choose:'));
+      store.dispatch(const Escape());
+      store.dispatch(EndLayoutTrial(again, keep: true));
+      expect(store.state.activeSpace.layout, isNull);
+      expect(store.state.offersLayout(use), isFalse);
+      expect(core.reads, [use, use]);
+    },
   );
 
   test(
@@ -458,7 +445,7 @@ void main() {
   );
 
   test(
-    'a saved attachment is bound to its post, part, name, hash and path',
+    'a layout is bound to the post, part, name, hash and size across saves',
     () {
       final sim = Sim();
       const named = NamedFile(
@@ -510,9 +497,8 @@ void main() {
       final open = sim.s.dialog;
       if (open is! AppearanceDialog) fail('Expected a layout preview');
       frame(saved(path: '/different'));
-      sim.fire(PreviewLayout(open, layout([current])));
-      expect(sim.s.dialog, isA<StatusDialog>());
-      expect(sim.s.offersLayout(use), isFalse);
+      expect(sim.s.dialog, same(open));
+      expect(sim.s.offersLayout(use), isTrue);
       frame(
         saved(
           file: const NamedFile(
@@ -525,58 +511,153 @@ void main() {
       expect(sim.s.offersLayout(use), isFalse);
       frame(use, post: false);
       expect(sim.s.offersLayout(use), isFalse);
+      expect(sim.s.dialog, isA<StatusDialog>());
+      sim.fire(const Escape());
+      sim.fire(OpenAppearance(post: use));
+      expect(sim.s.dialog, isA<StatusDialog>());
     },
   );
+
+  test('a change of profile returns to the layout before the try', () {
+    final sim = Sim();
+    final original = layout([current, 'people']);
+    sim.fire(UseLayout(LayoutPreview(sim.s, original)));
+    final before = SavedWindow.capture(sim.s)!;
+    final other = layout(['chat-list', current]);
+    sim.fire(UseLayout(LayoutPreview(sim.s, other), tryFirst: true));
+    expect(sim.s.activeSpace.layout, same(other));
+    final core = sim.s.core;
+    sim.fire(
+      CoreSnapshot(
+        Snapshot(
+          rev: core.rev + 1,
+          simulated: core.simulated,
+          online: core.online,
+          localEndpoint: 'f' * 64,
+          chats: core.chats,
+          rows: core.rows,
+        ),
+      ),
+    );
+    expect(sim.s.channelScope, isNot(core.identity));
+    expect(sim.s.trial, isNull);
+    expect(sim.s.activeSpace.layout, same(original));
+    expect(SavedWindow.capture(sim.s)!.json, before.json);
+  });
+
+  test('a second trial keeps the original return point and earlier Undo', () {
+    final sim = Sim();
+    final original = layout([current, 'people']);
+    sim.fire(UseLayout(LayoutPreview(sim.s, original)));
+    sim.fire(ToggleSide(original, 'people'));
+    final before = SavedWindow.capture(sim.s)!;
+    for (final keep in [false, true]) {
+      sim.fire(
+        UseLayout(
+          LayoutPreview(sim.s, layout([current, slot])),
+          tryFirst: true,
+        ),
+      );
+      final first = sim.s.trial!;
+      final second = layout(['chat-list', current]);
+      sim.fire(UseLayout(LayoutPreview(sim.s, second), tryFirst: true));
+      sim.fire(EndLayoutTrial(first, keep: true));
+      expect(sim.s.trial!.layout, same(second));
+      sim.fire(ToggleSide(second, 'chat-list'));
+      expect(SavedWindow.capture(sim.s)!.json, before.json);
+      expect(SavedWindow.capture(sim.s)!.folds, before.folds);
+      expect(sim.s.canUndoLayout, isFalse);
+      sim.fire(EndLayoutTrial(sim.s.trial!, keep: keep));
+      if (keep) {
+        expect(sim.s.activeSpace.layout!.folded('chat-list'), isTrue);
+        sim.fire(const UndoLayout());
+      }
+      expect(sim.s.activeSpace.layout!.folded('people'), isTrue);
+      expect(SavedWindow.capture(sim.s)!.json, before.json);
+      expect(sim.s.canUndoLayout, !keep);
+      if (!keep) {
+        sim.fire(const UndoLayout());
+        expect(sim.s.activeSpace.layout, isNull);
+        sim.fire(UseLayout(LayoutPreview(sim.s, original)));
+        sim.fire(ToggleSide(original, 'people'));
+      }
+    }
+    sim.fire(const ResetLayout());
+    expect(sim.s.activeSpace.layout, isNull);
+  });
 
   test(
-    'a stale Use cannot confirm a refreshed preview or restore a lost label',
-    () {
-      final sim = Sim()
-        ..fire(const OpenSettings())
-        ..fire(const OpenAppearance());
-      final dialog = sim.s.dialog;
-      if (dialog is! AppearanceDialog) fail('Expected Appearance');
-      sim.fire(
-        PreviewLayout(dialog, layout([current, slot]), choices: {7: '#dev'}),
-      );
-      final shown = sim.s.dialog;
-      if (shown is! AppearanceDialog) fail('Expected preview');
-      withdraw(sim, '#dev');
-      sim.fire(UseLayout(shown.preview!));
-      expect(sim.s.activeSpace.layout, isNull);
-      final refreshed = sim.s.dialog;
-      if (refreshed is! AppearanceDialog) fail('Expected refreshed preview');
-      expect(refreshed.preview!.chats[7], isNull);
-      expect(refreshed.notice, contains('Use again'));
-      sim.fire(UseLayout(refreshed.preview!));
-      expect(sim.s.activeSpace.layout, isNotNull);
+    'a trial keeps the saved window, folds, last chat and pane checkpoint together',
+    () async {
+      final root = Directory.systemTemp.createTempSync('layout-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final profile = _Profile(root.path);
+      final store = profile.start();
+      expect(await store.flushDrafts(), isTrue);
+      await store.flushChannelPreferences();
+      profile.frame(2, panes: true);
+      store.dispatch(SelectChat(_Profile.dm));
+      final original = layout([current, 'people']);
+      store.dispatch(UseLayout(LayoutPreview(store.state, original)));
+      store.dispatch(ToggleSide(original, 'people'));
+      Future<ChannelPreferences> saved() async {
+        await store.flushChannelPreferences();
+        expect(store.channelError, isNull);
+        return readChoices(profile.choices.readAsStringSync()).choices;
+      }
+
+      final before = await saved();
+      expect(before.lastChat, _Profile.dm);
+      expect(before.window!.folds, {'0:people': true});
+      final panes = store.state.checkpointPanes({})!;
+      expect(panes.focus, _Profile.dm);
+      final file = layout(['chat-list', current]);
+      for (final keep in [false, true]) {
+        store.dispatch(
+          UseLayout(LayoutPreview(store.state, file), tryFirst: true),
+        );
+        store.dispatch(const SelectChat('#general'));
+        store.dispatch(ToggleSide(file, 'chat-list'));
+        store.dispatch(SetFilmVolume(store.state.channelScope, keep ? 36 : 37));
+        expect(store.state.activeChat, '#general');
+        final during = await saved();
+        expect(during.filmVolume, keep ? 36 : 37);
+        expect(during.lastChat, before.lastChat);
+        expect(during.window!.json, before.window!.json);
+        expect(during.window!.folds, before.window!.folds);
+        expect(store.state.checkpointPanes({})!.toJson(), panes.toJson());
+        store.dispatch(EndLayoutTrial(store.state.trial!, keep: keep));
+        final after = await saved();
+        final chat = keep ? '#general' : _Profile.dm;
+        expect(after.lastChat, chat);
+        expect(store.state.checkpointPanes({})!.focus, chat);
+        expect(after.window!.json, SavedWindow.capture(store.state)!.json);
+        expect(
+          after.window!.folds,
+          keep ? {'0:chat-list': true} : before.window!.folds,
+        );
+      }
+      await store.close();
+      await profile.close();
     },
   );
-
   test('a queued Use expires on cancel, even on reopening the same file', () {
     final sim = Sim()
       ..fire(const OpenSettings())
       ..fire(const OpenAppearance());
     final first = sim.s.dialog;
     if (first is! AppearanceDialog) fail('Expected Appearance');
-    sim.fire(PreviewLayout(first, layout([current, slot])));
-    final shown = sim.s.dialog;
-    if (shown is! AppearanceDialog) fail('Expected a preview');
-    final cancelled = shown.preview!;
+    final cancelled = LayoutPreview(sim.s, layout([current, slot]));
     sim.fire(const Escape());
     sim.fire(UseLayout(cancelled));
     expect(sim.s.activeSpace.layout, isNull);
     expect(sim.s.canUndoLayout, isFalse);
     sim.fire(const OpenSettings());
     sim.fire(const OpenAppearance());
-    if (sim.s.dialog case AppearanceDialog d) {
-      sim.fire(PreviewLayout(d, cancelled.layout));
-    }
-    final reopened = sim.s.dialog;
-    if (reopened is! AppearanceDialog) fail('Expected another preview');
+    final reopened = LayoutPreview(sim.s, cancelled.layout);
     sim.fire(UseLayout(cancelled));
     expect(sim.s.activeSpace.layout, isNull);
-    sim.fire(UseLayout(reopened.preview!));
+    sim.fire(UseLayout(reopened));
     expect(sim.s.activeSpace.layout, isNotNull);
   });
   test(
@@ -1010,6 +1091,118 @@ void main() {
     expect(sim.s.activeSpace.layout, first);
   });
 
+  test('folds follow Use, Export and restart without replacing Undo', () {
+    final sim = Sim();
+    final file = layout([
+      'chat-list',
+      current,
+      slot,
+      'files',
+      'mentions',
+      {'part': 'people', 'collapsed': true},
+    ]);
+    final bytes = file.file.bytes.toList();
+    sim.run(UseLayout(LayoutPreview(sim.s, file, choices: {7: '#dev'})));
+    SharedLayout active() => sim.s.activeSpace.layout!;
+    expect(active().folded('people'), isTrue);
+    final help = chatKeyHelp(TargetPlatform.linux, layout: active());
+    for (final name in ['chat list', 'files', 'mentions', 'people']) {
+      expect(help, contains('Fold or show $name'));
+    }
+    expect(help, isNot(contains('Fold or show current')));
+    sim.type('#general', 'still writing');
+    for (final part in ['people', 'chat-list', 'files', 'mentions']) {
+      final change = ToggleSide(active(), part);
+      sim.run(change);
+      final after = active();
+      sim.run(change);
+      expect(active(), same(after));
+      expect(active().folded(part), part != 'people');
+      expect(sim.s.activeChat, '#general');
+      expect(sim.s.conv('#general').draft, 'still writing');
+    }
+    expect(active().file.bytes, bytes);
+    sim.run(ToggleSide(active(), current));
+    expect(active().folded(current), isFalse);
+    expect(
+      () => LayoutPreview(
+        sim.s,
+        layout([
+          current,
+          {...slot, 'collapsed': true},
+        ]),
+      ),
+      refused(newer),
+    );
+    final saved = SavedWindow.capture(sim.s)!;
+    expect(saved.folds, {
+      '0:people': false,
+      '0:chat-list': true,
+      '0:files': true,
+      '0:mentions': true,
+    });
+    final prefs = readChoices(
+      writeChoices({}, ChannelPreferences(window: saved)),
+    );
+    final edited = prefs.encode(
+      prefs.choices.copyWith(variableWidth: true),
+      replaceWindow: false,
+    );
+    final again = Sim()
+      ..run(RestoreWindow(readChoices(edited).choices.window!));
+    expect(again.s.activeSpace.layout!.file.bytes, bytes);
+    expect(again.s.activeSpace.layout!.folded('mentions'), isTrue);
+    expect(again.s.activeSpace.layout!.folded('people'), isFalse);
+    expect(SavedWindow.capture(again.s)!.json, saved.json);
+    final damaged = SavedWindow.read(
+      saved.json,
+      folds: {
+        '0:people': 0,
+        '0:mentions': true,
+        '0:unknown': true,
+        '1:chat-list': true,
+      },
+    )!;
+    expect(damaged.folds, {'0:mentions': true});
+    final original = Sim()..run(RestoreWindow(damaged));
+    expect(original.s.activeSpace.layout!.folded('people'), isTrue);
+    expect(original.s.activeSpace.layout!.folded('chat-list'), isFalse);
+    final exported = sim.s.exportLayout();
+    expect(utf8.decode(exported), isNot(contains('windowFolds')));
+    final copy = SharedLayout.read(
+      AppearanceFile.read('export.lalia-layout', exported),
+    );
+    sim.run(UseLayout(LayoutPreview(sim.s, copy)));
+    expect(sim.s.exportLayout(), exported);
+    expect(SavedWindow.capture(sim.s)!.folds, isEmpty);
+    sim.run(ToggleSide(active(), 'mentions'));
+    expect(active().folded('mentions'), isFalse);
+    sim.run(const UndoLayout());
+    expect(active().folded('mentions'), isTrue);
+    expect(sim.s.isOpen('#dev'), isTrue);
+    sim.run(const ResetLayout());
+    expect(sim.s.activeSpace.layout, isNull);
+    final reset = readChoices(
+      prefs.encode(const ChannelPreferences(), replaceWindow: true),
+    );
+    expect(reset.fields['windowFolds'], isEmpty);
+    sim.run(const UndoLayout());
+    expect(active().folded('files'), isTrue);
+
+    // Closing the ordinary space before a layout renumbers its overrides.
+    final spaces = Sim()
+      ..run(const SelectChat('#dev', beside: true))
+      ..run(const MoveColumn(1));
+    final side = layout([current, 'people']);
+    spaces.run(UseLayout(LayoutPreview(spaces.s, side)));
+    spaces.run(ToggleSide(side, 'people'));
+    expect(SavedWindow.capture(spaces.s)!.folds, {'1:people': true});
+    spaces.run(const CloseItem('#dev'));
+    expect(SavedWindow.capture(spaces.s)!.folds, {'0:people': true});
+    spaces.run(UseLayout(LayoutPreview(spaces.s, side)));
+    expect(SavedWindow.capture(spaces.s)!.folds, isEmpty);
+  });
+
   test('the saved window keeps slots and spaces but no pages or undo', () {
     final sim = Sim();
     final file = layout([current, slot, 'people', 'chat-list']);
@@ -1108,7 +1301,7 @@ void main() {
     for (var i = 0; i < n; i++) {
       final state = sim.s;
       final id = tc.draw(sampled(['#general', '#dev', '@mira', '@noah']));
-      switch (tc.draw(integers(min: 0, max: 13))) {
+      switch (tc.draw(integers(min: 0, max: 14))) {
         case 0:
           sim.fire(UseLayout(LayoutPreview(state, file, choices: {7: id})));
         case 1:
@@ -1139,10 +1332,19 @@ void main() {
           sim.fire(MoveColumn(state.space == 0 ? 1 : -1));
         case 12:
           if (SavedWindow.capture(state) case final saved?) {
-            sim.fire(RestoreWindow(SavedWindow.read(saved.json)!));
+            sim.fire(
+              RestoreWindow(SavedWindow.read(saved.json, folds: saved.folds)!),
+            );
           }
         case 13:
           sim.fire(ViewportChanged(fit: state.narrow ? 2 : 1, lines: 40));
+        case 14:
+          if (state.activeSpace.layout case final layout?) {
+            final folded = layout.folded('people');
+            sim.fire(ToggleSide(layout, 'people'));
+            expect(sim.s.activeSpace.layout!.folded('people'), !folded);
+            expect(sim.s.activeChat, state.activeChat);
+          }
       }
       final s = sim.s;
       expect(s.items.map((i) => i.chat).toSet(), hasLength(s.items.length));

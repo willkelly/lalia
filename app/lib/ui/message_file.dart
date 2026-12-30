@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../core/outside.dart' show isolated;
 import '../core/protocol.dart' show FileUse, FileUseState, NamedFile, PlaceData;
 import '../core/voice.dart' show PostedFilm;
-import 'appearance.dart' show previewSavedLayout;
+import 'appearance.dart' show openPostedLayout;
 import 'file_card.dart' show byteProgress, byteSize;
 import 'hint.dart';
 import 'ident.dart';
@@ -122,12 +122,6 @@ List<FileStep> fileSteps(
     ],
     FileUseState.saved => [
       step('Show in folder', Icons.folder_open_outlined, ShowSavedFile(use!)),
-      if (store.state.offersLayout(use))
-        (
-          label: 'Preview layout',
-          icon: Icons.view_column_outlined,
-          press: () => previewSavedLayout(store, use),
-        ),
       if (store.canReviewExtension(use))
         (
           label: 'Review extension',
@@ -493,6 +487,28 @@ class MessageFile extends StatelessWidget {
               },
             ),
             if (use != null) FileProgress(use),
+            if (use != null && store.state.offersLayout(use))
+              Wrap(
+                spacing: Lalia.gap,
+                children: [
+                  for (final (label, apply) in [
+                    ('Preview', false),
+                    ('Use', true),
+                  ])
+                    TextButton(
+                      onPressed: () => openPostedLayout(
+                        store,
+                        use,
+                        ScaffoldMessenger.of(context),
+                        use: apply,
+                      ),
+                      child: Text(
+                        label,
+                        semanticsLabel: '$label ${named.name}',
+                      ),
+                    ),
+                ],
+              ),
             if (film case final film?)
               WatchLines(
                 store: store,

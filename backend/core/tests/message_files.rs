@@ -62,6 +62,7 @@ fn post(n: u64, content: u64) -> ChatPayload {
         height: None,
     };
     ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: i64::try_from(n).unwrap(),
         text: format!("message {n}"),
         reply_to: None,

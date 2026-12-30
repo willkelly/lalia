@@ -59,6 +59,10 @@ if(LALIA_WINDOWS_FILMS)
   target_compile_definitions(lalia_player PRIVATE NOMINMAX _USE_MATH_DEFINES
     LALIA_WINDOWS_FILMS LALIA_GST_PLUGINS="${modules}")
   target_link_libraries(lalia_player PRIVATE PkgConfig::GST PkgConfig::FILM rubberband)
+  add_library(film_sdk INTERFACE)
+  target_link_libraries(film_sdk INTERFACE PkgConfig::GST PkgConfig::FILM)
+  include("${player}/subtitles.cmake")
+  lalia_subtitles(lalia_player film_sdk)
 
   # Exercise the exported functions and feed with the bus on the EXE side.
   add_executable(player_dll_check dll_check.cc "${runner}/media_bus.cc")

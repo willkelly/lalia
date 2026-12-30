@@ -9,6 +9,7 @@
   pub field lalia_features::ChatItemData.author: lalia_proto::chat::AuthorId
   pub field lalia_features::ChatItemData.edited: bool
   pub field lalia_features::ChatItemData.files: Vec<lalia_proto::chat::AttachmentRef>
+  pub field lalia_features::ChatItemData.label: lalia_proto::chat::PostLabel
   pub field lalia_features::ChatItemData.mentions_me: bool
   pub field lalia_features::ChatItemData.newer: bool
   pub field lalia_features::ChatItemData.origin: Option<Box<lalia_proto::origin::Origin>>
@@ -22,6 +23,7 @@
   pub field lalia_features::ChatItemState.deleted: bool
   pub field lalia_features::ChatItemState.edit_mentions: Option<(i64, Vec<lalia_proto::ids::MemberId>)>
   pub field lalia_features::ChatItemState.edited: bool
+  pub field lalia_features::ChatItemState.label: lalia_proto::chat::PostLabel
   pub field lalia_features::ChatItemState.mentions: Option<Vec<lalia_proto::ids::MemberId>>
   pub field lalia_features::ChatItemState.origin: Option<Box<lalia_proto::origin::Origin>>
   pub field lalia_features::ChatItemState.poll: Option<crate::poll::PollView>
@@ -72,6 +74,7 @@
   pub field lalia_features::chat::ChatItemData.author: lalia_proto::chat::AuthorId
   pub field lalia_features::chat::ChatItemData.edited: bool
   pub field lalia_features::chat::ChatItemData.files: Vec<lalia_proto::chat::AttachmentRef>
+  pub field lalia_features::chat::ChatItemData.label: lalia_proto::chat::PostLabel
   pub field lalia_features::chat::ChatItemData.mentions_me: bool
   pub field lalia_features::chat::ChatItemData.newer: bool
   pub field lalia_features::chat::ChatItemData.origin: Option<Box<lalia_proto::origin::Origin>>
@@ -85,6 +88,7 @@
   pub field lalia_features::chat::ChatItemState.deleted: bool
   pub field lalia_features::chat::ChatItemState.edit_mentions: Option<(i64, Vec<lalia_proto::ids::MemberId>)>
   pub field lalia_features::chat::ChatItemState.edited: bool
+  pub field lalia_features::chat::ChatItemState.label: lalia_proto::chat::PostLabel
   pub field lalia_features::chat::ChatItemState.mentions: Option<Vec<lalia_proto::ids::MemberId>>
   pub field lalia_features::chat::ChatItemState.origin: Option<Box<lalia_proto::origin::Origin>>
   pub field lalia_features::chat::ChatItemState.poll: Option<crate::poll::PollView>
@@ -127,7 +131,7 @@
   variant lalia_features::ChatCommand::Delete { target: lalia_proto::chat::MessageRef, for_good: bool }
   variant lalia_features::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview>, origin: Option<Box<lalia_proto::origin::Changing>>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, base: Option<[u8; 32]> }
   variant lalia_features::ChatCommand::Mirror { text: String, origin: Box<lalia_proto::origin::Origin>, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: i64, quiet: bool }
-  variant lalia_features::ChatCommand::Post { text: String, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: Option<i64>, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, poll: Option<lalia_proto::chat::Poll> }
+  variant lalia_features::ChatCommand::Post { label: lalia_proto::chat::PostLabel, text: String, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: Option<i64>, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, poll: Option<lalia_proto::chat::Poll> }
   variant lalia_features::ChatCommand::React { target: lalia_proto::chat::MessageRef, emoji: String, desired: lalia_proto::chat::ReactionState }
   variant lalia_features::ChatCommand::Vote { target: lalia_proto::chat::MessageRef, choices: u32 }
   variant lalia_features::ChatRefuse::BadPoll
@@ -184,7 +188,7 @@
   variant lalia_features::chat::ChatCommand::Delete { target: lalia_proto::chat::MessageRef, for_good: bool }
   variant lalia_features::chat::ChatCommand::Edit { target: lalia_proto::chat::MessageRef, text: String, link_preview: Option<lalia_proto::chat::LinkPreview>, origin: Option<Box<lalia_proto::origin::Changing>>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, base: Option<[u8; 32]> }
   variant lalia_features::chat::ChatCommand::Mirror { text: String, origin: Box<lalia_proto::origin::Origin>, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: i64, quiet: bool }
-  variant lalia_features::chat::ChatCommand::Post { text: String, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: Option<i64>, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, poll: Option<lalia_proto::chat::Poll> }
+  variant lalia_features::chat::ChatCommand::Post { label: lalia_proto::chat::PostLabel, text: String, reply_to: Option<lalia_proto::chat::MessageRef>, requested_ms: Option<i64>, attachments: Option<Vec<lalia_proto::chat::AttachmentRef>>, link_preview: Option<lalia_proto::chat::LinkPreview>, mentioned_member_ids: Option<Vec<lalia_proto::ids::MemberId>>, poll: Option<lalia_proto::chat::Poll> }
   variant lalia_features::chat::ChatCommand::React { target: lalia_proto::chat::MessageRef, emoji: String, desired: lalia_proto::chat::ReactionState }
   variant lalia_features::chat::ChatCommand::Vote { target: lalia_proto::chat::MessageRef, choices: u32 }
   variant lalia_features::chat::ChatRefuse::BadPoll

@@ -228,13 +228,16 @@ class Channel : public PlayerSystem {
       reported_face_ = true;
     }
     source.fonts = fonts_;
-    static const auto lookup = [] {
-      auto* core = dlopen("liblalia_api.so", RTLD_NOW | RTLD_NOLOAD);
-      return core ? reinterpret_cast<decltype(&lalia_film_subtitles)>(
-                        dlsym(core, "lalia_film_subtitles"))
-                  : nullptr;
-    }();
-    if (source.session) source.lookup = lookup;
+    if (!source.session) return;
+    static auto* core = dlopen("liblalia_api.so", RTLD_NOW | RTLD_NOLOAD);
+    if (core) {
+      source.lookup = reinterpret_cast<decltype(source.lookup)>(
+          dlsym(core, "lalia_film_subtitles_through"));
+      source.file = reinterpret_cast<decltype(source.file)>(
+          dlsym(core, "lalia_subtitle_file"));
+      source.dvd = reinterpret_cast<decltype(source.dvd)>(
+          dlsym(core, "lalia_subtitle_dvd"));
+    }
   }
 #endif
 

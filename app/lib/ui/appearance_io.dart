@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'appearance_file.dart';
 import 'path.dart';
 
-Future<AppearanceFile> readAppearance(String path, {int? expectedSize}) async {
+Future<AppearanceFile> readAppearance(String path) async {
   if (pathProblem(path) case final why?) throw FormatException(why);
   if (await FileSystemEntity.type(path, followLinks: false) !=
       FileSystemEntityType.file) {
@@ -20,11 +20,7 @@ Future<AppearanceFile> readAppearance(String path, {int? expectedSize}) async {
       if (part.isEmpty) break;
       bytes.add(part);
     }
-    final source = AppearanceFile.read(lastName(path), bytes.takeBytes());
-    if (expectedSize != null && source.bytes.length != expectedSize) {
-      throw const FormatException('This saved copy has changed.');
-    }
-    return source;
+    return AppearanceFile.read(lastName(path), bytes.takeBytes());
   } finally {
     await file.close();
   }

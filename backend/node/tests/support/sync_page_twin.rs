@@ -209,6 +209,7 @@ impl Twin {
         let kind = tc.draw(gs::integers::<u8>().max_value(8));
         let payload = match kind {
             0..=2 => ChatPayload::Post {
+                label: Default::default(),
                 posted_time_ms,
                 text: format!("post {sequence}"),
                 reply_to: tc.draw(gs::booleans()).then_some(of),

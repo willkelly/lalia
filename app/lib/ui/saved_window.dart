@@ -9,7 +9,9 @@ class SavedWindow {
 
   // Compare placements, without encoding the entire imported file on each
   // incoming snapshot. Copies of the same layout share its immutable source.
-  static bool changed(UiState before, UiState after) {
+  static bool changed(UiState aState, UiState bState) {
+    final before = aState._kept, after = bState._kept;
+    if (before.spaces == after.spaces) return false;
     if (!before.spaces.any((sp) => sp.layout != null) &&
         !after.spaces.any((sp) => sp.layout != null)) {
       return false;
@@ -48,10 +50,11 @@ class SavedWindow {
   }
 
   static SavedWindow? capture(UiState state) {
-    if (!state.spaces.any((sp) => sp.layout != null)) return null;
+    final keptWindow = state._kept;
+    if (!keptWindow.spaces.any((sp) => sp.layout != null)) return null;
     final spaces = <Space>[];
     var active = 0;
-    for (final sp in state.spaces) {
+    for (final sp in keptWindow.spaces) {
       final local = Space()
         ..name = sp.name
         ..layout = sp.layout;
@@ -70,12 +73,20 @@ class SavedWindow {
         );
       }
       if (local.columns.isEmpty) continue;
-      if (sp == state.activeSpace) active = spaces.length;
+      if (sp == keptWindow.spaces[keptWindow.space]) active = spaces.length;
       local.first = min(sp.first, local.focus);
       spaces.add(local);
     }
     return SavedWindow._(spaces, active);
   }
+
+  // App 48 requires an exact set of keys at every level of the window.
+  // Keep overrides beside it. Number spaces after omitting transient pages.
+  Map<String, bool> get folds => {
+    for (final (i, sp) in _spaces.indexed)
+      if (sp.layout case final layout?)
+        for (final key in layout._toggled) '$i:$key': layout.folded(key),
+  };
 
   Map<String, Object?> get json => {
     'active': _active,
@@ -103,7 +114,7 @@ class SavedWindow {
 
   // Unknown fields may affect placement. Leave the whole saved window
   // alone if it cannot be read and written again without losing them.
-  static SavedWindow? read(Object? raw) {
+  static SavedWindow? read(Object? raw, {Object? folds}) {
     if (raw case {'active': int active, 'spaces': List<Object?> rows}
         when raw.length == 2 &&
             active >= 0 &&
@@ -134,9 +145,19 @@ class SavedWindow {
               return null;
             }
             try {
-              sp.layout = SharedLayout.read(
+              var layout = SharedLayout.read(
                 AppearanceFile.read('saved.lalia-layout', base64Decode(source)),
               ).._checkFixed();
+              if (folds is Map<String, Object?>) {
+                for (final c in layout.fixed) {
+                  final place = c.items.single;
+                  final folded = folds['${spaces.length}:${place.key}'];
+                  if (folded is bool && folded != place.collapsed) {
+                    layout = layout._toggle(place.key);
+                  }
+                }
+              }
+              sp.layout = layout;
             } on FormatException {
               return null;
             }
@@ -177,7 +198,7 @@ class SavedWindow {
                     return null;
                   }
                   stack.items.add(
-                    Item(chat ?? 'choose:${vacant++}')
+                    LayoutItem(chat ?? 'choose:${vacant++}')
                       ..slot = slot
                       ..weight = weight,
                   );
@@ -208,6 +229,7 @@ class SavedWindow {
     s
       ..spaces = [for (final sp in _spaces) sp.copy()]
       ..space = _active
+      ..trial = null
       .._previousLayout = null;
     for (final item in s.items) {
       if (!s.core.startsPrivateChats) _rememberDirect(s, item.chat);

@@ -12,6 +12,7 @@
   pub field lalia_release::Manifest.list: [u8; 32]
   pub field lalia_release::Manifest.number: u64
   pub field lalia_release::Manifest.version: String
+  pub field lalia_release::package::CommandWord.random_post: bool
   pub field lalia_release::package::Package.component: &'a [u8]
   pub field lalia_release::package::Package.interface: Interface
   pub field lalia_release::package::Package.name: &'a str
@@ -43,6 +44,7 @@
   variant lalia_release::Refused::TooLarge
   variant lalia_release::Refused::UnknownKey
   variant lalia_release::Refused::Version
+  variant lalia_release::package::Interface::Command(CommandWord)
   variant lalia_release::package::Interface::Dated { save: bool }
   variant lalia_release::package::Interface::Directory(Sources)
   variant lalia_release::package::Interface::Drawing
@@ -66,11 +68,13 @@ impl Clone for lalia_release::Manifest
 impl Clone for lalia_release::Refused
 impl Clone for lalia_release::Unreadable
 impl Clone for lalia_release::Versions
+impl Clone for lalia_release::package::CommandWord
 impl Clone for lalia_release::package::Interface
 impl Clone for lalia_release::package::Sources
 impl Copy for lalia_release::BadKeys
 impl Copy for lalia_release::Refused
 impl Copy for lalia_release::Unreadable
+impl Copy for lalia_release::package::CommandWord
 impl Copy for lalia_release::package::Interface
 impl Copy for lalia_release::package::Sources
 impl Debug for lalia_release::Answer
@@ -83,6 +87,7 @@ impl Debug for lalia_release::Manifest
 impl Debug for lalia_release::Refused
 impl Debug for lalia_release::Unreadable
 impl Debug for lalia_release::Versions
+impl Debug for lalia_release::package::CommandWord
 impl Debug for lalia_release::package::Interface
 impl Debug for lalia_release::package::Invalid
 impl Debug for lalia_release::package::Package
@@ -96,6 +101,7 @@ impl Eq for lalia_release::File
 impl Eq for lalia_release::Manifest
 impl Eq for lalia_release::Refused
 impl Eq for lalia_release::Unreadable
+impl Eq for lalia_release::package::CommandWord
 impl Eq for lalia_release::package::Interface
 impl Eq for lalia_release::package::Invalid
 impl Eq for lalia_release::package::Sources
@@ -111,6 +117,7 @@ impl PartialEq for lalia_release::File
 impl PartialEq for lalia_release::Manifest
 impl PartialEq for lalia_release::Refused
 impl PartialEq for lalia_release::Unreadable
+impl PartialEq for lalia_release::package::CommandWord
 impl PartialEq for lalia_release::package::Interface
 impl PartialEq for lalia_release::package::Invalid
 impl PartialEq for lalia_release::package::Sources
@@ -120,6 +127,7 @@ impl StructuralPartialEq for lalia_release::File
 impl StructuralPartialEq for lalia_release::Manifest
 impl StructuralPartialEq for lalia_release::Refused
 impl StructuralPartialEq for lalia_release::Unreadable
+impl StructuralPartialEq for lalia_release::package::CommandWord
 impl StructuralPartialEq for lalia_release::package::Interface
 impl StructuralPartialEq for lalia_release::package::Invalid
 impl StructuralPartialEq for lalia_release::package::Sources
@@ -149,6 +157,8 @@ pub lalia_release::Versions::fn mark_opened(self: &Self) -> io::Result<()>
 pub lalia_release::Versions::fn of(program: &Path) -> Option<Self>
 pub lalia_release::Versions::fn starter(self: &Self) -> PathBuf
 pub lalia_release::Versions::fn tidy(self: &Self) -> io::Result<fs::File>
+pub lalia_release::package::CommandWord::fn as_str(self: &Self) -> &str
+pub lalia_release::package::CommandWord::fn new(word: &str) -> Result<Self, Invalid>
 pub lalia_release::package::Interface::fn header(self: Self, publisher: &str, name: &str, component: &[u8]) -> Result<String, Invalid>
 pub lalia_release::package::Interface::fn open(self: Self, object: &[u8]) -> Result<Package<'_>, Invalid>
 pub lalia_release::package::Sources::fn channels(self: Self) -> Option<bool>
@@ -162,6 +172,7 @@ pub struct lalia_release::Keys
 pub struct lalia_release::Manifest
 pub struct lalia_release::Unreadable
 pub struct lalia_release::Versions
+pub struct lalia_release::package::CommandWord
 pub struct lalia_release::package::Package<'a>
 pub use lalia_release::Answer (= answer::Answer)
 pub use lalia_release::BadKeys (= keys::BadKeys)

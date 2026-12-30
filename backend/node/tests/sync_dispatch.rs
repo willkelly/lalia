@@ -358,6 +358,7 @@ fn rechecks(core: &CoreConfig, keys: &[(AudienceId, DeviceId)], size: u64) -> Ve
                 author: profile::fixture_author(device),
                 signed_time_ms: Some(stamp),
                 payload: encode(&ChatPayload::Post {
+                    label: Default::default(),
                     posted_time_ms: stamp,
                     text: format!("queued {stamp}"),
                     reply_to: None,

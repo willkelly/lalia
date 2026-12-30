@@ -238,7 +238,7 @@ void probe() {
   bool answered = false;
   auto* source = film->probe([&](bool ok) {
     check(ok && !answered && g_main_context_is_owner(context), "probe callback");
-    check(!std::memcmp(film->header, "************", 12), "complete header");
+    for (auto byte : film->header) check(byte == 42, "complete header");
     answered = true;
   });
   check(source && g_source_get_context(source) == context, "probe context");
@@ -304,10 +304,13 @@ int main() {
   g_setenv("GST_PLUGIN_SYSTEM_PATH_1_0", "", TRUE);
   static MediaBus bus([] {});
   const auto take = lalia_take_film_stream;
-  check(!lalia_player_start_windows(post, nullptr, ".", &bus), "missing take");
-  check(!lalia_player_start_windows(post, take, ".", nullptr), "missing bus");
-  check(lalia_player_start_windows(post, take, ".", &bus), "start");
-  check(!lalia_player_start_windows(post, take, ".", &bus), "only one loop");
+  check(!lalia_player_start_windows(post, nullptr, ".", &bus, nullptr),
+        "missing take");
+  check(!lalia_player_start_windows(post, take, ".", nullptr, nullptr),
+        "missing bus");
+  check(lalia_player_start_windows(post, take, ".", &bus, nullptr), "start");
+  check(!lalia_player_start_windows(post, take, ".", &bus, nullptr),
+        "only one loop");
   openings();
   probe();
   pulls();

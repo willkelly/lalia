@@ -40,8 +40,11 @@ struct Messenger : flutter::BinaryMessenger {
     events.emplace_back(bytes, bytes + size);
   }
   std::shared_ptr<Bytes> Ask(const std::string& method, Map args = {}) {
+    return AskValue(method, args.empty() ? nullptr : std::make_unique<V>(std::move(args)));
+  }
+  std::shared_ptr<Bytes> AskValue(const std::string& method, std::unique_ptr<V> args) {
     const auto request = methods.EncodeMethodCall(flutter::MethodCall<>(
-        method, args.empty() ? nullptr : std::make_unique<V>(std::move(args))));
+        method, std::move(args)));
     auto reply = std::make_shared<Bytes>();
     const bool stream = method == "listen" || method == "cancel";
     handlers.at(stream ? kEvents : "lalia/player")(
@@ -71,6 +74,13 @@ struct Feed {
             {V("height"), V(180)},
             {V("audio"), V("none")}};
   }
+  Map Listed(int64_t number) const {
+    return {{V("call"), V(number)},
+            {V("subtitle_texture"), V(reinterpret_cast<int64_t>(&feed))},
+            {V("subtitles"), V(1)},
+            {V("subtitle_1_playable"), V(true)},
+            {V("subtitle_1_language"), V("en")}};
+  }
 };
 
 Map Film(int id) {
@@ -98,7 +108,9 @@ int main() {
   const auto ok = *methods.EncodeSuccessEnvelope();
   const auto closed = *methods.EncodeErrorEnvelope("closed");
   Feed a, b, refused, late, reopened, invalid, queued, gone;
+  Feed overlay, lost, late_overlay, gone_overlay;
   std::shared_ptr<Bytes> pending;
+  std::vector<std::string> faces;
   {
     PlayerChannel channel(
         &dart, inbox, [&] { return ++wakes > 0; },
@@ -119,8 +131,17 @@ int main() {
           const auto* feed = textures.at(texture);
           feed->release(feed);
           textures.erase(texture);
-        });
+        },
+        [&](std::vector<std::string> files) { faces = std::move(files); });
 
+    Check(*dart.AskValue("readingFaces", std::make_unique<V>(
+              flutter::EncodableList{V(Bytes{0, 1, 2}), V(Bytes{3})})) == ok &&
+              faces == std::vector<std::string>{std::string("\0\1\2", 3), "\3"} &&
+              sent.empty(), "reading faces before core or player");
+    Check(*dart.AskValue("readingFaces", std::make_unique<V>(
+              flutter::EncodableList{V(Bytes{4}), V("bad")})) ==
+              *methods.EncodeErrorEnvelope("invalid") && faces.size() == 2,
+          "refuse the entire damaged set");
     Check(*dart.Ask("open", Film(1)) == closed, "listener required");
     Check(*dart.Ask("listen") == ok, "listen");
     Check(*dart.Ask("open", Film(1)) == Bytes{255}, "absent DLL");
@@ -154,6 +175,30 @@ int main() {
     Check(*one == *methods.EncodeSuccessEnvelope(&surface) && !two->empty() &&
               textures.at(next) == &a.feed && textures.at(next - 1) == &b.feed,
           "reply to the right open; expose only Flutter ids");
+
+    auto list = dart.Ask("subtitleTracks", {{V("player"), V(1)}});
+    auto tracks = overlay.Listed(number());
+    post(tracks);
+    channel.Receive();
+    tracks.erase(V("call"));
+    tracks[V("subtitle_texture")] = V(next);
+    const V choices(tracks);
+    Check(*list == *methods.EncodeSuccessEnvelope(&choices) &&
+              textures.at(next) == &overlay.feed &&
+              textures.at(next - 1) == &a.feed,
+          "separate subtitle texture and complete track metadata");
+    auto choose = dart.Ask("subtitle", {{V("player"), V(1)},
+                                        {V("track"), V(0)},
+                                        {V("stream"), V(31)},
+                                        {V("opening"), V(9)},
+                                        {V("file"), V(4)},
+                                        {V("offset_ms"), V(-100)}});
+    Check(sent.back().at(V("stream")) == V(31) &&
+              sent.back().at(V("offset_ms")) == V(-100),
+          "DVD stream and negative offset preserved");
+    post({{V("call"), V(number())}});
+    channel.Receive();
+    Check(*choose == ok, "subtitle choice has a void reply");
 
     for (int revision : {1, 2, 3, 2, 3}) {
       Map target{{V("player"), V(1)},
@@ -190,7 +235,8 @@ int main() {
           {V("kind"), V("playback")}});
     post(aligned);
     channel.Receive();
-    Check(*volume == ok && a.released == 1 && !b.released &&
+    Check(*volume == ok && a.released == 1 && overlay.released == 1 &&
+              !b.released &&
               dart.events.size() == 2,
           "failure ends only its own texture and events");
 
@@ -218,6 +264,14 @@ int main() {
     Check(*sound == *methods.EncodeErrorEnvelope("sound", "", &track),
           "preserve the failed track number");
     refuse_texture = true;
+    auto without = dart.Ask("subtitleTracks", {{V("player"), V(2)}});
+    post(lost.Listed(number()));
+    channel.Receive();
+    const V empty(Map{{V("subtitles"), V(0)},
+                      {V("subtitle_texture"), V(int64_t{-1})}});
+    Check(*without == *methods.EncodeSuccessEnvelope(&empty) &&
+              lost.released == 1 && !b.released && textures.size() == 1,
+          "a refused subtitle texture leaves the film open");
     auto failure = dart.Ask("open", Film(4));
     post(refused.Opened(number()));
     channel.Receive();
@@ -236,15 +290,20 @@ int main() {
     Check(*opening == closed && *close == ok && late.released == 1 &&
               textures.size() == 1,
           "late open cannot resurrect closed player");
+    auto waiting = dart.Ask("subtitleTracks", {{V("player"), V(2)}});
+    const auto listing = number();
     post({{V("event"), V("error")}, {V("player"), V(2)}});
     Check(*dart.Ask("cancel") == ok && b.released == 1 && textures.empty(),
           "cancel closes remaining player");
+    Check(*waiting == closed && post(late_overlay.Listed(listing)),
+          "a track reply arrives after close");
     dart.Ask("listen");
     auto again = dart.Ask("open", Film(2));
     post(reopened.Opened(number()));
     channel.Receive();
     Check(!again->empty() && textures.count(next) &&
-              textures.at(next) == &reopened.feed && dart.events.size() == 2,
+              textures.at(next) == &reopened.feed && dart.events.size() == 2 &&
+              textures.size() == 1 && late_overlay.released == 1,
           "a queued error cannot close a new player with the same id");
     auto asleep = dart.Ask("open", Film(3));
     const auto sleeping = number();
@@ -276,5 +335,7 @@ int main() {
   Check(*pending == closed && queued.released == 1 && dart.handlers.empty(),
         "window teardown");
   Check(!post(gone.Opened(99)) && gone.released == 1, "post after teardown");
+  Check(!post(gone_overlay.Listed(100)) && gone_overlay.released == 1,
+        "take the subtitle feed even if the window is gone");
   std::puts("Windows player channel: passed");
 }

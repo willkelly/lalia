@@ -355,6 +355,7 @@ fn bridge_edit(before: &[u8], after: &[u8]) {
         ..Default::default()
     };
     let post = ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: 1,
         text: "post".into(),
         reply_to: None,

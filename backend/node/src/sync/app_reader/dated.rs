@@ -277,6 +277,11 @@ impl Node {
 }
 
 impl Calendar {
+    pub fn in_lane(mut self, lane: ReadLane) -> Self {
+        self.view = self.view.in_lane(lane);
+        self
+    }
+
     pub fn revision(&self) -> Result<u64> {
         self.view.revision()
     }

@@ -68,6 +68,7 @@ ONLY_EXTERNAL_DEPS: Dict[str, Set[str]] = {
 ALLOWED_TIMER_MODULES: Tuple[str, ...] = (
     # Print House progress every ten minutes. No share or transfer waits on it.
     "backend/api/src/api/house/report_timer.rs",
+    "backend/api/src/api/packages/dialog/runner/startup_timer.rs",  # Expire a blocked worker's startup turn.
     "backend/core/src/worker_timer.rs",
     "backend/node/src/link_timer.rs",
     # The service at sign-in is outside of our protocol, so nothing else ends a silence.
@@ -912,6 +913,14 @@ def render_rustdoc_surface(doc: dict) -> List[str]:
     return sorted(lines)
 
 
+def snapshot_problems(folder: Path, expected: Set[str]) -> List[str]:
+    saved = {p.name for p in folder.glob("*.api.txt") if p.is_file()}
+    return [
+        *(f"  FAIL missing snapshot: {folder / name}" for name in sorted(expected - saved)),
+        *(f"  FAIL unexpected snapshot: {folder / name}" for name in sorted(saved - expected)),
+    ]
+
+
 def check_b_public_surface(
     manifest_path: Path,
     crates: Sequence[CrateInfo],
@@ -923,6 +932,7 @@ def check_b_public_surface(
     ok = True
     env = os.environ.copy()
     env["RUSTC_BOOTSTRAP"] = "1"
+    expected: Set[str] = set()
 
     for cr in crates:
         if not cr.has_lib:
@@ -932,6 +942,8 @@ def check_b_public_surface(
             configs.append(("test-support", ["--features", "test-support"]))
 
         for cfg_name, extra_args in configs:
+            name = f"{cr.name}.{cfg_name}.api.txt"
+            expected.add(name)
             cmd = [
                 "cargo", "rustdoc",
                 "--offline",
@@ -963,7 +975,7 @@ def check_b_public_surface(
             rendered = "\n".join(surface) + "\n"
 
             if snapshot_dir is not None:
-                snap_file = snapshot_dir / f"{cr.name}.{cfg_name}.api.txt"
+                snap_file = snapshot_dir / name
                 if update_snapshots:
                     snapshot_dir.mkdir(parents=True, exist_ok=True)
                     snap_file.write_text(rendered, encoding="utf-8")
@@ -987,13 +999,13 @@ def check_b_public_surface(
                             lines.append(f"    ... ({len(diff) - 40} more diff lines)")
                     else:
                         lines.append(f"  PASS {cr.name} ({cfg_name}): {len(surface)} public items match snapshot")
-                else:
-                    lines.append(
-                        f"  INFO {cr.name} ({cfg_name}): {len(surface)} public items (no saved snapshot at {snap_file})"
-                    )
             else:
                 lines.append(f"  PASS {cr.name} ({cfg_name}): {len(surface)} public items compiled & extracted")
 
+    if snapshot_dir is not None:
+        problems = snapshot_problems(snapshot_dir, expected)
+        lines.extend(problems)
+        ok = ok and not problems
     return ok, lines
 
 

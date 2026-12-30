@@ -197,8 +197,15 @@ impl Node {
 
     /// Wait until requests are judged by all that is saved now.
     pub async fn files_loaded(&self) -> Result<()> {
-        self.files_until(|| Ok(*self.files.rows() == self.file_table()?))
-            .await
+        self.files_until(|| {
+            // Two changes can cancel while the driver is about to show the
+            // first. At startup both revisions can be zero before the read.
+            let (shown, rows) = self.files.shown();
+            let state = self.running();
+            let saved = *state.store.watch_files().borrow();
+            Ok(shown >= saved && *rows == state.store.files()?)
+        })
+        .await
     }
 
     /// Wait until the files say so. A closed node says nothing any more.
@@ -218,9 +225,15 @@ impl Node {
         self.files_until(|| Ok(self.files.is_linked(peer))).await
     }
 
+    /// The last Link has gone, with all its file questions.
+    pub async fn files_unlinked(&self, peer: DeviceId) -> Result<()> {
+        self.files_until(|| Ok(!self.files.is_linked(peer))).await
+    }
+
     /// What the files still do by themselves.
     pub fn files_move(&self) -> Option<&'static str> {
-        let loaded = || *self.files.rows() == self.running().store.files().expect("the table");
+        // A stopped database can rest with matching rows but an older revision.
+        let loaded = || *self.files.shown().1 == self.running().store.files().expect("the table");
         self.files
             .moves()
             .or_else(|| (!loaded()).then_some("the table of files"))

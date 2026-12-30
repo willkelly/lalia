@@ -20,6 +20,7 @@ pub fn pages(
 
 pub fn post(text: String, reply_to: Option<MessageRef>) -> ChatPayload {
     ChatPayload::Post {
+        label: Default::default(),
         text,
         reply_to,
         posted_time_ms: 1,
@@ -40,6 +41,7 @@ pub fn request(
 ) -> CommandRequest<ChatCommand> {
     let command = match payload {
         ChatPayload::Post {
+            label,
             text,
             reply_to,
             posted_time_ms,
@@ -51,6 +53,7 @@ pub fn request(
             count: _,
             poll,
         } => ChatCommand::Post {
+            label,
             text,
             reply_to,
             requested_ms: Some(posted_time_ms),

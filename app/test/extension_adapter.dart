@@ -17,6 +17,7 @@ import 'support/quiet_bridge.dart';
 import 'support/until.dart';
 
 const _copy = ExtensionCopyDto(
+  requestsPost: false,
   name: 'film-club',
   publisher: 'Ada',
   digest: 'digest',
@@ -44,13 +45,32 @@ FileDto _saved({int part = 0, String hash = '01', String path = '/a'}) =>
     );
 
 class ExtensionBridge extends QuietBridge {
+  final submissions = <ExtensionSubmissionDto>[];
+  final replies = <Completer<ExtensionAnswerDto?>>[];
+
+  @override
+  Future<ExtensionAnswerDto?> crateApiExtensionWindowSubmitExtensionCommand({
+    required BigInt sessionId,
+    required ExtensionSubmissionDto request,
+  }) async {
+    submissions.add(request);
+    if (request.argument == null) return null;
+    final reply = Completer<ExtensionAnswerDto?>();
+    replies.add(reply);
+    return reply.future;
+  }
+
   var omitFiles = false;
   var omitRows = false;
   OutsideDto? outside;
   ExtensionRunDto? extensionRun;
+  List<ExtensionFrameDto>? frames;
+  final otherCopies = <ExtensionCopyDto>[];
+  final paneViews = <String, (BigInt, ExtensionViewDto?)>{};
   ExtensionChoicesDto? savedChoices;
   Uint8List? preferences;
   final resumed = <String>[];
+  final visibility = <(BigInt, List<String>)>[];
   @override
   Future<Uint8List?> crateApiDoLoadAppSettings({
     required BigInt sessionId,
@@ -65,14 +85,17 @@ class ExtensionBridge extends QuietBridge {
   @override
   Future<void> crateApiExtensionWindowResumeExtension({
     required BigInt sessionId,
-    required String key,
+    required BigInt exposure,
+    required List<String> keys,
   }) async {
-    resumed.add(key);
+    visibility.add((exposure, keys));
+    resumed.addAll(keys);
   }
 
   ExtensionCopyDto incoming = _copy;
   final views = <(BigInt, ExtensionViewDto?)>[];
   final actions = <ExtensionActionDto>[];
+  final recipients = <(String, BigInt)>[];
   final selections = <ExtensionDirectoryPressDto>[];
   final calendarPresses = <ExtensionCalendarPressDto>[];
   Completer<void>? calendarReply;
@@ -98,8 +121,15 @@ class ExtensionBridge extends QuietBridge {
     required BigInt exposure,
     ExtensionViewDto? view,
   }) async {
-    expect(key, installed!.pane);
-    if (view != null) expect(instance, extensionRun!.instance);
+    if (view != null) {
+      if (frames == null) {
+        expect(key, installed!.pane);
+        expect(instance, extensionRun!.instance);
+      } else {
+        expect(frames!.any((f) => f.instance == instance), isTrue);
+      }
+    }
+    paneViews[key] = (exposure, view);
     views.add((exposure, view));
   }
 
@@ -139,8 +169,11 @@ class ExtensionBridge extends QuietBridge {
     required String key,
     required ExtensionActionDto action,
   }) async {
-    expect(key, installed!.pane);
-    expect(instance, extensionRun!.instance);
+    if (frames == null) {
+      expect(key, installed!.pane);
+      expect(instance, extensionRun!.instance);
+    }
+    recipients.add((key, instance));
     actions.add(action);
     if (actionFailure case final failure?) throw failure;
   }
@@ -170,6 +203,8 @@ class ExtensionBridge extends QuietBridge {
   @override
   void crateApiVoiceDoLeaveVoice({required BigInt sessionId}) {}
 
+  Uint8List? commandPackage;
+
   void show(int revision, [FileDto? first, FileDto? second]) {
     final parts = [?first, ?second];
     files
@@ -188,6 +223,7 @@ class ExtensionBridge extends QuietBridge {
       mine: false,
       body: BodyDto(
         chat: ChatBodyDto(
+          commandPackage: commandPackage,
           canErase: false,
           text: 'revision $revision',
           outside: outside,
@@ -217,7 +253,16 @@ class ExtensionBridge extends QuietBridge {
     if (f == null) return null;
     return SessionFrameDto(
       number: f.number,
-      extensionRun: extensionRun,
+      extensionRuns:
+          frames ??
+          [
+            if (extensionRun case final run?)
+              ExtensionFrameDto(
+                instance: run.instance,
+                revision: f.number,
+                run: run,
+              ),
+          ],
       showNumber: f.showNumber,
       stateRev: f.stateRev,
       mentionHistory: f.mentionHistory,
@@ -292,20 +337,30 @@ class ExtensionBridge extends QuietBridge {
   }
 
   @override
-  Future<ExtensionSettingsDto?> crateApiExtensionWindowReviewExtensionSettings({
+  Future<List<ExtensionSlotDto>> crateApiExtensionWindowExtensionLibrary({
     required BigInt sessionId,
     required BigInt panel,
+  }) async => [
+    for (final copy in [?installed, ...otherCopies])
+      ExtensionSlotDto(name: copy.name, state: .ready, installed: copy),
+  ];
+
+  @override
+  Future<ExtensionSettingsDto> crateApiExtensionWindowSelectExtensionSettings({
+    required BigInt sessionId,
+    required BigInt panel,
+    required ExtensionCopyDto copy,
   }) async {
-    final copy = installed;
-    return copy == null
-        ? null
-        : ExtensionSettingsDto(
-            installed: copy,
-            choices:
-                savedChoices ??
-                (extensionRun?.copy == copy ? extensionRun?.choices : null),
-            decision: panel + BigInt.from(20),
-          );
+    if (installed != copy && !otherCopies.contains(copy)) {
+      throw ExtensionFailureDto.unavailable;
+    }
+    return ExtensionSettingsDto(
+      installed: copy,
+      choices:
+          savedChoices ??
+          (extensionRun?.copy == copy ? extensionRun?.choices : null),
+      decision: panel + BigInt.from(20),
+    );
   }
 
   @override
@@ -429,6 +484,67 @@ void main() {
     );
   }
 
+  test('turning off a newer highlight leaves the earlier mark live', () async {
+    const other = ExtensionCopyDto(
+      requestsPost: false,
+      name: 'books',
+      publisher: 'Mira',
+      digest: 'books',
+      bytes: 10,
+    );
+    ExtensionFrameDto mark(ExtensionCopyDto copy, BigInt id) =>
+        ExtensionFrameDto(
+          instance: id,
+          revision: BigInt.one,
+          run: ExtensionRunDto(
+            instance: id,
+            grant: id,
+            copy: copy,
+            choices: noAccess.edit(
+              channel: quietChat,
+              read: true,
+              mark: true,
+              on: true,
+            ),
+            phase: .on_,
+            marked: [_post.id],
+          ),
+        );
+    bridge.installed = _copy;
+    bridge.otherCopies.add(other);
+    bridge.frames = [mark(_copy, BigInt.one), mark(other, BigInt.two)];
+    bridge.show(2, _saved());
+    await refresh(2);
+    final row = store.state.core.rows.single;
+    expect(store.markedBy(row), '${_copy.name}, books');
+    store.dispatch(const OpenSettings());
+    store.dispatch(const OpenExtensionSettings());
+    await inspected();
+    final slots = (dialog().page as ExtensionLibrary).slots;
+    expect(slots.map((s) => s.installed), [_copy, other]);
+    final choose = ChooseExtension(dialog().request, slots.last);
+    store.dispatch(choose);
+    await inspected();
+    expect(dialog().copy, other);
+    press(ExtensionAction.turnOff);
+    expect(store.markedBy(row), _copy.name);
+    await until(store, (_) => dialog().page is InstalledExtension);
+    expect(store.runFor(other)?.phase, ExtensionPhaseDto.off);
+    expect(store.runFor(_copy)?.phase, ExtensionPhaseDto.on_);
+    bridge.frames = [
+      for (final f in bridge.frames!)
+        ExtensionFrameDto(instance: f.instance, revision: f.revision),
+    ];
+    bridge.show(3, _saved());
+    await refresh(3);
+    expect(store.markedBy(store.state.core.rows.single), _copy.name);
+    bridge.frames = [bridge.frames!.first];
+    bridge.show(4, _saved());
+    await refresh(4);
+    expect(store.runFor(other), isNull);
+    expect(store.markedBy(store.state.core.rows.single), _copy.name);
+  });
+
   test('Look again follows the saved use across a delta frame', () async {
     await invalid();
     final other = _saved(part: 1, hash: '02', path: '/b');
@@ -457,6 +573,7 @@ void main() {
 
       bridge
         ..installed = const ExtensionCopyDto(
+          requestsPost: false,
           name: 'film-club',
           publisher: 'Ada',
           digest: 'replacement',
@@ -464,9 +581,11 @@ void main() {
         )
         ..previous = _copy
         ..extensionRun = ExtensionRunDto(
+          grant: BigInt.one,
           instance: BigInt.one,
           copy: bridge.installed!,
           choices: ExtensionChoicesDto(
+            postAnswer: false,
             spaceMb: 50,
             on_: true,
             channel: quietChat,
@@ -511,6 +630,7 @@ void main() {
     expect(
       (first.page as IncomingExtension).choices,
       ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: false,
         channel: quietChat,
@@ -524,6 +644,7 @@ void main() {
       ChooseExtensionRights(
         first.request,
         ExtensionChoicesDto(
+          postAnswer: false,
           spaceMb: 50,
           on_: false,
           channel: films,
@@ -541,6 +662,7 @@ void main() {
     expect(
       bridge.installations.single,
       ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: false,
         channel: films,
@@ -564,6 +686,7 @@ void main() {
     expect(
       (dialog().page as IncomingExtension).choices,
       ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: false,
         channel: films,
@@ -580,6 +703,7 @@ void main() {
     final edit = ChooseExtensionRights(
       dialog().request,
       ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: false,
         channel: quietChat,
@@ -594,6 +718,7 @@ void main() {
     expect(
       bridge.changes.single,
       ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: false,
         channel: quietChat,
@@ -611,6 +736,7 @@ void main() {
     () async {
       bridge
         ..incoming = ExtensionCopyDto(
+          requestsPost: false,
           name: 'list',
           publisher: 'Ada',
           digest: 'checked',
@@ -653,9 +779,84 @@ void main() {
     },
   );
 
+  test('raising the limit preserves a waiting pane and its grant', () async {
+    final copy = ExtensionCopyDto(
+      requestsPost: false,
+      name: 'tasks',
+      publisher: 'Ada',
+      digest: 'checked',
+      bytes: 42,
+      pane: 'extension:${'a' * 64}:tasks:home',
+    );
+    var saved = noAccess.edit(channel: quietChat, pane: true, on: true);
+    bridge.installed = copy;
+    for (final phase in [
+      ExtensionPhaseDto.waitingOpen,
+      ExtensionPhaseDto.waitingCapacity,
+    ]) {
+      final revision = bridge.changes.length + 2;
+      bridge
+        ..extensionRun = ExtensionRunDto(
+          grant: BigInt.one,
+          instance: BigInt.two,
+          copy: copy,
+          choices: saved,
+          phase: phase,
+          marked: const [],
+        )
+        ..show(revision, _saved());
+      await refresh(revision);
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenExtensionSettings());
+      await inspected();
+      saved = saved.edit(spaceMb: saved.spaceMb + 10);
+      store.dispatch(ChooseExtensionRights(dialog().request, saved));
+      press(.save);
+      await until(store, (_) => dialog().page is InstalledExtension);
+      expect(bridge.changes.last.on_, isTrue, reason: phase.name);
+      expect(bridge.changes.last, saved);
+      expect(store.runFor(copy)?.grant, BigInt.one);
+      expect(store.runFor(copy)?.phase, phase);
+      expect(bridge.switches, isEmpty);
+      press(.close);
+    }
+  });
+
+  test('a command gets only a separately chosen submission right', () async {
+    bridge
+      ..incoming = const ExtensionCopyDto(
+        requestsPost: false,
+        name: 'metric',
+        publisher: 'Ada',
+        digest: 'checked',
+        bytes: 42,
+        command: 'units',
+      )
+      ..show(2, _saved());
+    await refresh(2);
+    store.reviewExtension(store.state.core.fileUses!.single);
+    await inspected();
+    final initial = (dialog().page as IncomingExtension).choices!;
+    expect(initial, commandAccess(quietChat));
+    press(.installOn);
+    expect(bridge.installations, isEmpty);
+    final granted = initial.edit(submit: true);
+    expect(granted.chooseChannel('new').enabled, isFalse);
+    expect(granted.edit(read: true).valid, isFalse);
+    expect(granted.edit(spaceMb: 1).valid, isFalse);
+    store.dispatch(ChooseExtensionRights(dialog().request, granted));
+    press(.installOn);
+    await bridge.checking.future;
+    expect(bridge.installations.single, granted.edit(on: true));
+    expect(bridge.submissions, isEmpty);
+    bridge.answerCheck.complete(bridge.incoming);
+    await until(store, (_) => dialog().page is! CheckingExtension);
+  });
+
   test('a pane asks only for pane access and accepts a refusal', () async {
     bridge
       ..incoming = ExtensionCopyDto(
+        requestsPost: false,
         name: 'list',
         publisher: 'Ada',
         digest: 'checked',
@@ -669,6 +870,7 @@ void main() {
     expect(
       (dialog().page as IncomingExtension).choices,
       ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: false,
         channel: quietChat,
@@ -681,6 +883,7 @@ void main() {
       ChooseExtensionRights(
         dialog().request,
         ExtensionChoicesDto(
+          postAnswer: false,
           spaceMb: 50,
           on_: false,
           channel: quietChat,
@@ -695,6 +898,7 @@ void main() {
     expect(
       bridge.installations.single,
       ExtensionChoicesDto(
+        postAnswer: false,
         spaceMb: 50,
         on_: false,
         channel: quietChat,
@@ -711,9 +915,11 @@ void main() {
   test('removing a different slot keeps the current mark', () async {
     bridge
       ..extensionRun = ExtensionRunDto(
+        grant: BigInt.one,
         instance: BigInt.one,
         copy: _copy,
         choices: ExtensionChoicesDto(
+          postAnswer: false,
           spaceMb: 50,
           on_: true,
           channel: quietChat,
@@ -730,6 +936,7 @@ void main() {
     expect(store.markedBy(row), _copy.name);
     for (final copy in [
       const ExtensionCopyDto(
+        requestsPost: false,
         name: 'another',
         publisher: 'Ada',
         digest: 'other',
@@ -756,9 +963,11 @@ void main() {
     'a mark follows the checked text and never crosses a local Off',
     () async {
       ExtensionRunDto run(int instance) => ExtensionRunDto(
+        grant: BigInt.from(instance),
         instance: BigInt.from(instance),
         copy: _copy,
         choices: ExtensionChoicesDto(
+          postAnswer: false,
           spaceMb: 50,
           on_: true,
           channel: quietChat,
@@ -853,6 +1062,7 @@ void main() {
         ChooseExtensionRights(
           dialog().request,
           ExtensionChoicesDto(
+            postAnswer: false,
             spaceMb: 50,
             on_: false,
             channel: quietChat,
@@ -891,6 +1101,7 @@ void main() {
       expect(store.extensionRun?.choices.mark, isTrue);
       bridge
         ..extensionRun = ExtensionRunDto(
+          grant: BigInt.from(4),
           instance: BigInt.from(4),
           copy: _copy,
           choices: run(4).choices,

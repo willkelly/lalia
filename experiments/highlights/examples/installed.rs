@@ -1,9 +1,55 @@
-//! Disposable stand-in for the Linux download. No profile or app API.
-#[cfg(not(target_os = "linux"))]
+//! Disposable stand-in for the installed host. No profile or app API.
+#[cfg(not(unix))]
 fn main() {}
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+#[path = "../src/probes.rs"]
+mod probes;
+
+#[cfg(target_os = "macos")]
+fn control() {
+    use std::ffi::CString;
+    use std::io;
+    use std::net::{Ipv4Addr, TcpListener};
+    let exe = std::env::current_exe().unwrap();
+    let worker = exe
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("Helpers/lalia-highlight-worker");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let checks = probes::attempts(
+        &std::env::current_dir().unwrap(),
+        listener.local_addr().unwrap().port(),
+        &CString::new(worker.as_os_str().as_encoded_bytes()).unwrap(),
+    );
+    assert!(checks.iter().all(Result::is_ok), "{checks:?}");
+    assert!(listener.accept().is_ok());
+    for i in 0..4 {
+        let mut results = std::array::from_fn(|_| Err(io::Error::from_raw_os_error(libc::EPERM)));
+        assert!(probes::denied(&results));
+        for fault in [
+            Ok(()),
+            Err(io::Error::other("skipped")),
+            Err(io::Error::from_raw_os_error(libc::ENOENT)),
+        ] {
+            results[i] = fault;
+            assert!(!probes::denied(&results), "check {i}");
+        }
+    }
+}
+
+#[cfg(unix)]
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "control")
+    {
+        return control();
+    }
     println!("Trial ready.");
     match check() {
         Ok(()) => println!("Highlight received."),
@@ -12,7 +58,7 @@ fn main() {
     println!("Trial finished.");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn check() -> Result<(), &'static str> {
     use lalia_highlight_desktop::Installed;
     use std::io::{self, Read, Write};

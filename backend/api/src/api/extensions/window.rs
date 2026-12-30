@@ -1,9 +1,12 @@
 //! A window holds the session's dialog until explicit dismissal or shutdown.
+use super::super::extension_window::{ExtensionAnswerDto, ExtensionSubmissionDto};
 use super::super::extension_window::{
     ExtensionChoicesDto, ExtensionCopyDto, ExtensionFailureDto as Failure, ExtensionPhaseDto,
     ExtensionRemovalDto, ExtensionReviewDto, ExtensionRunDto, ExtensionSettingsDto,
 };
-use super::super::extension_window::{ExtensionDamageDto, ExtensionDiscardDto};
+use super::super::extension_window::{
+    ExtensionDamageDto, ExtensionDiscardDto, ExtensionSlotDto, ExtensionSlotStateDto,
+};
 use super::{
     ChangeError, Damage, Details, FileDto, Panel, Proposal, Review, Slot, get_session, live,
 };
@@ -23,6 +26,12 @@ impl From<Details> for ExtensionCopyDto {
     fn from(copy: Details) -> Self {
         Self {
             pane: copy.pane,
+            requests_post: matches!(copy.interface, Interface::Command(word) if word.random_post),
+            command: if let Interface::Command(word) = copy.interface {
+                Some(word.as_str().to_owned())
+            } else {
+                None
+            },
             dated: if let Interface::Dated { save } = copy.interface {
                 Some(super::super::extension_window::ExtensionDatedAccessDto { read: true, save })
             } else {
@@ -31,6 +40,7 @@ impl From<Details> for ExtensionCopyDto {
             sources: match copy.interface {
                 Interface::Directory(sources) => Some(sources.into()),
                 Interface::Highlight
+                | Interface::Command(_)
                 | Interface::Drawing
                 | Interface::Dated { .. }
                 | Interface::Reducing
@@ -173,19 +183,58 @@ pub(in crate::api) fn removal(
     })
 }
 
-pub(in crate::api) fn damaged(session: u64, id: u64) -> Result<ExtensionDiscardDto, Failure> {
+impl From<Damage> for ExtensionDamageDto {
+    fn from(damage: Damage) -> Self {
+        match damage {
+            Damage::Invalid => Self::Invalid,
+            Damage::WrongSlot => Self::WrongName,
+            Damage::TooLarge => Self::TooLarge,
+            Damage::Unreadable => Self::Unreadable,
+        }
+    }
+}
+
+pub(in crate::api) fn library(session: u64, id: u64) -> Result<Vec<ExtensionSlotDto>, Failure> {
+    let slots = handle(session, id)
+        .library()
+        .map_err(|_| Failure::Unavailable)?;
+    Ok(slots
+        .into_iter()
+        .map(|slot| match slot {
+            Slot::Installed(copy) => ExtensionSlotDto {
+                name: copy.name.clone(),
+                state: ExtensionSlotStateDto::Ready,
+                installed: Some(copy.into()),
+                damage: None,
+            },
+            Slot::Damaged { name, reason } => ExtensionSlotDto {
+                name,
+                state: ExtensionSlotStateDto::Damaged,
+                installed: None,
+                damage: Some(reason.into()),
+            },
+            Slot::Unavailable(name) => ExtensionSlotDto {
+                name,
+                state: ExtensionSlotStateDto::Unavailable,
+                installed: None,
+                damage: None,
+            },
+        })
+        .collect())
+}
+
+pub(in crate::api) fn damaged(
+    session: u64,
+    id: u64,
+    selected: Option<&str>,
+) -> Result<ExtensionDiscardDto, Failure> {
     let decision = next()?;
     let removal = handle(session, id)
-        .with(|dialog, _| dialog.review_damage(decision))
+        .with(|dialog, _| dialog.review_damage(decision, selected))
         .map_err(|_| Failure::Unavailable)?;
     Ok(ExtensionDiscardDto {
         name: removal.name,
-        reason: match removal.reason {
-            Damage::Invalid => ExtensionDamageDto::Invalid,
-            Damage::WrongSlot => ExtensionDamageDto::WrongName,
-            Damage::TooLarge => ExtensionDamageDto::TooLarge,
-            Damage::Unreadable => ExtensionDamageDto::Unreadable,
-        },
+        reason: removal.reason.into(),
         decision,
     })
 }
@@ -214,9 +263,10 @@ pub(in crate::api) fn confirm(
 fn failure(error: ChangeError) -> Failure {
     match error {
         ChangeError::Worker(Preparation::Missing) => Failure::WorkerMissing,
-        ChangeError::Worker(Preparation::Refused(_)) | ChangeError::Check(_) => {
-            Failure::Unavailable
-        }
+        ChangeError::Worker(
+            Preparation::Refused(_) | Preparation::Late | Preparation::Cancelled,
+        )
+        | ChangeError::Check(_) => Failure::Unavailable,
         ChangeError::Refused(_) => Failure::Changed,
         ChangeError::Uncertain(_) => Failure::Uncertain,
     }
@@ -229,13 +279,21 @@ impl From<RunStatus<String>> for ExtensionRunDto {
             Phase::On => ExtensionPhaseDto::On,
             Phase::Stopping => ExtensionPhaseDto::Stopping,
             Phase::Off => ExtensionPhaseDto::Off,
+            Phase::WaitingOpen => ExtensionPhaseDto::WaitingOpen,
+            Phase::WaitingCapacity => ExtensionPhaseDto::WaitingCapacity,
             Phase::Failed(_) => ExtensionPhaseDto::Failed,
         };
         let reason = match run.phase {
             Phase::Failed(why) => Some(why),
-            Phase::Starting | Phase::On | Phase::Stopping | Phase::Off => None,
+            Phase::Starting
+            | Phase::On
+            | Phase::Stopping
+            | Phase::Off
+            | Phase::WaitingOpen
+            | Phase::WaitingCapacity => None,
         };
         Self {
+            grant: run.grant,
             instance: run.instance,
             copy: run.copy.into(),
             phase,
@@ -247,15 +305,44 @@ impl From<RunStatus<String>> for ExtensionRunDto {
                 mark: run.rights.mark,
                 pane: run.rights.pane,
                 dated: run.rights.dated,
+                submit: run.rights.submit,
+                post_answer: run.rights.post_answer,
                 sources: run.rights.sources,
                 space_mb: u32::try_from(run.limits.bytes / lalia_node::sync::app_writer::MB)
                     .unwrap(),
-                on: matches!(run.phase, Phase::Starting | Phase::On),
+                on: run.phase.enabled(),
             },
             marked: run.marks,
             drawing: run.drawing,
         }
     }
+}
+
+pub(in crate::api) async fn submit(
+    session: u64,
+    request: ExtensionSubmissionDto,
+) -> Result<Option<ExtensionAnswerDto>, Failure> {
+    let rt = get_session(session).map_err(|_| Failure::Unavailable)?;
+    live(&rt).map_err(|_| Failure::Unavailable)?;
+    let controls = rt.extensions.as_ref().ok_or(Failure::Unavailable)?;
+    let (runs, _) = controls.runner.snapshot();
+    let run = runs
+        .into_iter()
+        .find(|run| {
+            run.copy.name == request.copy.name
+                && ExtensionCopyDto::from(run.copy.clone()) == request.copy
+        })
+        .ok_or(Failure::Changed)?;
+    let chat = run.chat.ok_or(Failure::Changed)?;
+    if request.channel != hex::encode(chat.as_bytes())
+        || request.argument.is_some()
+            && (controls.recovering() || !rt.show_tx.borrow().looking_at.contains(&chat))
+    {
+        return Err(Failure::Changed);
+    }
+    let answer = run.submit(&controls.runner, &rt.node, request).await?;
+    live(&rt).map_err(|_| Failure::Unavailable)?;
+    Ok(answer)
 }
 
 pub(in crate::api) fn pane(
@@ -266,8 +353,7 @@ pub(in crate::api) fn pane(
     live(&rt).map_err(|_| Failure::Unavailable)?;
     rt.extensions
         .as_ref()
-        .and_then(|controls| controls.runner.current())
-        .filter(|run| run.copy.pane.as_deref() == Some(key))
+        .and_then(|controls| controls.runner.pane(key))
         .ok_or(Failure::Changed)
 }
 
@@ -290,9 +376,10 @@ pub(in crate::api) fn settings(session: u64, id: u64) -> Result<u64, Failure> {
 pub(in crate::api) fn review_settings(
     session: u64,
     id: u64,
+    selected: Option<&ExtensionCopyDto>,
 ) -> Result<Option<ExtensionSettingsDto>, Failure> {
     handle(session, id)
-        .review_settings()
+        .review_settings(selected)
         .map_err(|_| Failure::Unavailable)
 }
 
@@ -303,8 +390,7 @@ pub(in crate::api) fn change(
     choices: ExtensionChoicesDto,
 ) -> Result<(), Failure> {
     handle(session, id)
-        .edit_rights(decision, choices)
-        .map(drop)
+        .change(decision, choices)
         .map_err(failure)
 }
 

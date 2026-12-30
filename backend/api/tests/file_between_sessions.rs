@@ -175,6 +175,81 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     assert_eq!(rows.len(), 1, "the first message is gone: {rows:?}");
     assert_eq!(rows[0].bytes, Bytes::Here);
 
+    // The size limit is enforced before the core returns any bytes.
+    assert_eq!(
+        wait(do_posted_bytes(b, key.clone(), saved.file)).unwrap(),
+        None
+    );
+    let mut layout =
+        br#"{"arrangement":"strip","columns":[{"items":[{"part":"current-chat"}]}]}"#.to_vec();
+    layout.resize(64 * 1024, b' ');
+    let path = sub("example.lalia-layout");
+    fs::write(&path, &layout).unwrap();
+    let chat = key.chat_id_hex.clone();
+    let draft = choose_file(a, chat.clone(), path, false).unwrap().unwrap();
+    let file = draft.file.clone();
+    let posted = do_send_post(
+        a,
+        chat.clone(),
+        "layout".into(),
+        String::new(),
+        None,
+        looked(a, vec![draft]).unwrap(),
+    )
+    .unwrap();
+    let post = FileKeyDto {
+        item: posted.item.unwrap(),
+        ..key.clone()
+    };
+    let read = |sid, key, file| wait(do_posted_bytes(sid, key, file)).unwrap();
+    assert_eq!(read(a, post.clone(), file.clone()).as_ref(), Some(&layout));
+    let saved = frames.save(&post, &sub("Lalia"));
+    // Bytes in the store still belong to the post even if the user
+    // edited the downloaded copy to another file of exactly that size.
+    let copy = saved.saved_path.unwrap();
+    fs::write(&copy, vec![0; layout.len()]).unwrap();
+    assert_eq!(read(b, post.clone(), file.clone()).as_ref(), Some(&layout));
+    let mut renamed = file.clone();
+    renamed.name = "different.lalia-layout".into();
+    assert_eq!(read(a, post.clone(), renamed), None);
+    let mut other = file.clone();
+    other.hash_hex = "00".repeat(32);
+    assert_eq!(read(a, post.clone(), other), None);
+    let mut short = file.clone();
+    short.size -= 1;
+    assert_eq!(read(a, post.clone(), short), None);
+    assert_eq!(
+        read(
+            a,
+            FileKeyDto {
+                part: 1,
+                ..post.clone()
+            },
+            file.clone()
+        ),
+        None
+    );
+    // Make the list the most recently requested file, then release the
+    // layout from the cache. Only the exact saved bytes can now answer.
+    assert!(wait(do_want_file(b, key.clone(), None)).unwrap());
+    do_set_file_limit(b, Some(0)).unwrap();
+    {
+        let receiver = session_node(b).unwrap();
+        let released = || {
+            wait(receiver.files_rest()).unwrap();
+            let rows = receiver.file_table().unwrap();
+            let row = rows.iter().find(|r| r.file.name == file.name).unwrap();
+            assert_eq!(row.bytes, Bytes::Gone);
+        };
+        released();
+        assert_eq!(read(b, post.clone(), file.clone()), None);
+        fs::write(&copy, &layout).unwrap();
+        assert_eq!(read(b, post.clone(), file.clone()), Some(layout));
+        released();
+    }
+    do_withdraw_post(a, chat, "withdraw".into(), post.item.clone(), false).unwrap();
+    assert_eq!(read(a, post, file), None);
+
     assert_ne!(left(dir.path()).1, 0, "the stores run threads of their own");
     close_session(a).unwrap();
     close_session(b).unwrap();

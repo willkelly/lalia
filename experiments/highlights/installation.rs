@@ -23,7 +23,59 @@ fn main() {
     let mode = std::env::args().nth(1);
     let demo = mode.as_deref() == Some("--demo");
     let person = if demo { "Ada" } else { "Tester" };
-    let session = create_profile(profile.to_str().unwrap().into(), person.into(), true).unwrap();
+    let session = if mode.as_deref() == Some("--commands") {
+        use lalia_node::{AudienceId, MemberId, TypedRosterRequest};
+        // Keep the real signed membership change for the installed caller.
+        // It can apply that change offline while a submission is queued.
+        let path = root.join("authority").to_str().unwrap().to_owned();
+        let admin = create_profile(path, "Owner".into(), true).unwrap();
+        let id = admin.session_id;
+        let path = profile.to_str().unwrap().to_owned();
+        let request = prepare_join(path.clone(), person.into(), None, export_join(id).unwrap());
+        let join = admit_member_device(id, request.unwrap()).unwrap();
+        let mut session = open_joined_session(path, join, true).unwrap();
+        // Use a channel that can actually be archived. Keep signed rosters
+        // for both sides of the refusal and for the later loss of access.
+        let channel = do_create_channel(id, "table".into(), "Table".into())
+            .unwrap()
+            .answer
+            .item
+            .unwrap();
+        take_roster(session.session_id, export_join(id).unwrap().roster_cbor).unwrap();
+        fs::write("channel", &channel).unwrap();
+        session.default_chat_id_hex = channel.clone();
+        for (archived, path) in [(true, "archive.cbor"), (false, "restore.cbor")] {
+            let answer = do_archive_channel(id, channel.clone(), archived).unwrap();
+            assert!(answer.answer.refusal.is_none());
+            fs::write(path, export_join(id).unwrap().roster_cbor).unwrap();
+        }
+        // Only this disposable joined device can open the local trial.
+        fs::write(
+            "trial",
+            format!(
+                "{}:{}:{}",
+                session.network_id_hex, session.service_signer_hex, session.device_id_hex
+            ),
+        )
+        .unwrap();
+        let mut chat = [0; 32];
+        let mut owner = [0; 32];
+        hex::decode_to_slice(channel, &mut chat).unwrap();
+        hex::decode_to_slice(admin.member_id_hex, &mut owner).unwrap();
+        administer_session(
+            id,
+            TypedRosterRequest::SetChannelMembers {
+                audience_id: AudienceId::from_bytes(chat),
+                members: vec![MemberId::from_bytes(owner)],
+            },
+        )
+        .unwrap();
+        fs::write("loss.cbor", export_join(id).unwrap().roster_cbor).unwrap();
+        close_session(id).unwrap();
+        session
+    } else {
+        create_profile(profile.to_str().unwrap().into(), person.into(), true).unwrap()
+    };
     show(&session);
     let id = session.session_id;
     let folder = root.join("downloads");
@@ -60,6 +112,12 @@ fn main() {
     }
     let names: &[&str] = if demo {
         &["friends"]
+    } else if mode.as_deref() == Some("--parallel") {
+        &["list", "notes", "tasks", "errands"]
+    } else if mode.as_deref() == Some("--commands") {
+        &["units", "mirror", "dice"]
+    } else if mode.as_deref() == Some("--collision") {
+        &["invalid", "other", "example", "list", "collision"]
     } else if matches!(mode.as_deref(), Some("--with-list" | "--message")) {
         &["invalid", "other", "example", "list"]
     } else {
@@ -151,7 +209,7 @@ fn main() {
         if let Some(files) = frame.files
             && !files.is_empty()
         {
-            assert_eq!(files.len(), 4);
+            assert_eq!(files.len(), 5);
             assert!(files.iter().all(|f| f.state == FileStateDto::Saved));
             break files;
         }
@@ -178,6 +236,8 @@ fn main() {
                 mark: true,
                 pane: false,
                 dated: None,
+                submit: None,
+                post_answer: false,
                 sources: None,
             };
             let path = slot.with_extension("permissions");
@@ -205,6 +265,8 @@ fn main() {
             fs::copy("new-record", &path).unwrap();
             panel.settings().unwrap();
             assert!(next.status().is_err(), "kept running against an Off record");
+            assert!(next.turn_on().is_err(), "retired grant restarted");
+            assert_eq!(fs::read(&path).unwrap(), fs::read("new-record").unwrap());
             let next = panel
                 .install(&example(), &session.default_chat_id_hex, rights)
                 .unwrap();
@@ -344,6 +406,8 @@ fn drawing(
     let choices = ExtensionChoicesDto {
         channel: file.key.chat_id_hex.clone(),
         dated: None,
+        submit: None,
+        post_answer: false,
         sources: None,
         read: false,
         mark: false,
@@ -409,7 +473,8 @@ fn drawing(
     let mut next = |phase, exposure| loop {
         let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
         last = frame.number;
-        if let Some(run) = frame.extension_run {
+        assert!(frame.extension_runs.len() <= 1);
+        if let Some(run) = frame.extension_runs.into_iter().next().and_then(|f| f.run) {
             assert_ne!(run.phase, ExtensionPhaseDto::Failed, "{:?}", run.reason);
             assert!(run.marked.is_empty());
             if run.phase == phase && run.drawing.as_ref().map(|d| d.exposure) == exposure {
@@ -487,11 +552,17 @@ fn drawing(
     assert_eq!(saved.space_mb, 47);
     assert!(saved.on);
     for mb in [46, 47] {
-        let lower = ExtensionChoicesDto { space_mb: mb, ..saved.clone() };
+        let lower = ExtensionChoicesDto {
+            space_mb: mb,
+            ..saved.clone()
+        };
         assert!(change_extension(id, panel, settings(), lower).is_err());
         assert_eq!(review().choices.as_ref(), Some(&saved));
     }
-    let more = ExtensionChoicesDto { space_mb: 55, ..saved };
+    let more = ExtensionChoicesDto {
+        space_mb: 55,
+        ..saved
+    };
     change_extension(id, panel, settings(), more.clone()).unwrap();
     let raised = review();
     assert_eq!(raised.choices, Some(more));
@@ -595,6 +666,8 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     let choices = ExtensionChoicesDto {
         channel: files[0].key.chat_id_hex.clone(),
         dated: None,
+        submit: None,
+        post_answer: false,
         sources: None,
         read: true,
         mark: false,
@@ -637,11 +710,116 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     switch_extension(id, panel, start, true).unwrap();
     let on = example().previous.unwrap();
     assert!(on.on && on.read && on.mark);
-    // Both copies are pinned. Refusing the second must leave the first
-    // reachable through Settings with its original permission.
+    // Both copies are pinned. Review and run the list without changing
+    // the highlight grant, then remove just the list.
     let list = inspect(panel, "list.lalia").unwrap();
-    assert_eq!(confirm(list.decision.unwrap()), Err(Failure::Unavailable));
+    let list_choices = ExtensionChoicesDto {
+        read: false,
+        pane: true,
+        on: true,
+        ..choices.clone()
+    };
+    let installed =
+        install_extension(id, panel, list.decision.unwrap(), list_choices.clone()).unwrap();
+    assert_eq!(installed, list.incoming);
+    let collision = inspect(panel, "collision.lalia").unwrap();
+    assert_eq!(collision.incoming.name, installed.name);
+    assert_ne!(collision.incoming.publisher, installed.publisher);
+    assert_eq!(collision.installed.as_ref(), Some(&installed));
+    assert!(collision.decision.is_none());
+    let slots = extension_library(id, panel).unwrap();
+    assert_eq!(slots.len(), 2);
+    assert!(
+        slots
+            .iter()
+            .all(|s| s.state == ExtensionSlotStateDto::Ready)
+    );
+    assert_eq!(slots[0].installed.as_ref(), Some(&copy));
+    assert_eq!(slots[1].installed.as_ref(), Some(&installed));
+    assert_eq!(discover().unwrap_err(), Failure::Unavailable);
+    let select = |c: &ExtensionCopyDto| select_extension_settings(id, panel, c.clone()).unwrap();
+    let old = select(&copy);
+    assert_eq!(old.choices.as_ref(), Some(&on));
+    assert_eq!(select(&installed).choices, Some(list_choices));
+    assert_eq!(
+        switch_extension(id, panel, old.decision.unwrap(), false),
+        Err(Failure::Changed)
+    );
+    let mut last = 0;
+    let (a, b) = loop {
+        let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
+        assert_eq!(frame.extension_runs.len(), 2);
+        let full = rt.block_on(next_frame(id, 0)).unwrap().unwrap();
+        last = full.number;
+        let runs: Vec<_> = full
+            .extension_runs
+            .into_iter()
+            .map(|d| d.run.unwrap())
+            .collect();
+        assert!(
+            runs.iter()
+                .all(|r| matches!(r.phase, ExtensionPhaseDto::On | ExtensionPhaseDto::Starting))
+        );
+        if runs.iter().all(|r| r.phase == ExtensionPhaseDto::On) {
+            break (
+                runs.iter().find(|r| r.copy == copy).unwrap().instance,
+                runs.iter().find(|r| r.copy == installed).unwrap().instance,
+            );
+        }
+    };
+    assert_ne!(a, b);
+    let key = installed.pane.clone().unwrap();
+    resume_extension(id, 2, vec![key.clone()]);
+    resume_extension(id, 1, vec![]);
+    let view = ExtensionViewDto {
+        width: 320,
+        height: 480,
+        scale: 1000,
+        dark: false,
+        focused: true,
+    };
+    assert!(show_extension_pane(id, a, key.clone(), 1, Some(view)).is_err());
+    show_extension_pane(id, b, key.clone(), 1, Some(view)).unwrap();
+    loop {
+        let frame = rt.block_on(next_frame(id, last)).unwrap().unwrap();
+        last = frame.number;
+        assert_eq!(frame.extension_runs.len(), 2);
+        assert!(
+            frame
+                .extension_runs
+                .iter()
+                .find(|d| d.instance == a)
+                .unwrap()
+                .run
+                .is_none()
+        );
+        if let Some(run) = frame
+            .extension_runs
+            .iter()
+            .find(|d| d.instance == b)
+            .unwrap()
+            .run
+            .as_ref()
+        {
+            assert_eq!(run.phase, ExtensionPhaseDto::On);
+            if run.drawing.is_some() {
+                break;
+            }
+        }
+    }
+    resume_extension(id, 3, vec![]);
+    let remove = review_extension_removal(id, panel, installed.name, installed.digest).unwrap();
+    assert_eq!(confirm(remove.decision), Ok(None));
+    assert!(show_extension_pane(id, b, key, 2, Some(view)).is_err());
     assert_eq!(extension_status(id, panel, "list".into()), Ok(None));
+    assert_eq!(select(&copy).choices.as_ref(), Some(&on));
+    let full = rt.block_on(next_frame(id, 0)).unwrap().unwrap();
+    assert_eq!(full.extension_runs.len(), 1);
+    assert_eq!(full.extension_runs[0].instance, a);
+    assert_eq!(
+        full.extension_runs[0].run.as_ref().unwrap().phase,
+        ExtensionPhaseDto::On
+    );
     assert_eq!(discover().unwrap().unwrap().installed, copy);
     assert_eq!(
         switch_extension(id, panel, start, false),
@@ -712,6 +890,19 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     fs::remove_file("profile/extensions/unexpected").unwrap();
     fs::write("profile/extensions/filter-second.lalia", b"broken").unwrap();
     assert_eq!(damaged().unwrap_err(), Failure::Unavailable);
+    let slots = extension_library(id, panel).unwrap();
+    assert_eq!(slots.len(), 2);
+    assert!(
+        slots
+            .iter()
+            .all(|s| s.state == ExtensionSlotStateDto::Damaged)
+    );
+    assert_eq!(
+        select_damaged_extension(id, panel, copy.name.clone())
+            .unwrap()
+            .name,
+        copy.name
+    );
     fs::remove_file("profile/extensions/filter-second.lalia").unwrap();
     let remove = damaged().unwrap();
     assert_eq!(confirm(remove.decision), Ok(None));

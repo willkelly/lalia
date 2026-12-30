@@ -2,8 +2,7 @@
 # Private trial. From app: LALIA_MAC_VOICE=1 bash macos/build-voice.sh --release
 # Stage tool/voice-libs.sh, the opus,strong static archive and the three
 # files of tool/noise-model.sh for the same build before invoking Flutter.
-# With LALIA_MAC_FILMS=1 run tool/parts/player-libs.sh and then
-# tool/parts/applemedia.sh on the same player prefix. Compile the core
+# With LALIA_MAC_FILMS=1 run tool/parts/player-libs.sh. Compile the core
 # with mac-films and set FLUTTER_ROOT to the pinned Flutter SDK.
 set -euo pipefail
 if [[ ${LALIA_MAC_VOICE:-} != 1 ]]; then
@@ -58,7 +57,10 @@ case ${LALIA_MAC_FILMS:-0} in
         cmake -S macos/FilmRunner -B "$work/player" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_OSX_ARCHITECTURES="${archs// /;}" \
             -DLALIA_MAC_FILMS=ON -DLIBS="$LALIA_PLAYER_LIBS" -DFLUTTER_MACOS="${frameworks[0]}"
-        cmake --build "$work/player" --target film_channel --parallel
+        cmake --build "$work/player" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-8}"
+        checks="$PWD/../target/player/bin"
+        mkdir -p "$checks"
+        cp "$work/player"/{picture_libs,subtitle_libs,subtitle_text_check,subtitle_layer_check,film_check} "$checks"
         cat >> "$XCODE_XCCONFIG_FILE" <<EOF
 LALIA_MAC_FILMS = 1
 LALIA_PLAYER_LIBS = $LALIA_PLAYER_LIBS

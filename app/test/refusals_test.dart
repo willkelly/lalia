@@ -71,6 +71,7 @@ class _Node {
     _apply(
       SessionFrameReceived(
         SessionFrameDto(
+          extensionRuns: const [],
           reading: const [],
           alerts: AlertsDto(rings: BigInt.zero, chats: const []),
           number: BigInt.from(_revision),
@@ -464,6 +465,37 @@ void main() {
       ['tea', 'soup'],
     );
   });
+
+  for (final first in [null, 'coffee', '#1 fans']) {
+    final when = first == null ? 'on the first try' : 'after losing “$first”';
+    testWidgets('a rename refused by the present name $when', (tester) async {
+      final node = await _Node.open(tester);
+      final store = node.store;
+      store.dispatch(EditTitle(nativeChannelId(_tea)));
+      if (first != null) {
+        store.dispatch(ChannelRenamed(first));
+        store.dispatch(const SaveTitle());
+        node.lose('rename_channel');
+        expect(store.state.title!.tried, {first});
+      }
+      store.dispatch(const ChannelRenamed('General'));
+      store.dispatch(const SaveTitle());
+      node.list(tea: '#1 fans');
+      // Use distinct words so we can tell where the explanation came from.
+      const message = 'now called #1 fans';
+      node.refuse('rename_channel', RefusalKindDto.feature, message);
+      await tester.pumpAndSettle();
+      const renamed = 'Somebody has renamed this channel to “#1 fans”.';
+      final explanation = switch (first) {
+        null => '$message $renamed',
+        '#1 fans' => '“#1 fans” was saved after all. Press Enter to change it.',
+        _ => renamed,
+      };
+      expect(find.text(explanation), findsOneWidget);
+      expect(store.state.title!.text, 'General');
+      expect(store.state.title!.name, '#1 fans');
+    });
+  }
 
   testWidgets('the old name can be taken once an answer was lost', (
     tester,

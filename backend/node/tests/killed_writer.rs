@@ -37,6 +37,7 @@ fn write(store: &mut CoreStore, n: u64) {
     let d = if n.is_multiple_of(2) { 1 } else { 2 };
     let at = i64::try_from(n).unwrap();
     let payload = encode(&ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms: at,
         text: text(n),
         reply_to: None,

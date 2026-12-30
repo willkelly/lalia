@@ -8,7 +8,8 @@
 # PREFIX/bundle/lib is for the app: the libraries of GStreamer, and these
 # plug-ins in gstreamer-1.0. The plug-in and subtitles share FFmpeg.
 # For kept.sh, everything it reads:
-# Made of: tool/fetch.py tool/subtitle-libs.c app/linux/runner/gst-plugins.txt
+# Made of: tool/fetch.py tool/subtitle-libs.c tool/parts/bluray-dts.patch app/linux/runner/gst-plugins.txt
+# Made of: tool/picture-libs.cc app/player/picture_track.h app/player/video_limits.h
 set -euo pipefail
 tool=$(realpath "$(dirname "$0")")
 plugins=$(realpath "$2")
@@ -31,6 +32,8 @@ get c1fda668b520e6aef763c0eb962c032c9fe52bce322e8b00c69b4e9e847bddc1 \
     $gst/gst-plugins-base/gst-plugins-base-1.28.9.tar.xz $buildroot/gst1-plugins-base/gst-plugins-base-1.28.9.tar.xz
 get e518cd97483706a252e95e60312a22d23dec6f5e7673af6f5bde719c3a9ca7f4 \
     $gst/gst-plugins-good/gst-plugins-good-1.28.9.tar.xz $buildroot/gst1-plugins-good/gst-plugins-good-1.28.9.tar.xz
+get 4a4e0b7bf84f868378c48f143a7ac3a98923b488a5b74f1a35ba46bc3c43f6b1 \
+    $gst/gst-plugins-bad/gst-plugins-bad-1.28.9.tar.xz
 get 4b3df21fa70972a80891d2298cf32c14a62c3db4483d545c7ac018230399186b \
     $gst/gst-libav/gst-libav-1.28.9.tar.xz $buildroot/gst1-libav/gst-libav-1.28.9.tar.xz
 get 7ec912ab59af3cc97874c456a56a8ae1eec520c385ec447e8a102b2bd122c90c \
@@ -80,7 +83,7 @@ static=(--prefix="$prefix" --libdir="$prefix/lib" --disable-shared --enable-stat
 (cd ffmpeg-8.1.2 && ./configure --prefix="$prefix" --enable-pic --enable-shared --disable-static --build-suffix=-lalia \
     --disable-programs --disable-doc --disable-avdevice \
     --disable-autodetect --disable-network --disable-everything \
-    --enable-decoder=h264,hevc,mpeg4,mpeg2video,aac,ac3,eac3,flac,mp2float,mp3,dca,truehd,subrip,ass,ssa,webvtt,movtext,pgssub,dvdsub \
+    --enable-decoder=h264,hevc,vc1,mpeg4,mpeg2video,aac,ac3,eac3,flac,mp2float,mp3,dca,truehd,subrip,ass,ssa,webvtt,movtext,pgssub,dvdsub \
     && make -j"$(nproc)" VERSION_SCRIPT_POSTPROCESS_CMD='sed s/^LIB/LALIA_LIB/' install)
 for pc in "$prefix"/lib/pkgconfig/lib*-lalia.pc; do
     ln -s "${pc##*/}" "${pc%-lalia.pc}.pc"
@@ -103,6 +106,9 @@ meson_install gstreamer-1.28.9 -Dregistry=true -Dtools=disabled
 meson_install gst-plugins-base-1.28.9 -Dorc=enabled -Dtools=disabled \
     -D{app,videoconvertscale,audioconvert,audioresample,volume,ogg,theora,vorbis,opus}=enabled
 meson_install gst-plugins-good-1.28.9 -Dorc=enabled -D{audioparsers,autodetect,avi,isomp4,matroska,pulse,vpx}=enabled
+git -C gst-plugins-bad-1.28.9 apply "$tool/parts/bluray-dts.patch"
+sha256sum -c - <<<"0137eed8169edc7ff2e03804d11cbf5fd872cc153308cc1ec600d5e821f30343  gst-plugins-bad-1.28.9/gst/mpegtsdemux/tsdemux.c"
+meson_install gst-plugins-bad-1.28.9 -D{mpegtsdemux,videoparsers}=enabled
 meson_install gst-libav-1.28.9
 
 bundle=$prefix/bundle/lib
@@ -137,6 +143,9 @@ cc "$tool/subtitle-libs.c" -I"$prefix/include" -L"$prefix/lib" -Wl,-z,now \
     -lunibreak -lavcodec-lalia -lavutil-lalia $text -lm \
     -o subtitle-libs
 LD_LIBRARY_PATH="$bundle" LD_BIND_NOW=1 ./subtitle-libs
+clang++ -std=c++17 "$tool/picture-libs.cc" $(pkg-config --cflags --libs gstreamer-1.0) -o picture-libs
+GST_PLUGIN_PATH_1_0= GST_PLUGIN_SYSTEM_PATH_1_0= GST_REGISTRY_1_0="$work/registry.bin" \
+    LD_LIBRARY_PATH="$bundle" LD_BIND_NOW=1 ./picture-libs "$bundle"/gstreamer-1.0/*.so
 # desktop_notices.py passes these texts and places on with the app.
 rm -f "$prefix/licenses/SOURCES.txt"
 for archive in *.tar.*; do
@@ -145,7 +154,11 @@ for archive in *.tar.*; do
     (cd "$library" && find . -maxdepth 1 -type f \( -name 'LICENSE*' -o -name LICENCE -o -name 'COPYING*' -o -name PATENTS -o -name 'AUTHORS*' \) \
         -exec cp {} "$prefix/licenses/$library" \;)
     # Built without its GPL parts and without version 3, FFmpeg has only the LGPL 2.1.
-    case $library in ffmpeg-*) rm "$prefix/licenses/$library"/COPYING.{GPLv2,GPLv3,LGPLv3} ;; esac
+    case $library in
+        ffmpeg-*) rm "$prefix/licenses/$library"/COPYING.{GPLv2,GPLv3,LGPLv3} ;;
+        gst-plugins-bad-*)
+            cp "$library"/gst-libs/gst/codecparsers/dboolhuff.{AUTHORS,LICENSE,PATENTS} "$prefix/licenses/$library/" ;;
+    esac
     [ -n "$(ls "$prefix/licenses/$library")" ] || { echo "FAILED: $library has no license text"; exit 1; }
     echo "$library: $(grep -F "/$archive " sources)" >> "$prefix/licenses/SOURCES.txt"
 done

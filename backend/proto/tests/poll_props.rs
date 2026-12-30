@@ -101,6 +101,7 @@ fn question(posted_time_ms: i64, choices: usize, most: Option<u32>) -> ChatPaylo
         text: format!("choice {n}"),
     };
     ChatPayload::Post {
+        label: Default::default(),
         posted_time_ms,
         text: "question".into(),
         reply_to: None,

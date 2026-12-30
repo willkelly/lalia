@@ -243,6 +243,9 @@ class LinuxWorker(unittest.TestCase):
         ):
             try:
                 extra.close()
+                self.assertTrue(select.select([child.stdout], [], [], 5)[0], "no confinement acknowledgement")
+                self.assertEqual(child.stdout.read(1), b"A")
+                self.check_confined(child.pid, parent)
                 self.assertEqual(child.stdin.write(packet), len(packet))
                 self.assertTrue(select.select([child.stdout], [], [], 5)[0], "no handshake")
                 self.assertEqual(child.stdout.read(1), b"R")

@@ -8,6 +8,7 @@
 
 #include "../../../backend/api/film.h"
 class MediaBus;
+using FilmEndpoint = void* (*)(const char*);
 #endif
 
 // Main thread. The window keeps one of these and closes it before detaching
@@ -21,6 +22,7 @@ class MediaBus;
                          registry:(id<FlutterTextureRegistry>)registry
                             audio:(std::shared_ptr<MediaBus>)audio
                              take:(LaliaTakeFilmStream)take
+                         endpoint:(FilmEndpoint)endpoint
                           plugins:(NSString*)plugins;
 #endif
 // Forward the Boolean argument of lalia/window's "awake" here.

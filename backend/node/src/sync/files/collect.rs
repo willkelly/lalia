@@ -190,6 +190,7 @@ pub(super) struct Closed {
     pub key: FileKey,
     pub hash: BlobHash,
     size: u64,
+    order: u64,
 }
 
 /// One observation per content, shared by the room check and collection.
@@ -272,14 +273,48 @@ pub(super) struct Films {
 
 #[derive(Default)]
 pub(super) struct Players {
-    pub(super) open: BTreeMap<FileKey, Weak<OpenFilm>>,
-    /// Only the file driver takes closes off the front, after the commit.
-    pending: Vec<FileKey>,
+    open: BTreeMap<FileKey, Uses>,
+    last_close: u64,
+    /// Last film close for each key. A subtitle use can outlast the film,
+    /// or start before the file driver has processed its close.
+    pending: BTreeMap<FileKey, u64>,
 }
 
-/// Shared by all players of this film, including those still waiting for it.
+/// A shared folder names content by hash: the same bytes can have both uses.
+/// Keep the single watch until the last of both kinds closes.
+#[derive(Default)]
+struct Uses {
+    film: Option<Weak<OpenFilm>>,
+    subtitles: Option<Weak<OpenFilm>>,
+}
+
+#[derive(Clone, Copy)]
+enum Use {
+    Film,
+    Subtitles,
+}
+
+impl Uses {
+    fn slot(&mut self, kind: Use) -> &mut Option<Weak<OpenFilm>> {
+        match kind {
+            Use::Film => &mut self.film,
+            Use::Subtitles => &mut self.subtitles,
+        }
+    }
+}
+
+impl Players {
+    pub(super) fn playing(&self) -> impl Iterator<Item = (&FileKey, &Weak<OpenFilm>)> {
+        self.open
+            .iter()
+            .filter_map(|(key, uses)| Some((key, uses.film.as_ref()?)))
+    }
+}
+
+/// Shared by all players with the same use, including those waiting for it.
 pub(super) struct OpenFilm {
     pub(super) key: FileKey,
+    kind: Use,
     files: Weak<Files>,
 }
 
@@ -289,12 +324,34 @@ impl Drop for OpenFilm {
             // A new player may have replaced this dead weak reference
             // while the destructor waited for the lock.
             let mut players = locked(&files.films.players);
-            let current = players.open.get(&self.key);
-            if !current.is_some_and(|film| std::ptr::eq(film.as_ptr(), self)) {
+            let Players {
+                open,
+                last_close,
+                pending,
+            } = &mut *players;
+            let Some(uses) = open.get_mut(&self.key) else {
+                return;
+            };
+            let current = uses.slot(self.kind);
+            if !current
+                .as_ref()
+                .is_some_and(|p| std::ptr::eq(p.as_ptr(), self))
+            {
                 return;
             }
-            players.open.remove(&self.key);
-            players.pending.push(self.key.clone());
+            *current = None;
+            if matches!(self.kind, Use::Film) {
+                *last_close += 1;
+                pending.insert(self.key.clone(), *last_close);
+            }
+            // An expired weak pointer can still have a destructor waiting
+            // here. Let that destructor record its close under the same lock.
+            if uses.film.is_some() || uses.subtitles.is_some() {
+                drop(players);
+                files.turns.send_replace(());
+                return;
+            }
+            open.remove(&self.key);
             drop(players);
             files.films.closed.send_replace(());
             if lalia_core::film_of(&self.key).is_some() {
@@ -307,15 +364,29 @@ impl Drop for OpenFilm {
 impl Files {
     #[cfg(any(unix, windows))]
     pub(super) fn open_film(self: &Arc<Self>, key: &FileKey) -> Arc<OpenFilm> {
+        self.open_use(key, Use::Film)
+    }
+
+    #[cfg(any(unix, windows))]
+    pub(super) fn open_subtitles(self: &Arc<Self>, key: &FileKey) -> Arc<OpenFilm> {
+        self.open_use(key, Use::Subtitles)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn open_use(self: &Arc<Self>, key: &FileKey, kind: Use) -> Arc<OpenFilm> {
         let mut players = locked(&self.films.players);
-        if let Some(open) = players.open.get(key).and_then(Weak::upgrade) {
+        let current = players.open.entry(key.clone()).or_default().slot(kind);
+        if let Some(open) = current.as_ref().and_then(Weak::upgrade) {
             return open;
         }
         let open = Arc::new(OpenFilm {
             key: key.clone(),
+            kind,
             files: Arc::downgrade(self),
         });
-        players.open.insert(key.clone(), Arc::downgrade(&open));
+        *current = Some(Arc::downgrade(&open));
+        drop(players);
+        self.turns.send_replace(());
         open
     }
 
@@ -326,10 +397,16 @@ impl Files {
             let (open, pending) = {
                 let players = locked(players);
                 let open: Vec<_> = players.open.keys().cloned().collect();
-                (open, players.pending.clone())
+                let mut pending = players.pending.clone();
+                pending.retain(|key, _| !players.open.contains_key(key));
+                (open, pending)
             };
             let stopped = s.store.stop_watching_with_sizes(&open)?;
-            locked(players).pending.drain(..pending.len());
+            // A player that opened and closed during the commit will have
+            // its own wake. Leave that newer close for the next turn.
+            locked(players)
+                .pending
+                .retain(|key, order| pending.get(key) != Some(order));
             // A wake can cover several closes. The database gives no order,
             // and at startup it can also return watches of the last session.
             let mut stopped: BTreeMap<_, _> = stopped
@@ -337,14 +414,20 @@ impl Files {
                 .map(|(key, hash, size)| (key, (hash, size)))
                 .collect();
             let closed = &mut locked(&s.files.view).collection.closed;
-            closed.retain(|film| !stopped.contains_key(&film.key));
-            let mut recent = Vec::new();
-            for key in pending.into_iter().rev() {
+            closed.retain(|film| {
+                !pending.contains_key(&film.key) || !stopped.contains_key(&film.key)
+            });
+            for (key, order) in pending {
                 if let Some((hash, size)) = stopped.remove(&key) {
-                    recent.push(Closed { key, hash, size });
+                    closed.push(Closed {
+                        key,
+                        hash,
+                        size,
+                        order,
+                    });
                 }
             }
-            closed.extend(recent.into_iter().rev());
+            closed.sort_unstable_by_key(|film| film.order);
             Ok(())
         })
         .await
@@ -788,7 +871,10 @@ impl Files {
     fn room(&self, rows: &[FileRow], space: &Space) -> Room {
         let mut wanted: Vec<(FileId, u64, Turn)> = Vec::new();
         let mut known = BTreeMap::new();
-        let open = self.open_films();
+        let open: BTreeSet<_> = locked(&self.films.players)
+            .playing()
+            .map(|(key, _)| key.clone())
+            .collect();
         let mut stored = BTreeSet::new();
         let waiting = self.aims.borrow().waiting.clone();
         let mut by_hash = BTreeMap::new();

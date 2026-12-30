@@ -90,6 +90,7 @@ async fn send(node: &Node, chat: AudienceId, action: &str) {
             base_fingerprint: None,
             explicit_event_id: None,
             command: ChatCommand::Post {
+                label: Default::default(),
                 text: action.into(),
                 reply_to: None,
                 requested_ms: None,

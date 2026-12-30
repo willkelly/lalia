@@ -22,11 +22,11 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    pub(super) fn new(node: &Arc<Node>, chat: AudienceId, copy: &Details) -> Self {
+    pub(super) fn new(node: &Arc<Node>, chat: AudienceId, copy: &Details, lane: ReadLane) -> Self {
         Self {
             named: matches!(copy.interface, Interface::Named { .. }),
             node: Arc::downgrade(node),
-            view: node.app_chunks(chat),
+            view: node.app_chunks(chat).in_lane(lane),
         }
     }
 }
@@ -49,7 +49,7 @@ pub(super) struct Pane {
     previous: Option<(u64, Tree)>,
     pressing: Option<oneshot::Sender<()>>,
     pub(super) last: Vec<Vec<crate::api::extension_window::ExtensionLeafDto>>,
-    saving: bool,
+    pub(super) saving: bool,
     pub(super) full: bool,
     notice: Option<String>,
 }
@@ -61,6 +61,14 @@ impl Drop for Pane {
 }
 
 impl Pane {
+    pub(super) fn reset(&mut self, keep: bool) {
+        let selection = (self.open, self.after);
+        *self = Self::default();
+        if keep {
+            (self.open, self.after) = selection;
+        }
+    }
+
     pub(super) fn reduced(&mut self, indices: Indices) {
         if let Some(reply) = self.reducing.take() {
             // A cancelled read has already dropped its receiver.
@@ -328,6 +336,7 @@ impl Runner {
         let Some(at) = revision else {
             pane.forget();
             pane.native = Some(Err(Error::Invalid));
+            self.revision.fetch_add(1, Ordering::Relaxed);
             return;
         };
         let want = Selection {
@@ -633,6 +642,8 @@ impl Runner {
         let mut page = self.page.lock().unwrap();
         self.check_pane(&page, instance)?;
         page.pane.saving = false;
+        schedule::wake();
+        (self.wake)();
         let result = match answer {
             Ok((
                 ListSave {

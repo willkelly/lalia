@@ -59,14 +59,20 @@ impl FilmIndex {
             .map(|head| head.tracks)
     }
 
-    /// Text that began before a jump and has not ended there.
-    pub async fn lines_before(&self, track: u64, place_ns: u64) -> Option<Vec<Line>> {
+    /// Active text or picture replay at a jump, then packets through the
+    /// displayed picture when the subtitles are delayed.
+    pub async fn lines_before(
+        &self,
+        track: u64,
+        place_ns: u64,
+        through_ns: u64,
+    ) -> Option<Vec<Line>> {
         if self.too_large.load(Ordering::Relaxed) {
             return None;
         }
         let read = async {
             let head = matroska::head(self).await?;
-            head.lines_before(self, track, place_ns).await
+            head.lines_before(self, track, place_ns, through_ns).await
         };
         match self.while_open(read).await? {
             Lookup::TooLarge => {

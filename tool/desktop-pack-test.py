@@ -96,6 +96,9 @@ class Libraries(unittest.TestCase):
             main.write_text("int stub(void); int main(void) { return stub(); }\n")
             subprocess.run([*clang, "-dynamiclib", main, library, "-o", plugins / "libgstapp.dylib"], check=True)
             subprocess.run([*clang, main, library, "-o", runner], check=True)
+            with self.assertRaisesRegex(FileNotFoundError, "liblalia_subtitles"):
+                self.mac_player().embed(sdk, runner, contents / "Frameworks", modules)
+            subprocess.run([*clang, "-dynamiclib", main, library, "-o", root / "liblalia_subtitles.dylib"], check=True)
             self.mac_player().embed(sdk, runner, contents / "Frameworks", modules)
             rights = ROOT / "app/macos/Runner/VoiceRelease.entitlements"
             subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", "--entitlements", rights, app],
@@ -129,9 +132,10 @@ class Libraries(unittest.TestCase):
                         SystemExit, rf"{arch}.*liblalia_api.*@executable_path/\.\./Frameworks"):
                     check("Lalia", arch, loads)
 
-    def test_mac_media_needs_all_four_connections(self):
+    def test_mac_media_needs_all_connections(self):
         check = self.mac_player().check_endpoints
-        takes = ["lalia_take_voice", "lalia_take_film_stream", "lalia_take_picked_sound"]
+        takes = ["lalia_take_voice", "lalia_take_film_stream", "lalia_take_picked_sound",
+                 "lalia_film_subtitles_through", "lalia_subtitle_file", "lalia_subtitle_dvd"]
         exports = {"_" + name for name in takes} | {"_frb_pde_ffi_dispatcher_sync"}
         channels = [name.encode() + b"\0" for name in takes] + [b"lalia/pictures\0"]
         runner = b"".join(channels)
@@ -170,6 +174,9 @@ class Libraries(unittest.TestCase):
             folder.mkdir()
             with self.assertRaisesRegex(SystemExit, "libgstapp"):
                 notices.mac_parts(app, folder)
+            for name in ("liblalia_subtitles.dylib", "libfreetype.6.dylib", "libharfbuzz.0.dylib",
+                         "libfribidi.0.dylib", "libpng16.16.56.0.dylib"):
+                (runtime / name).write_bytes(plugin.read_bytes())
             for part in ("player", "inside"):
                 (folder / f"{part}.txt").write_text(
                     f"License: MIT\nSource: https://example.org/{part} SHA-256 {'a' * 64}\n"
@@ -223,10 +230,11 @@ class Libraries(unittest.TestCase):
             for name in paths:
                 files.setdefault(name, []).append(part)
         self.assertEqual(len(texts), 18)
-        self.assertEqual(len(files), 53)
+        self.assertEqual(len(files), 55)
         plugins = (ROOT / "app/linux/runner/gst-plugins.txt").read_text().splitlines()
         expected = {name.replace("pulseaudio", "osxaudio").replace(".so", ".dylib") for name in plugins}
-        expected.update(("libgstapplemedia.dylib", "libgstvideoparsersbad.dylib"))
+        expected.add("libgstapplemedia.dylib")
+        self.assertTrue({"libgstmpegtsdemux.dylib", "libgstvideoparsersbad.dylib"} <= expected)
         self.assertEqual({name for name in files if "/" in name}, {f"plugins/{name}" for name in expected})
         self.assertEqual(files["plugins/libgstapplemedia.dylib"], ["Library gst-plugins-bad-1.28.9"])
         self.assertIn("libgstgl-1.0.0.dylib", files)
@@ -253,6 +261,17 @@ class Libraries(unittest.TestCase):
                 self.assertTrue(parts)
                 self.assertLessEqual(set(parts), packages.keys())
         self.assertEqual(notices.about(Path("libgstlibav.so"))[1], ["Library gst-libav-1.28.9"])
+        for name in ("mpegts", "codecparsers"):
+            self.assertEqual(notices.about(Path(f"libgst{name}-1.0.so.0"))[1], ["Library gst-plugins-bad-1.28.9"])
+        self.assertTrue((ROOT / notices.DTS_PATCH).is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp, "SOURCES.txt")
+            revision = "https://example.org/tree/one"
+            manifest.write_text(f"Lalia: {revision}\n{notices.DTS_PATCH}: {revision}/{notices.DTS_PATCH}\n")
+            notices.sources_in(Path(tmp), "linux")
+            manifest.write_text(f"Lalia: {revision}\n")
+            with self.assertRaisesRegex(SystemExit, "missing or changed source"):
+                notices.sources_in(Path(tmp), "linux")
         self.assertEqual(packages["Library libass-0.17.5"][1], "ISC")
         self.assertEqual(packages["Library libunibreak-8.0.1"][1], "Zlib")
         for name in notices.FFMPEG:
@@ -355,6 +374,8 @@ class Libraries(unittest.TestCase):
 
     def check_kit_sources(self, app, places):
         notices = packing.desktop_notices
+        revision = "https://example.org/tree/one"
+        places = {**places, notices.LALIA: revision, notices.DTS_PATCH: f"{revision}/{notices.DTS_PATCH}"}
         kit = "Library GStreamer 1.28.9 source kit"
         recipes = "GStreamer 1.28.9 recipes and patches"
         self.assertTrue(places[kit].endswith("cerbero-1.28.9.tar.xz SHA-256 "
@@ -365,7 +386,7 @@ class Libraries(unittest.TestCase):
         whole = "".join(lines.values())
         sources.write_text(whole)
         self.assertEqual(notices.sources_in(app.parent, "windows-films"), places)
-        for part in (kit, recipes):
+        for part in (kit, recipes, notices.DTS_PATCH, *notices.FONT_LIBS, *notices.SUBTITLE_SOURCES):
             for replacement, reason in (("", "missing"), (f"{part}: https://example.org/wrong\n", "changed"),
                                         (lines[part] * 2, "duplicate")):
                 sources.write_text(whole.replace(lines[part], replacement))
@@ -473,8 +494,13 @@ class Names(unittest.TestCase):
     def test_only_windows_exports_all_four_diagnostics(self):
         logs = {"lalia_log_microphone", "lalia_log_voice", "lalia_log_other_notification",
                 "lalia_log_notification_setup"}
-        common = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_frame", "lalia_film_subtitles"}
+        common = {"lalia_take_voice", "lalia_take_app_sound", "lalia_take_frame",
+                  "lalia_film_subtitles_through", "lalia_subtitle_file", "lalia_subtitle_dvd"}
         self.assertIsNotNone(packing.SHOWN.fullmatch("lalia_take_frame"))
+        self.assertIsNotNone(packing.SHOWN.fullmatch("lalia_subtitle_file"))
+        self.assertIsNotNone(packing.SHOWN.fullmatch("lalia_subtitle_dvd"))
+        self.assertIsNone(packing.SHOWN.fullmatch("lalia_subtitle_dvd_extra"))
+        self.assertIsNone(packing.SHOWN.fullmatch("lalia_subtitle_file_extra"))
         with tempfile.TemporaryDirectory() as folder:
             dll = Path(folder) / "lalia_api.dll"
             dll.write_bytes(windows_program([], [], exports=sorted(common | logs)) + b"lalia_log_extra\0")
@@ -655,8 +681,11 @@ class Archive(unittest.TestCase):
             for folder in (app, player, plugins, sdk / "bin", sdk / "lib/pkgconfig"):
                 folder.mkdir(parents=True)
             (sdk / "lib/pkgconfig/gstreamer-1.0.pc").write_text("Version: 1.28.9\n")
-            (app / "lalia.exe").write_bytes(windows_program(["lalia_player.dll"], []))
-            for name in ("lalia_api.dll", "lalia-share.exe", "vcruntime140.dll"):
+            exports = ["lalia_film_subtitles_through", "lalia_subtitle_file", "lalia_subtitle_dvd"]
+            (app / "lalia.exe").write_bytes(windows_program(["lalia_player.dll"], []) +
+                                            b"".join(name.encode() + b"\0" for name in exports))
+            (app / "lalia_api.dll").write_bytes(windows_program([], [], exports=exports))
+            for name in ("lalia-share.exe", "vcruntime140.dll"):
                 (app / name).write_bytes(windows_program([], []))
             (player / "lalia_player.dll").write_bytes(windows_program(["GST.dll", "vcruntime140.dll"], []))
             (sdk / "bin/gst.dll").write_bytes(windows_program(["kernel32.dll"], []))
@@ -667,9 +696,19 @@ class Archive(unittest.TestCase):
             names.add("gstwasapi2.dll")
             for name in names - {"gstlibav.dll"}:
                 (plugins / name).write_bytes(windows_program([], []))
+            with self.assertRaisesRegex(SystemExit, "missing lalia_subtitles"):
+                packing.stage_player(app, sdk, player)
+            fonts = {"freetype-6.dll", "harfbuzz.dll", "fribidi-0.dll", "png16.dll"}
+            (player / "lalia_subtitles.dll").write_bytes(windows_program(sorted(fonts), []))
             with self.assertRaisesRegex(SystemExit, "missing plug-in gstlibav"):
                 packing.stage_player(app, sdk, player)
             (plugins / "gstlibav.dll").write_bytes(windows_program([], ["codec.dll"]))
+            rebuilt = sdk / "lib/lalia-plugins"
+            rebuilt.mkdir()
+            for name in ("gstmpegtsdemux.dll", "gstvideoparsersbad.dll"):
+                with self.assertRaisesRegex(SystemExit, f"missing plug-in {name}"):
+                    packing.stage_player(app, sdk, player)
+                (rebuilt / name).write_bytes(windows_program([], []) + b"rebuilt")
             (sdk / "bin/codec.dll").write_bytes(windows_program(["helper.dll"], []))
             with self.assertRaisesRegex(SystemExit, "codec.dll needs helper.dll"):
                 packing.stage_player(app, sdk, player)
@@ -678,17 +717,28 @@ class Archive(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "mfplat.dll"):
                 packing.stage_player(app, sdk, player)
             helper.write_bytes(windows_program(["codec.dll"], []))
+            for name in sorted(fonts):
+                with self.assertRaisesRegex(SystemExit, f"needs {name}, missing"):
+                    packing.stage_player(app, sdk, player)
+                (sdk / "bin" / name).write_bytes(windows_program([], []))
             duplicate = app / "GsT.dll"
             duplicate.write_bytes(b"other")
             with self.assertRaisesRegex(SystemExit, "duplicate DLL"):
                 packing.stage_player(app, sdk, player)
             duplicate.unlink()
             files = packing.stage_player(app, sdk, player)
-            self.assertEqual(set(files), {"lalia_player.dll", "gst.dll", "codec.dll", "helper.dll"} |
+            self.assertEqual(set(files), {"lalia_player.dll", "lalia_subtitles.dll", "gst.dll", "codec.dll", "helper.dll"} | fonts |
                              {"gstreamer-1.0/" + name for name in names})
+            for name in packing.TRANSPORT:
+                self.assertEqual(files["gstreamer-1.0/" + name], rebuilt / name)
             self.assertFalse((app / "unused.dll").exists())
             packing.check_windows(app, files)
             packing.check_player(app, files)
+            for name in exports:
+                (app / "lalia_api.dll").write_bytes(windows_program([], [], exports=sorted(set(exports) - {name})))
+                with self.assertRaisesRegex(SystemExit, f"missing {name}"):
+                    packing.check_player(app, files)
+            (app / "lalia_api.dll").write_bytes(windows_program([], [], exports=exports))
             (app / "helper.dll").write_bytes(b"changed")
             with self.assertRaisesRegex(SystemExit, "changed player file: helper"):
                 packing.check_player(app, files)
@@ -724,6 +774,16 @@ class Archive(unittest.TestCase):
             self.assertIn("Version 3, 29 June 2007", text)
             self.assertIn("--- ffmpeg/LGPL-2.1-or-later.txt\n    GNU LESSER GENERAL PUBLIC LICENSE", text)
             self.assertNotIn("Decoders:", text)
+            extra = "".join(notices.subtitle_notices(sdk))
+            for part, (dll, _, _, _) in notices.FONT_LIBS.items():
+                self.assertIn(part, extra)
+                self.assertEqual(notices.describe(Path(dll), Path("."), {dll})[1], [part])
+                self.assertEqual(dict(notices.mac_sources())[part], notices.FILM_SOURCES[part])
+            for name in ("docs/FTL.TXT", "src/bdf/README", "src/pcf/README", "src/base/fthash.c", "src/autofit/ft-hb.c"):
+                self.assertIn(name, extra)
+            (sdk / "freetype-2.13.3.txt").write_text("other terms")
+            with self.assertRaisesRegex(SystemExit, "freetype.*changed source supplement"):
+                list(notices.subtitle_notices(sdk, sdk))
 
     def test_windows_names_the_plugins_without_their_own_kit_notice(self):
         notices = packing.desktop_notices

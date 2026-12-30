@@ -67,8 +67,8 @@ pub use lalia_features::{
 };
 pub use lalia_features::{PersonalCommand, PersonalFeature, PersonalRefuse};
 pub use lalia_proto::chat::{
-    AttachmentRef, AuthorId as ChatAuthorId, MessageRef, Poll, PollChoice, ReactionState,
-    derive_personal_replica_id,
+    AttachmentRef, AuthorId as ChatAuthorId, MessageRef, Poll, PollChoice, PostLabel,
+    ReactionState, derive_personal_replica_id,
 };
 pub use lalia_proto::dm::{
     DEFAULT_FIDO2_RP_ID, DmError, DmRecoveryError, EnrollmentError, HmacSecretOutput,

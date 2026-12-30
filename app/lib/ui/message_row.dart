@@ -237,6 +237,25 @@ class _MessageLineState extends State<MessageLine> {
       part.writer != null &&
       part.writer == store.state.core.discordMe;
 
+  Widget _via(String name, String publisher) {
+    final claim =
+        'The author says the extension $name wrote this. Publisher: $publisher';
+    return SelectionContainer.disabled(
+      child: Hint(
+        claim,
+        excludeFromSemantics: true,
+        child: Text(
+          'via $name',
+          semanticsLabel: claim,
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, color: Lalia.dim),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final time = clock(row.ts, store.calendarOffset);
@@ -453,6 +472,8 @@ class _MessageLineState extends State<MessageLine> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (above) author,
+                    if (row.commandPackage case final package?)
+                      _via(package.name, package.publisher),
                     if (row.namesMe &&
                         !names.any((n) => n.mine) &&
                         (bare || !widget._parts.any(_mySign)))

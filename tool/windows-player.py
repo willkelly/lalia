@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 
+import player_checks
 import player_films
 
 packing = import_module("desktop-pack")
@@ -35,9 +36,10 @@ def probe(app):
             packing.refuse(f"{app}: missing or extra player plug-ins")
         program = folder / "player_probe.exe"
         joint = folder / "player_dll_check.exe"
-        for path in (program, joint):
+        checks = [folder / (name + ".exe") for name in player_checks.CHECKS]
+        for path in (program, joint, *checks):
             shutil.copyfile(packing.PLAYER / path.name, path)
-        for path in [program, joint, *plugins.iterdir(), *folder.glob("*.dll")]:
+        for path in [program, joint, *checks, *plugins.iterdir(), *folder.glob("*.dll")]:
             for name, later in packing.imports(path, x64=True):
                 if later and (path.name.lower(), name) in packing.LATER:
                     continue
@@ -46,10 +48,12 @@ def probe(app):
         env = {key: value for key, value in os.environ.items()
                if not key.upper().startswith(("GST", "GIO_", "GLIB_", "PATH"))}
         env["PATH"] = str(Path(os.environ["SystemRoot"]) / "System32")
+        env.pop("LALIA_MISSING_RENDERER", None)
+        player_checks.check(folder, plugins, env)
         films = packing.ROOT / "tool/parts/player/films"
         names = [name for name, *_ in player_films.FORMATS]
         fixtures = [films / name for name in names]
-        command = [program, packing.PLUGINS, plugins, *fixtures]
+        command = [program, packing.PLUGINS, plugins, plugins, *fixtures]
         result = subprocess.run(command, cwd=folder, env=env, text=True, stdout=subprocess.PIPE)
         print(result.stdout, end="")
         result.check_returncode()
@@ -60,6 +64,9 @@ def probe(app):
         # The runner supplies the executable directory. The DLL resolves
         # its own plug-ins below it and borrows the caller's MediaBus.
         subprocess.run([joint, folder, *fixtures], cwd=folder, env=env, check=True)
+        (folder / "lalia_subtitles.dll").unlink()
+        subprocess.run([joint, folder, fixtures[0]], cwd=folder,
+                       env=dict(env, LALIA_MISSING_RENDERER="1"), check=True)
 
 
 if __name__ == "__main__":

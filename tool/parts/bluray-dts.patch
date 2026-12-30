@@ -1,0 +1,14 @@
+Lalia, 2026-12-29: expose ordinary Blu-ray DTS; only DTS-HD needs a PES substream filter.
+--- a/gst/mpegtsdemux/tsdemux.c
++++ b/gst/mpegtsdemux/tsdemux.c
+@@ -1405,6 +1405,10 @@
+         caps = gst_caps_new_empty_simple ("subpicture/x-pgs");
+         sparse = TRUE;
+         break;
++      case ST_BD_AUDIO_DTS:
++        is_audio = TRUE;
++        caps = gst_caps_new_empty_simple ("audio/x-dts");
++        break;
+       case ST_BD_AUDIO_DTS_HD:
+       case ST_BD_AUDIO_DTS_HD_MASTER_AUDIO:
+         is_audio = TRUE;

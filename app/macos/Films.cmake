@@ -35,6 +35,7 @@ target_include_directories(film_tempo PRIVATE "${LIBS}/rubberband")
 target_compile_features(film_tempo PUBLIC cxx_std_17)
 target_link_libraries(film_tempo PUBLIC film_sdk "-framework Accelerate")
 
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${runner}/gst-plugins.txt")
 file(STRINGS "${runner}/gst-plugins.txt" plugins)
 list(TRANSFORM plugins REPLACE "\\.so$" ".dylib")
 list(TRANSFORM plugins REPLACE "pulseaudio" "osxaudio")
@@ -43,7 +44,7 @@ if(LALIA_FILM_CHECKS)
   list(REMOVE_ITEM plugins libgstosxaudio.dylib)
 endif()
 if(NOT LALIA_FILM_CHECK_SOFTWARE)
-  list(APPEND plugins libgstvideoparsersbad.dylib libgstapplemedia.dylib)
+  list(APPEND plugins libgstapplemedia.dylib)
 endif()
 list(JOIN plugins ":" modules)
 
@@ -54,6 +55,8 @@ target_compile_definitions(film_player PUBLIC LALIA_MAC_FILMS=1
 target_compile_options(film_player PRIVATE "$<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>")
 set_target_properties(film_player PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED ON)
 target_link_libraries(film_player PUBLIC film_tempo "-framework Foundation" "-framework CoreVideo")
+include("${shared}/subtitles.cmake")
+lalia_subtitles(film_player film_sdk)
 
 # The caller supplies FlutterMacOS and Runner/LaliaTexture.h and links
 # LaliaTexture's implementation alongside its voice/pictures adapter.

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use lalia_api::api::files::*;
 use lalia_api::api::folders::*;
+use lalia_api::api::subtitles::*;
 use lalia_api::api::voice::*;
 use lalia_api::api::*;
 use lalia_node::sync::folders::{FirstLook, Look};
@@ -127,6 +128,90 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
         // The watcher took the task. Subtitle reads must still work, and
         // must not report a new loading position to the app.
         subtitles::check(a, first.id);
+        let opening = do_prepare_subtitles(a, key(&item)).unwrap();
+        let path = sub("local.vtt");
+        fs::write(
+            &path,
+            "WEBVTT\n\n00:01.000 --> 00:03.000\nOne\n\n00:01.000 --> 00:04.000\nTwo\n",
+        )
+        .unwrap();
+        let revision = do_choose_subtitle(a, opening, 0, Some(vec![path.clone()])).unwrap();
+        let next = do_subtitle_state(a, opening, revision, Some(SubtitleStateDto::Loading));
+        assert_eq!(
+            ends(&run, "the file", next).unwrap(),
+            Some(SubtitleStateDto::Ready)
+        );
+        fs::remove_file(path).unwrap();
+        use subtitles::Item::{Line, Script};
+        let wanted = vec![
+            Script(2, vec![]),
+            Line(1_000_000_000, 2_000_000_000, b"One".to_vec()),
+            Line(1_000_000_000, 3_000_000_000, b"Two".to_vec()),
+        ];
+        assert_eq!(subtitles::file(a, opening, revision).unwrap(), wanted);
+        let pair = do_prepare_subtitles(a, key(&item)).unwrap();
+        let idx = sub("local.idx");
+        let data = sub("Local.SUB");
+        let header = "size: 320x180\npalette: 000000,111111,222222,333333,444444,555555,666666,777777,888888,999999,aaaaaa,bbbbbb,cccccc,dddddd,eeeeee,ffffff\n";
+        let index = format!(
+            "{header}file: ignored\nid: fr, index: 2\ntimestamp: 00:00:01:000, filepos: 0\n"
+        );
+        let packet = [0, 10, 0, 5, 1, 0, 0, 0, 5, 255];
+        let bytes = [&[0, 0, 1, 0xbd, 0, 14, 0x80, 0, 0, 0x22][..], &packet].concat();
+        let choose =
+            || do_choose_subtitle(a, pair, 0, Some(vec![idx.clone(), data.clone()])).unwrap();
+        let wait = |rev| {
+            let next = do_subtitle_state(a, pair, rev, Some(SubtitleStateDto::Loading));
+            ends(&run, "the pair", next).unwrap().unwrap()
+        };
+        for changed in [&idx, &data] {
+            fs::write(&idx, &index).unwrap();
+            fs::write(&data, &bytes).unwrap();
+            let rev = choose();
+            assert_eq!(wait(rev), SubtitleStateDto::Indexed);
+            // A different file can have exactly the same length and date.
+            let meta = fs::metadata(changed).unwrap();
+            let replacement = sub("replacement");
+            fs::write(&replacement, vec![0; usize::try_from(meta.len()).unwrap()]).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&replacement)
+                .unwrap()
+                .set_modified(meta.modified().unwrap())
+                .unwrap();
+            fs::rename(replacement, changed).unwrap();
+            assert_eq!(
+                wait(do_subtitle_pictures(a, pair, rev, true).unwrap()),
+                SubtitleStateDto::Gone
+            );
+        }
+        fs::write(&idx, &index).unwrap();
+        fs::write(&data, bytes).unwrap();
+        let rev = choose();
+        assert_eq!(wait(rev), SubtitleStateDto::Indexed);
+        let streams = do_subtitle_streams(a, pair, rev).unwrap();
+        assert_eq!(streams.len(), 1);
+        assert_eq!((streams[0].index, streams[0].language.as_str()), (2, "fr"));
+        assert!(subtitles::dvd(a, pair, rev, 2, 0).is_none());
+        let ready = do_subtitle_pictures(a, pair, rev, true).unwrap();
+        assert!(do_subtitle_pictures(a, pair, rev, true).is_err());
+        assert_eq!(wait(ready), SubtitleStateDto::Ready);
+        assert_eq!(do_subtitle_pictures(a, pair, ready, false).unwrap(), ready);
+        fs::remove_file(&idx).unwrap();
+        fs::remove_file(&data).unwrap();
+        assert!(subtitles::file(a, pair, ready).is_none());
+        assert!(subtitles::dvd(a, pair, ready, 1, 0).is_none());
+        let head = || Script(5, header.as_bytes().to_vec());
+        assert_eq!(
+            subtitles::dvd(a, pair, ready, 2, 0).unwrap(),
+            [head(), Line(0, 1_000_000_000, vec![])]
+        );
+        assert_eq!(
+            subtitles::dvd(a, pair, ready, 2, 1_000_000_000).unwrap(),
+            [head(), Line(1_000_000_000, u64::MAX, packet.to_vec())]
+        );
+        drop_subtitles(a, pair);
+        assert!(subtitles::dvd(a, pair, ready, 2, 0).is_none());
         assert!(waits(more.as_mut()), "a subtitle moved the player's aim");
         drop(player);
         assert_eq!(ends(&run, "the last load", more).unwrap(), None);
@@ -134,6 +219,9 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
             !ends(&run, "a closed film", gone).unwrap(),
             "only the player closed"
         );
+        assert_eq!(subtitles::file(a, opening, revision).unwrap(), wanted);
+        drop_subtitles(a, opening);
+        assert!(subtitles::file(a, opening, revision).is_none());
     }
     assert!(subtitles::lookup(a, first.id, 0).is_none());
 

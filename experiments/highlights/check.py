@@ -15,6 +15,9 @@ def main():
     locked = ["--offline", "--locked"]
     worker = ["--manifest-path", manifest, *locked]
     subprocess.run(["cargo", "test", *worker], cwd=root, check=True)
+    if sys.platform in ("linux", "darwin"):
+        subprocess.run(["cargo", "test", *worker, "-p", "lalia-highlight-desktop",
+                        "--features", "installed", "--lib"], cwd=root, check=True)
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--format-version=1", "--no-deps", *worker], cwd=root)
     target = Path(json.loads(metadata)["target_directory"])
@@ -27,11 +30,17 @@ def main():
                     "api::packages::", "api::extensions::"],
                    cwd=root, env=env, check=True)
     subprocess.run([*api, "--test", "alerts", "--", "--test-threads=1"], cwd=root, env=env, check=True)
-    if sys.platform == "linux":
+    if sys.platform in ("linux", "darwin"):
         binary = Path(env["LALIA_HIGHLIGHT_WORKER"])
         with binary.open("rb") as stream:
             pin = hashlib.file_digest(stream, "sha256").hexdigest()
-        print(f"Linux trial worker: {binary.stat().st_size} bytes, SHA-256 {pin}", flush=True)
+        print(f"{sys.platform} trial worker: {binary.stat().st_size} bytes, SHA-256 {pin}", flush=True)
+        if sys.platform == "darwin":
+            import check_macos
+            subprocess.run(["cargo", "build", *worker, "--example", "installed"], cwd=root,
+                           env=dict(env, LALIA_BUILD_WORKER_SHA256=pin), check=True)
+            check_macos.check(binary, target / "debug/examples/installed")
+            return
         # The author example and its wire library form a separate workspace.
         template = manifest.parent / "kit/template/Cargo.toml"
         subprocess.run(["cargo", "test", *locked, "--manifest-path", template, "--workspace"],
@@ -52,8 +61,11 @@ def main():
             shutil.copy(binary, folder)
             probe = shutil.copy(target / "debug/examples/capacity", folder)
             subprocess.run([probe], cwd=root, env={}, check=True)
-        streams = subprocess.run([target / "debug/examples/streams", "check"], cwd=root,
-                                 env={"LALIA_STREAM_TEST": "parent only"}, capture_output=True)
+            streams = shutil.copy(target / "debug/examples/streams", folder)
+            for name in ("early", "refused", "failed"):
+                shutil.copy(streams, Path(folder) / name)
+            streams = subprocess.run([streams, "check"], cwd=root,
+                                     env={"LALIA_STREAM_TEST": "parent only"}, capture_output=True)
         if streams.returncode:
             sys.exit(streams.stderr.decode(errors="replace") or "Linux launcher check failed")
         env["LALIA_TRIAL_APP"] = str(target / "debug/examples/installed")
@@ -61,6 +73,10 @@ def main():
                        cwd=root, env=env, check=True)
         subprocess.run([sys.executable, "-B", manifest.with_name("installation.py"), binary, pin],
                        cwd=root, check=True)
+        subprocess.run([sys.executable, "-B", manifest.with_name("parallel.py"), binary, pin],
+                       cwd=root, check=True)
+        subprocess.run([sys.executable, "-B", manifest.with_name("parallel.py"), binary, pin,
+                        "--commands"], cwd=root, check=True)
         build = ["cargo", "build", *locked, "-p", "lalia-api", "--features", "highlight-trial",
                  "--example", "highlights", "--message-format=json-render-diagnostics"]
         output = subprocess.check_output(build, cwd=root)
