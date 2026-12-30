@@ -21,7 +21,22 @@ pub mod dialog;
     all(test, feature = "highlight-trial", feature = "test-support")
 ))]
 pub(crate) mod permissions;
+#[cfg(any(
+    feature = "installed-extensions",
+    all(test, feature = "highlight-trial", feature = "test-support")
+))]
+mod records;
 pub mod recovery;
+#[cfg(any(
+    all(windows, feature = "installed-extensions"),
+    all(
+        test,
+        feature = "highlight-trial",
+        feature = "test-support",
+        target_os = "linux"
+    )
+))]
+pub(crate) mod worker_profile;
 
 #[cfg(test)]
 mod tests;
@@ -44,7 +59,10 @@ pub fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
     if link(&meta) || !meta.is_file() {
         return Err(io::Error::other("expected a regular file"));
     }
-    let file = File::open(path)?;
+    read_bounded(File::open(path)?, limit)
+}
+
+fn read_bounded(file: File, limit: usize) -> io::Result<Vec<u8>> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("file changed"));
     }

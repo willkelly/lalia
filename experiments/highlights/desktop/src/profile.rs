@@ -25,18 +25,52 @@ pub struct Record {
     pub removing: bool,
 }
 
+impl Record {
+    pub fn consistent(&self) -> bool {
+        self.pending.len() <= PENDING_LIMIT
+            && (!self.removing || self.current.is_some())
+            && !self
+                .pending
+                .iter()
+                .enumerate()
+                .any(|(i, name)| self.current == Some(*name) || self.pending[..i].contains(name))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
     Registered,
     Narrowed,
+    /// Only known directories and grants, but setup was interrupted.
+    /// Recreate at zero children. Never narrow in place or start.
+    Unfinished,
+    /// A file, link, unfamiliar grant or other unexpected contents.
+    /// Never ask Windows to delete it. Keep the intent for later inspection.
+    Unexpected,
     /// Positive evidence of a different mapping. An unreadable mapping
     /// is an error: retain the intent in that case.
     Conflict,
 }
 
+impl Access {
+    /// Observations from the exact, link-free tree. The first bit is AC;
+    /// the others are its four children. Only the two known masks may be
+    /// represented here, with true meaning read/execute.
+    pub fn observed(mapped: bool, narrowed: &[bool]) -> Self {
+        match (mapped, narrowed) {
+            (_, [_, _, _, _, _, _, ..]) => Self::Unexpected,
+            (true, [true, true, true, true, true]) => Self::Narrowed,
+            (true, [false, false, false, false, false]) => Self::Registered,
+            _ => Self::Unfinished,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     Refused,
+    /// Creation found an occupied name. No repair in this attempt.
+    Collision,
     /// Cancellation or deadline expiry. Only child cleanup may follow.
     Cancelled,
     /// The owner was lost. No further operations on it are possible.
@@ -75,10 +109,22 @@ enum Stage {
     Stopping,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Worker,
+    Check,
+}
+
+#[derive(Clone)]
+struct Child {
+    purpose: Purpose,
+    stage: Stage,
+}
+
 #[derive(Clone)]
 pub struct Owner<S> {
     system: S,
-    children: BTreeMap<Ticket, Stage>,
+    children: BTreeMap<Ticket, Child>,
     serial: Ticket,
     failed: Option<Name>,
     cleaned: bool,
@@ -110,13 +156,7 @@ impl<S: System> Owner<S> {
         // A read error above must leave even a potentially valid intent alone.
         Ok(record
             .filter(|r| r.folder == folder)
-            .filter(|record| {
-                record.pending.len() <= PENDING_LIMIT
-                    && (!record.removing || record.current.is_some())
-                    && !record.pending.iter().enumerate().any(|(i, name)| {
-                        record.current == Some(*name) || record.pending[..i].contains(name)
-                    })
-            })
+            .filter(Record::consistent)
             .unwrap_or(Record {
                 folder,
                 ..Record::default()
@@ -151,6 +191,9 @@ impl<S: System> Owner<S> {
         if matches!(found, None | Some(Access::Conflict)) {
             return Ok(found);
         }
+        if found == Some(Access::Unexpected) {
+            return Ok(found);
+        }
         self.system.remove(name)?;
         match self.system.lookup(name)? {
             absent @ (None | Some(Access::Conflict)) => Ok(absent),
@@ -160,6 +203,12 @@ impl<S: System> Owner<S> {
 
     /// Once at app launch, before starts. Finish any interrupted uninstall.
     pub fn cleanup(&mut self) -> Result<()> {
+        self.reconcile(false)
+    }
+
+    /// Only a complete inventory under the library lock can also retire
+    /// the current name after an interrupted unlink or first installation.
+    pub fn reconcile(&mut self, empty: bool) -> Result<()> {
         if self.cleaned || !self.children.is_empty() {
             return Err(Failure::Refused);
         }
@@ -168,10 +217,16 @@ impl<S: System> Owner<S> {
         let mut next = record.clone();
         for &name in &record.pending {
             match self.remove(name) {
+                Ok(Some(Access::Unexpected)) => (),
                 Ok(_) => next.pending.retain(|n| *n != name),
-                Err(error @ (Failure::Interrupted | Failure::Cancelled)) => return Err(error),
+                Err(error @ (Failure::Interrupted | Failure::Cancelled | Failure::Collision)) => {
+                    return Err(error);
+                }
                 Err(Failure::Refused) => (),
             }
+        }
+        if empty && next.current.is_some() {
+            next.removing = true;
         }
         if next != record {
             self.system.save(&next)?;
@@ -194,14 +249,34 @@ impl<S: System> Owner<S> {
         self.finish_removal(record)
     }
 
+    /// Complete a previously saved removal only for the same intent.
+    pub fn finish_after_exit(&mut self, name: Name) -> Result<()> {
+        if !self.children.is_empty() {
+            return Err(Failure::Refused);
+        }
+        let record = self.read()?;
+        if !record.removing || record.current != Some(name) {
+            return Err(Failure::Refused);
+        }
+        self.finish_removal(record)
+    }
+
     fn finish_removal(&mut self, mut record: Record) -> Result<()> {
         let name = record.current.take().ok_or(Failure::Refused)?;
-        self.remove(name)?;
+        if self.remove(name)? == Some(Access::Unexpected) {
+            if record.pending.len() == PENDING_LIMIT {
+                return Err(Failure::Refused);
+            }
+            record.pending.push(name);
+        }
         record.removing = false;
         self.system.save(&record)
     }
 
-    fn prepare(&mut self, name: Name, found: Option<Access>) -> Result<Ticket> {
+    fn prepare(&mut self, name: Name, found: Option<Access>, purpose: Purpose) -> Result<Ticket> {
+        if found == Some(Access::Unfinished) {
+            return Err(Failure::Refused);
+        }
         if found != Some(Access::Narrowed) {
             if !self.children.is_empty() || found == Some(Access::Conflict) {
                 return Err(Failure::Refused);
@@ -216,10 +291,13 @@ impl<S: System> Owner<S> {
         }
         self.serial = self.serial.checked_add(1).ok_or(Failure::Refused)?;
         let ticket = self.serial;
-        self.children.insert(ticket, Stage::Stopping);
+        let child = self.children.entry(ticket).or_insert(Child {
+            purpose,
+            stage: Stage::Stopping,
+        });
         match self.system.verify_child(name, ticket) {
             Ok(token) if token == name => {
-                self.children.insert(ticket, Stage::Suspended);
+                child.stage = Stage::Suspended;
                 Ok(ticket)
             }
             Err(Failure::Interrupted) => Err(Failure::Interrupted),
@@ -232,23 +310,40 @@ impl<S: System> Owner<S> {
     }
 
     pub fn start(&mut self) -> Result<Ticket> {
-        if self.children.len() >= WORKER_LIMIT
-            || (self.failed.is_some() && !self.children.is_empty())
-        {
+        self.start_for(Purpose::Worker)
+    }
+
+    /// Only the synthetic installation check has this extra place.
+    /// Its child holds the same profile through confirmed exit.
+    pub fn start_check(&mut self) -> Result<Ticket> {
+        self.start_for(Purpose::Check)
+    }
+
+    fn start_for(&mut self, purpose: Purpose) -> Result<Ticket> {
+        let limit = match purpose {
+            Purpose::Worker => WORKER_LIMIT,
+            Purpose::Check => 1,
+        };
+        let used = self
+            .children
+            .values()
+            .filter(|c| c.purpose == purpose)
+            .count();
+        if used >= limit || (self.failed.is_some() && !self.children.is_empty()) {
             return Err(Failure::Refused);
         }
         let mut record = self.read()?;
         let (name, found) = if let Some(name) = record.current {
             let found = self.system.lookup(name)?;
-            if found == Some(Access::Conflict) || record.removing {
-                return self.rotate(record, found);
+            if matches!(found, Some(Access::Conflict | Access::Unexpected)) || record.removing {
+                return self.rotate(record, found, purpose);
             }
             (name, found)
         } else {
             (self.fresh(&mut record)?, None)
         };
         if self.failed != Some(name) {
-            match self.prepare(name, found) {
+            match self.prepare(name, found, purpose) {
                 Err(Failure::Refused) => self.failed = Some(name),
                 result => return result,
             }
@@ -259,18 +354,25 @@ impl<S: System> Owner<S> {
         self.failed = None;
         // One repair. Only confirmed absence permits re-registration.
         match self.remove(name) {
-            Ok(None) => match self.prepare(name, None) {
+            Ok(None) => match self.prepare(name, None, purpose) {
                 Err(Failure::Refused) => (),
                 result => return result,
             },
-            Ok(conflict) => return self.rotate(record, conflict),
-            Err(error @ (Failure::Interrupted | Failure::Cancelled)) => return Err(error),
+            Ok(conflict) => return self.rotate(record, conflict, purpose),
+            Err(error @ (Failure::Interrupted | Failure::Cancelled | Failure::Collision)) => {
+                return Err(error);
+            }
             Err(Failure::Refused) => (),
         }
-        self.rotate(record, None)
+        self.rotate(record, None, purpose)
     }
 
-    fn rotate(&mut self, mut record: Record, found: Option<Access>) -> Result<Ticket> {
+    fn rotate(
+        &mut self,
+        mut record: Record,
+        found: Option<Access>,
+        purpose: Purpose,
+    ) -> Result<Ticket> {
         if found == Some(Access::Conflict) {
             record.current = None;
             record.removing = false;
@@ -278,20 +380,22 @@ impl<S: System> Owner<S> {
         }
         self.failed = None;
         let new = self.fresh(&mut record)?;
-        self.prepare(new, None)
+        self.prepare(new, None, purpose)
     }
 
     pub fn resume(&mut self, ticket: Ticket) -> Result<()> {
-        if self.children.get(&ticket) != Some(&Stage::Suspended) {
+        let child = self.children.get_mut(&ticket).ok_or(Failure::Refused)?;
+        if child.stage != Stage::Suspended {
             return Err(Failure::Refused);
         }
-        self.children.insert(ticket, Stage::Stopping);
+        child.stage = Stage::Stopping;
         match self.system.resume(ticket) {
             Ok(()) => {
-                self.children.insert(ticket, Stage::Running);
+                child.stage = Stage::Running;
                 Ok(())
             }
             Err(Failure::Interrupted) => Err(Failure::Interrupted),
+            Err(Failure::Collision) => self.cancel(ticket),
             Err(Failure::Cancelled) => self.cancel(ticket),
             Err(Failure::Refused) => {
                 self.stop(ticket)?;
@@ -309,8 +413,8 @@ impl<S: System> Owner<S> {
     }
 
     pub fn stop(&mut self, ticket: Ticket) -> Result<()> {
-        if let Some(stage) = self.children.get_mut(&ticket) {
-            *stage = Stage::Stopping;
+        if let Some(child) = self.children.get_mut(&ticket) {
+            child.stage = Stage::Stopping;
             if !self.system.stop(ticket)? {
                 return Err(Failure::Refused);
             }
@@ -320,9 +424,9 @@ impl<S: System> Owner<S> {
     }
 
     pub fn off(&mut self) -> Result<()> {
-        self.children
-            .values_mut()
-            .for_each(|s| *s = Stage::Stopping);
+        for child in self.children.values_mut() {
+            child.stage = Stage::Stopping;
+        }
         let mut result = Ok(());
         for ticket in self.children.keys().copied().collect::<Vec<_>>() {
             match self.stop(ticket) {

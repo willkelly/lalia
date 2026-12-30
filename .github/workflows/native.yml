@@ -400,6 +400,9 @@ jobs:
     name: macOS 14 Apple and Intel voice and film trial
     if: inputs.macos_media && !inputs.windows_screens
     runs-on: macos-15-intel
+    outputs:
+      app: ${{ steps.digests.outputs.app }}
+      checks: ${{ steps.digests.outputs.checks }}
     timeout-minutes: 180
     env: *mac-target
     steps:
@@ -507,12 +510,54 @@ jobs:
           bash ../tool/parts/film-clock.sh
       - name: Pack and inspect the Mac trial
         run: python3 tool/desktop-pack.py macos-media out
+      - name: Identify the app and the signed check programs tested here
+        id: digests
+        run: |
+          app=$(shasum -a 256 out/lalia-macos-media.zip)
+          checks=$(shasum -a 256 out/tools/player-checks.tar)
+          echo "app=${app%% *}" >> "$GITHUB_OUTPUT"
+          echo "checks=${checks%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mac-player-checks
+          path: out/tools/player-checks.tar
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lalia-macos-media
           path: out/lalia-macos-media.zip*
           if-no-files-found: error
           retention-days: 7
+
+  macos-media-arm:
+    name: Packed Mac player on Apple silicon
+    needs: macos-media
+    if: inputs.macos_media
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lalia-macos-media
+          path: got
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-player-checks
+          path: checks
+      - name: Check pictures, subtitles and playback with and without the renderer
+        env:
+          APP_SHA: ${{ needs.macos-media.outputs.app }}
+          CHECKS_SHA: ${{ needs.macos-media.outputs.checks }}
+        run: |
+          shasum -a 256 -c <<EOF
+          ${APP_SHA:?}  got/lalia-macos-media.zip
+          ${CHECKS_SHA:?}  checks/player-checks.tar
+          EOF
+          python3 tool/desktop-pack.py --unpack got unpacked
+          tar xf checks/player-checks.tar -C checks
+          python3 tool/player_checks.py unpacked/Lalia.app checks
 
   pictures:
     name: Files and pictures on ${{ matrix.runner }}

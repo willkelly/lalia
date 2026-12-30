@@ -57,6 +57,16 @@ The disposable tests select both `developer` and `installed`. The
 `highlight-trial` API selects only `developer`. Building the desktop
 crate with `installed` alone gives callers no choice of worker path.
 
+On Linux and Mac the disposable installation check builds the helper
+and stand-in with `--release`. The first successful check reports the
+digest time (including reading), final identity check and launch to `A`,
+and `A` to `R` (including host checks, transfer and compilation). Total
+time includes preparation and the sealed copy on Linux. Times are in
+microseconds. If startup fails, the check prints the completed phases
+and marks the others `incomplete` before failing. The original five-second
+deadline covers the entire start. Only the example prints timings; the
+worker protocol is unchanged.
+
 On Mac `check_macos.py` runs the installed stand-in in a disposable
 `Trial.app/Contents/MacOS` with the pinned worker in `Contents/Helpers`.
 It checks missing, redirected, changed and substituted helpers, a real

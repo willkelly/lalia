@@ -1042,8 +1042,8 @@ class Composer extends StatelessWidget {
       constraints: BoxConstraints(minHeight: minHeight, maxHeight: maxHeight),
       decoration: BoxDecoration(
         color: incoming ? look.panel : look.activeComposer,
-        border: Border.all(color: look.divider),
-        borderRadius: Lalia.tileCorners,
+        border: Border.all(color: look.track),
+        borderRadius: look.tileCorners,
       ),
       child: m.Row(
         children: [

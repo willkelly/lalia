@@ -7,15 +7,23 @@ publish = false
 
 [features]
 developer = ["dep:rustix"]
-installed = ["dep:rustix", "dep:sha2"]
+installed = ["dep:rustix", "dep:sha2", "dep:getrandom"]
+
+[dependencies]
+sha2 = { version = "0.10", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs"], optional = true }
-sha2 = { version = "0.10", optional = true }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+getrandom = { version = "0.4", optional = true }
 win-custody = "=0.1.7"
-windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation", "Win32_UI_Shell"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization",
+    "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_Com",
+    "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_SystemInformation",
+    "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Shell",
+] }

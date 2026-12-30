@@ -1,17 +1,22 @@
-//! An AppContainer with no requested capabilities. Grant access only to a
-//! disposable copy of the executable. Never change the caller's file ACLs.
+//! The developer launcher alone uses a disposable executable. Installed
+//! starts must come through the folder-bound owner in `space`.
 use std::ffi::OsString;
-use std::io::{self, PipeReader, PipeWriter};
+use std::io;
+#[cfg(feature = "developer")]
+use std::io::{PipeReader, PipeWriter};
 use std::os::windows::ffi::OsStringExt;
+#[cfg(feature = "developer")]
 use std::path::Path;
 use std::ptr::null_mut;
+#[cfg(feature = "developer")]
 use tempfile::TempDir;
+#[cfg(feature = "developer")]
 use win_custody::{AppContainerAccess, AppContainerProfile, Job, JobLimits, Launch, null_device};
 use windows_sys::Win32::Foundation::MAX_PATH;
 use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows_sys::Win32::UI::Shell::{CSIDL_LOCAL_APPDATA, SHGetFolderPathW};
 
-fn windows_folders() -> io::Result<(OsString, OsString)> {
+pub(super) fn windows_folders() -> io::Result<(OsString, OsString)> {
     let mut local = [0; MAX_PATH as usize];
     // SAFETY: MAX_PATH writable WCHARs. Null token selects the current
     // user. No creation flag and no UI.
@@ -25,7 +30,7 @@ fn windows_folders() -> io::Result<(OsString, OsString)> {
         )
     };
     if hr != 0 {
-        return Err(io::Error::other(format!("local app data folder: {hr:x}")));
+        return Err(io::Error::from_raw_os_error(hr));
     }
     let end = local
         .iter()
@@ -47,8 +52,10 @@ fn windows_folders() -> io::Result<(OsString, OsString)> {
     ))
 }
 
+#[cfg(feature = "developer")]
 struct Profile(Option<AppContainerProfile>);
 
+#[cfg(feature = "developer")]
 impl Drop for Profile {
     fn drop(&mut self) {
         if let Some(profile) = self.0.take() {
@@ -57,13 +64,47 @@ impl Drop for Profile {
     }
 }
 
-pub struct Process {
+pub struct Process(Kind);
+
+enum Kind {
+    #[cfg(feature = "developer")]
+    Trial(Trial),
+    #[cfg(feature = "installed")]
+    Installed(super::space::Running),
+}
+
+#[cfg(feature = "installed")]
+impl Process {
+    pub(super) fn installed(child: super::space::Running) -> Self {
+        Self(Kind::Installed(child))
+    }
+
+    pub(super) fn targets(&self) -> Option<std::sync::Arc<super::space::Targets>> {
+        match &self.0 {
+            Kind::Installed(child) => Some(child.targets()),
+            #[cfg(feature = "developer")]
+            Kind::Trial(_) => None,
+        }
+    }
+
+    pub(super) fn stop(&mut self) -> io::Result<()> {
+        match &mut self.0 {
+            Kind::Installed(child) => child.stop(),
+            #[cfg(feature = "developer")]
+            Kind::Trial(_) => Err(io::ErrorKind::InvalidInput.into()),
+        }
+    }
+}
+
+#[cfg(feature = "developer")]
+struct Trial {
     child: win_custody::Process,
     job: Job,
     _profile: Profile,
     _dir: TempDir,
 }
 
+#[cfg(feature = "developer")]
 pub fn launch(path: &Path, input: PipeReader, output: PipeWriter) -> io::Result<Process> {
     let (local, root) = windows_folders()?;
     let dir = tempfile::Builder::new()
@@ -100,17 +141,24 @@ pub fn launch(path: &Path, input: PipeReader, output: PipeWriter) -> io::Result<
     if !child.process().is_app_container()? {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    Ok(Process {
+    Ok(Process(Kind::Trial(Trial {
         child: child.resume()?,
         job,
         _profile: profile,
         _dir: dir,
-    })
+    })))
 }
 
 impl Drop for Process {
     fn drop(&mut self) {
-        drop(self.job.terminate(1));
-        drop(self.child.wait(None));
+        match &self.0 {
+            #[cfg(feature = "developer")]
+            Kind::Trial(trial) => {
+                drop(trial.job.terminate(1));
+                drop(trial.child.wait(None));
+            }
+            #[cfg(feature = "installed")]
+            Kind::Installed(_) => (), // The shared cleanup path owns the ticket.
+        }
     }
 }

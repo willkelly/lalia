@@ -115,7 +115,7 @@ class VoiceTile extends StatelessWidget {
         padding: const EdgeInsets.all(Lalia.gap),
         decoration: BoxDecoration(
           color: look.background,
-          borderRadius: Lalia.tileCorners,
+          borderRadius: look.tileCorners,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,

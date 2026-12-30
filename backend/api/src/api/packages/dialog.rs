@@ -40,13 +40,17 @@ pub(crate) struct Controls {
     pub(crate) dialog: Mutex<Option<Dialog>>,
     #[cfg(feature = "installed-extensions")]
     pub(crate) runner: runner::Owner,
+    #[cfg(all(windows, feature = "installed-extensions"))]
+    pub(crate) home: Arc<super::worker_profile::Home>,
     recovering: AtomicUsize,
 }
 
 impl Controls {
-    /// No file access at session startup, even for an existing library.
+    /// Only the installed Windows owner checks for interrupted removals.
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self {
+            #[cfg(all(windows, feature = "installed-extensions"))]
+            home: Arc::new(super::worker_profile::Home::new(&dir)),
             dir,
             dialog: Mutex::default(),
             #[cfg(feature = "installed-extensions")]

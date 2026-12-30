@@ -1,4 +1,6 @@
-use std::io::{self, PipeReader, PipeWriter, Read, Write};
+use std::io::{self, Read, Write};
+#[cfg(any(unix, feature = "developer"))]
+use std::io::{PipeReader, PipeWriter};
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
@@ -21,14 +23,20 @@ enum Turn {
     Reduce,
 }
 
-#[cfg(all(unix, feature = "installed"))]
+#[cfg(feature = "installed")]
 type Permit = std::sync::Arc<installed::Reservation>;
 
-#[cfg(all(unix, feature = "installed"))]
+#[cfg(feature = "installed")]
 #[path = "installed.rs"]
 mod installed;
-#[cfg(all(unix, feature = "installed"))]
+#[cfg(feature = "installed")]
 pub use installed::{Filters, Installed, Owner, Place, Preparation, Running, Startup, cleanup};
+
+#[cfg(all(windows, feature = "installed"))]
+#[path = "space/mod.rs"]
+mod space;
+#[cfg(all(windows, feature = "installed"))]
+pub use space::{Problem, Space, Store};
 
 #[cfg_attr(windows, path = "windows.rs")]
 #[cfg_attr(any(target_os = "linux", target_os = "macos"), path = "unix.rs")]
@@ -43,6 +51,7 @@ pub fn spawn(path: &Path) -> io::Result<(platform::Process, PipeWriter, PipeRead
     launch(path)
 }
 
+#[cfg(any(unix, feature = "developer"))]
 fn launch(path: &Path) -> io::Result<(platform::Process, PipeWriter, PipeReader)> {
     let (input, send) = io::pipe()?;
     let (receive, output) = io::pipe()?;
@@ -59,9 +68,9 @@ struct Request {
 
 pub struct Worker {
     connection: Option<Connection>,
-    #[cfg(all(unix, feature = "installed"))]
+    #[cfg(feature = "installed")]
     startup: Option<Startup>,
-    #[cfg(all(unix, feature = "installed"))]
+    #[cfg(feature = "installed")]
     failure: Option<io::Error>,
 }
 
@@ -72,7 +81,7 @@ struct Connection {
     process: platform::Process,
     send: Option<mpsc::SyncSender<Request>>,
     pump: Pump,
-    #[cfg(all(unix, feature = "installed"))]
+    #[cfg(feature = "installed")]
     reservation: Option<Permit>,
 }
 
@@ -90,9 +99,9 @@ impl Worker {
     fn empty() -> Self {
         Self {
             connection: None,
-            #[cfg(all(unix, feature = "installed"))]
+            #[cfg(feature = "installed")]
             startup: None,
-            #[cfg(all(unix, feature = "installed"))]
+            #[cfg(feature = "installed")]
             failure: None,
         }
     }
@@ -120,7 +129,9 @@ impl Worker {
             component,
             mode,
             Instant::now() + STARTUP,
-            #[cfg(all(unix, feature = "installed"))]
+            #[cfg(feature = "installed")]
+            None,
+            #[cfg(all(windows, feature = "installed"))]
             None,
         )?;
         Ok(worker)
@@ -132,7 +143,8 @@ impl Worker {
         component: &[u8],
         mode: Mode,
         deadline: Instant,
-        #[cfg(all(unix, feature = "installed"))] reservation: Option<Permit>,
+        #[cfg(feature = "installed")] reservation: Option<Permit>,
+        #[cfg(all(windows, feature = "installed"))] image: Option<&Installed>,
     ) -> io::Result<()> {
         if component.len() > pipe::COMPONENT || mode != Mode::Highlight && component.is_empty() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -141,18 +153,31 @@ impl Worker {
             return Err(io::ErrorKind::TimedOut.into());
         }
         let (send, requests) = mpsc::sync_channel::<Request>(1);
+        #[cfg(any(unix, not(feature = "installed")))]
         let (process, mut input, mut output) = launch(path)?;
+        #[cfg(all(windows, feature = "installed"))]
+        let (process, mut input, mut output) = match image {
+            Some(image) => image.spawn(path)?,
+            #[cfg(feature = "developer")]
+            None => launch(path)?,
+            #[cfg(not(feature = "developer"))]
+            None => return Err(io::ErrorKind::PermissionDenied.into()),
+        };
+        #[cfg(all(windows, feature = "installed"))]
+        let targets = process.targets();
         // Even a failure to start the pipe thread now has an owner.
         self.connection = Some(Connection {
             mode,
             process,
             send: Some(send),
             pump: Pump(None),
-            #[cfg(all(unix, feature = "installed"))]
+            #[cfg(feature = "installed")]
             reservation,
         });
         #[cfg(target_os = "macos")]
         let mut targets = self.connection.as_mut().unwrap().process.targets.take();
+        #[cfg(all(unix, feature = "installed", feature = "developer"))]
+        let mut trial = self.startup.clone();
         let task = thread::Builder::new().spawn(move || {
             for request in requests {
                 let mut exchange = || -> io::Result<Vec<u8>> {
@@ -165,8 +190,16 @@ impl Worker {
                         if ack != *b"A" {
                             return Err(io::ErrorKind::InvalidData.into());
                         }
+                        #[cfg(all(unix, feature = "installed", feature = "developer"))]
+                        if let Some(startup) = trial.take() {
+                            startup.acknowledged();
+                        }
                         #[cfg(target_os = "macos")]
                         targets.take().ok_or(io::ErrorKind::InvalidData)?.verify()?;
+                        #[cfg(all(windows, feature = "installed"))]
+                        if let Some(targets) = &targets {
+                            targets.verify()?;
+                        }
                         if Instant::now() >= request.deadline {
                             return Err(io::ErrorKind::TimedOut.into());
                         }
@@ -247,9 +280,9 @@ impl Worker {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let (reply, answer) = mpsc::channel();
-        #[cfg(all(unix, feature = "installed"))]
+        #[cfg(feature = "installed")]
         let startup = self.startup.take();
-        #[cfg(all(unix, feature = "installed"))]
+        #[cfg(feature = "installed")]
         if let Some(startup) = &startup {
             startup.listen(&reply)?;
         }
@@ -268,7 +301,7 @@ impl Worker {
                 _ => Err(io::ErrorKind::TimedOut.into()),
             }
         };
-        #[cfg(all(unix, feature = "installed"))]
+        #[cfg(feature = "installed")]
         if let Some(startup) = startup {
             startup.finished();
         }
@@ -284,7 +317,7 @@ impl Worker {
         let Some(connection) = self.connection.take() else {
             return;
         };
-        #[cfg(all(unix, feature = "installed"))]
+        #[cfg(feature = "installed")]
         if connection.reservation.is_some() {
             self.failure = installed::finish(connection).err();
             return;

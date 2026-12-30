@@ -693,8 +693,8 @@ class CalendarScreen extends StatelessWidget {
           selected: true,
           child: FilledButton(
             style: FilledButton.styleFrom(
-              disabledBackgroundColor: Look.of(context).accent,
-              disabledForegroundColor: Colors.black,
+              disabledBackgroundColor: look.accent,
+              disabledForegroundColor: look.accentOn,
             ),
             onPressed: null,
             child: Text(label),
@@ -720,7 +720,7 @@ class CalendarScreen extends StatelessWidget {
         child: Material(
           color: look.panelRaised,
           borderRadius: BorderRadius.circular(Lalia.radius),
-          child: InkWell(
+          child: inkTarget(
             borderRadius: BorderRadius.circular(Lalia.radius),
             onTap: expandable
                 ? () => store.dispatch(CalendarExpand(view, row))

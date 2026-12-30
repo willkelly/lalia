@@ -40,9 +40,9 @@ class LinkCard extends StatelessWidget {
           margin: const EdgeInsets.symmetric(vertical: 5),
           child: Material(
             color: look.quote,
-            borderRadius: Lalia.tileCorners,
+            borderRadius: look.tileCorners,
             clipBehavior: Clip.antiAlias,
-            child: InkWell(
+            child: inkTarget(
               onTap: () => store.dispatch(OpenLink(link.text)),
               child: Container(
                 decoration: BoxDecoration(

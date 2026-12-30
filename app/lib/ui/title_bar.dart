@@ -256,7 +256,7 @@ class TitleBar extends StatelessWidget {
       child: Hint(
         compact ? message : 'Show status',
         excludeFromSemantics: true,
-        child: InkWell(
+        child: inkTarget(
           // Why it stopped stands in the line below the bar.
           onTap: () => store.dispatch(ShowStatus(state.coreStopped ?? message)),
           borderRadius: BorderRadius.circular(Lalia.radius),

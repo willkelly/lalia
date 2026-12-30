@@ -9,6 +9,10 @@ publish = false
 [workspace]
 members = ["desktop"]
 
+[features]
+# A separately pinned helper, never selected by the developer trial.
+installed = ["dep:windows-sys"]
+
 [dependencies]
 wasmtime = { version = "52.0.1", default-features = false, features = [
     "component-model", "cranelift", "pulley", "runtime", "std", "wat",
@@ -22,6 +26,11 @@ seccompiler = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 win-custody = "=0.1.7"
+windows-sys = { version = "0.61.2", optional = true, features = [
+    "Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security",
+    "Win32_Security_Isolation", "Win32_System_Diagnostics_Debug",
+    "Win32_System_Registry", "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 hegeltest = "0.54.5"

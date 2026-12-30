@@ -152,7 +152,7 @@ fn activate(
         dialog,
         (copy, saved),
         access,
-        &rt.node,
+        rt,
         move || show.send_modify(|spec| spec.extension_revision += 1),
         move |number| {
             let spec = current.borrow();

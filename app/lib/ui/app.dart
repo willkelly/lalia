@@ -89,9 +89,10 @@ class LayoutFit {
             ColumnWidth.full => 360,
           };
     final sides = layout.fixed;
+    final gap = Look.of(context).gap;
     final needed = sides.fold<double>(
-      0,
-      (sum, c) => sum + sideWidth(c) + Lalia.gap,
+      2 * Lalia.gap, // Outer gutters.
+      (sum, c) => sum + sideWidth(c) + gap,
     );
     listOnRight = layout.right.any((c) => c.items.single.key == 'chat-list');
     final show = width > drawerWidth && width - needed >= 400;
@@ -106,7 +107,7 @@ class LayoutFit {
     drawer = !left.containsKey('chat-list') && !right.containsKey('chat-list');
     fit = width <= narrowWidth
         ? 1
-        : max(1, (width - (show ? needed : 0) - 2 * Lalia.gap) ~/ 360);
+        : max(1, (width - (show ? needed : 2 * Lalia.gap)) ~/ 360);
   }
   final left = <String, double>{};
   final right = <String, double>{};
@@ -126,7 +127,7 @@ class StripFit {
   ) {
     final first = space.columns.indexOf(columns.first);
     peekWidth = 24 * iconScale(context);
-    final edge = peekWidth + Lalia.gap;
+    final edge = peekWidth + Look.of(context).gap;
     final edges = fit > 1 && width >= 300 * columns.length + 2 * edge;
     left = edges && first > 0;
     right = edges && first + columns.length < space.columns.length;
@@ -154,11 +155,12 @@ class StripFit {
 
   static double columnWidth(
     double width,
+    double gap,
     List<Col> columns,
     Col? focus,
     int index,
   ) {
-    final available = width - (columns.length - 1) * Lalia.gap;
+    final available = width - (columns.length - 1) * gap;
     if (columns.length != 2 || focus?.width != ColumnWidth.wide) {
       return available / columns.length;
     }
@@ -1287,6 +1289,7 @@ class ShellState extends State<Shell> {
           ),
         );
         final friends = state.inFriends;
+        final gap = Look.of(context).gap;
         final chats = m.Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -1295,11 +1298,11 @@ class ShellState extends State<Shell> {
             if (sides != null)
               for (final col in sides.left.entries) ...[
                 side(col),
-                const SizedBox(width: Lalia.gap),
+                SizedBox(width: gap),
               ]
             else if (!drawer) ...[
               FocusTraversalGroup(child: sidebar),
-              const SizedBox(width: Lalia.gap),
+              SizedBox(width: gap),
             ],
             Expanded(
               key: const ValueKey('strip'),
@@ -1307,7 +1310,7 @@ class ShellState extends State<Shell> {
             ),
             if (sides != null)
               for (final col in sides.right.entries) ...[
-                const SizedBox(width: Lalia.gap),
+                SizedBox(width: gap),
                 side(col),
               ],
           ],
@@ -1483,7 +1486,7 @@ class ShellState extends State<Shell> {
         padding: const EdgeInsets.all(Lalia.pad),
         decoration: BoxDecoration(
           color: Look.of(context).dialog,
-          borderRadius: Lalia.tileCorners,
+          borderRadius: Look.of(context).tileCorners,
         ),
         child: directory.scope != state.memberScope || state.coreStopped != null
             ? const Text('This network’s directory is unavailable.')
@@ -1503,6 +1506,7 @@ class ShellState extends State<Shell> {
   /// does.  The strip is the same child either way, so no pane is built
   /// anew when the room comes or goes.
   Widget _withRoom(int fit, bool drawer, bool mentions) {
+    final look = Look.of(context);
     final open = store.watch.open;
     final beside = fit > 1;
     Widget panel() => RoomPanel(store: store);
@@ -1522,30 +1526,30 @@ class ShellState extends State<Shell> {
                   MediaQuery.sizeOf(context).height * .46,
                   320 * lineScale(context),
                 ),
-                max(0, box.maxHeight - Lalia.gap) * .66,
+                max(0, box.maxHeight - look.gap) * .66,
               ),
-              child: ClipRRect(borderRadius: Lalia.tileCorners, child: panel()),
+              child: ClipRRect(borderRadius: look.tileCorners, child: panel()),
             ),
-            const SizedBox(height: Lalia.gap),
+            SizedBox(height: look.gap),
           ],
           Expanded(
             key: const ValueKey('strip'),
             child: _strip(open && beside ? fit - 1 : fit, drawer, mentions),
           ),
           if (open && beside) ...[
-            const SizedBox(width: Lalia.gap),
+            SizedBox(width: look.gap),
             SizedBox(
               key: const ValueKey('room'),
               // Give the picture spare width, leaving a readable column
               // for each chat. A short window needs less room for video.
               width: max(
-                (box.maxWidth - Lalia.gap) / fit,
+                (box.maxWidth - look.gap) / fit,
                 min(
                   box.maxHeight * 4 / 3,
-                  box.maxWidth - Lalia.gap - 360 * (fit - 1),
+                  box.maxWidth - look.gap - 360 * (fit - 1),
                 ),
               ),
-              child: ClipRRect(borderRadius: Lalia.tileCorners, child: panel()),
+              child: ClipRRect(borderRadius: look.tileCorners, child: panel()),
             ),
           ],
         ],
@@ -1730,7 +1734,7 @@ class ShellState extends State<Shell> {
         key: ValueKey(pane.chat),
         flex: pane.weight,
         child: ClipRRect(
-          borderRadius: Lalia.tileCorners,
+          borderRadius: look.tileCorners,
           child: ColoredBox(
             color: active ? look.bg : look.inactivePane,
             child: page == null
@@ -1772,7 +1776,7 @@ class ShellState extends State<Shell> {
     return ExcludeFocus(
       child: IgnorePointer(
         child: m.Row(
-          spacing: Lalia.gap,
+          spacing: Look.of(context).gap,
           children: [
             for (
               var i = first;
@@ -1781,7 +1785,7 @@ class ShellState extends State<Shell> {
             )
               Expanded(
                 child: Column(
-                  spacing: Lalia.gap,
+                  spacing: Look.of(context).gap,
                   children: [
                     for (final pane in layout.panes)
                       if (pane.column == i && (fit > 1 || pane.selected))
@@ -1949,7 +1953,8 @@ class ShellState extends State<Shell> {
                   final panes = extent.deflate(padding);
                   final glide = columns.length == 1
                       ? 64.0
-                      : (panes.maxWidth + Lalia.gap) / columns.length;
+                      : (panes.maxWidth + Look.of(context).gap) /
+                            columns.length;
                   // Keep taking wheel events over the whole viewport even
                   // while the next panes are gliding under the pointer.
                   return Listener(
@@ -2044,7 +2049,7 @@ class ShellState extends State<Shell> {
       width: width,
       child: Material(
         color: look.inactivePane,
-        borderRadius: Lalia.tileCorners,
+        borderRadius: look.tileCorners,
         child: Pressable(
           identifier: ident('peek', id),
           label: state.labelName(id),
@@ -2073,9 +2078,10 @@ class ShellState extends State<Shell> {
     int lines,
   ) {
     final focused = state.activeSpace.column;
+    final gap = Look.of(context).gap;
     double width(int j) =>
-        StripFit.columnWidth(box.maxWidth, columns, focused, j);
-    double left(int j) => j * (width(0) + Lalia.gap);
+        StripFit.columnWidth(box.maxWidth, gap, columns, focused, j);
+    double left(int j) => j * (width(0) + gap);
     final unit = box.maxHeight / (lines + itemChromeLines);
     return Stack(
       children: [
@@ -2166,7 +2172,7 @@ class ShellState extends State<Shell> {
       child: MetaData(
         metaData: (fileChat: item.chat),
         child: ClipRRect(
-          borderRadius: Lalia.tileCorners,
+          borderRadius: Look.of(context).tileCorners,
           child: PaneView(
             key: ValueKey(ident('pane', item.chat)),
             store: store,

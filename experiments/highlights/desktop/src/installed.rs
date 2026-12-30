@@ -1,16 +1,20 @@
 //! Only launch the worker shipped with this executable.
 use super::{Connection, Worker};
 use crate::WORKER_LIMIT;
+#[cfg(unix)]
 use rustix::fs::{self, Mode, OFlags};
 #[cfg(target_os = "linux")]
 use rustix::fs::{Access, AtFlags, MemfdFlags, SealFlags};
 use sha2::{Digest, Sha256};
-use std::fs::{File, Metadata};
+use std::fs::File;
+#[cfg(unix)]
+use std::fs::Metadata;
 #[cfg(target_os = "linux")]
 use std::io::Seek;
 use std::io::{self, Read};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -29,9 +33,18 @@ pub struct Startup(Arc<Signal>);
 struct Signal {
     cancelled: AtomicBool,
     waiting: Mutex<Option<Answer>>,
+    #[cfg(all(unix, feature = "developer"))]
+    digest: std::sync::OnceLock<std::time::Duration>,
+    #[cfg(all(unix, feature = "developer"))]
+    ack: std::sync::OnceLock<Instant>,
 }
 
 impl Startup {
+    #[cfg(all(unix, feature = "developer"))]
+    pub(super) fn acknowledged(&self) {
+        let _ = self.0.ack.set(Instant::now());
+    }
+
     pub fn cancel(&self) {
         self.0.cancelled.store(true, Ordering::Release);
         if let Some(reply) = self.0.waiting.lock().unwrap().take() {
@@ -39,7 +52,7 @@ impl Startup {
         }
     }
 
-    fn check(&self) -> io::Result<()> {
+    pub(super) fn check(&self) -> io::Result<()> {
         if self.0.cancelled.load(Ordering::Acquire) {
             return Err(io::ErrorKind::Interrupted.into());
         }
@@ -127,6 +140,7 @@ impl Preparation {
 }
 
 const DAMAGED: &str = "The worker does not match this build.";
+#[cfg(unix)]
 const CHANGED: &str = "The worker changed before startup.";
 #[cfg(target_os = "linux")]
 const BLOCKED: &str = "Linux could not prepare a sealed executable.";
@@ -259,7 +273,10 @@ pub struct Installed {
     deadline: Instant,
     path: PathBuf,
     _original: File,
+    #[cfg(unix)]
     before: Metadata,
+    #[cfg(windows)]
+    space: Option<super::Space>,
     #[cfg(target_os = "linux")]
     image: File,
     reservation: Arc<Reservation>,
@@ -292,25 +309,79 @@ impl Installed {
         let path = host.with_file_name("lalia-highlight-worker");
         #[cfg(target_os = "macos")]
         let path = helper(&host)?;
+        #[cfg(windows)]
+        let path = host.with_file_name("lalia-highlight-worker.exe");
+        #[cfg(unix)]
         let (original, before) = source(&path)?;
+        #[cfg(windows)]
+        let original = super::space::source(&path, LIMIT).map_err(|_| Preparation::Missing)?;
         #[cfg(target_os = "linux")]
         let image = verified(&original, &startup, deadline)?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         verify_hash(&original, &startup, deadline)?;
         Ok(Self {
             startup,
             deadline,
             path,
             _original: original,
+            #[cfg(unix)]
             before,
+            #[cfg(windows)]
+            space: None,
             #[cfg(target_os = "linux")]
             image,
             reservation,
         })
     }
 
+    #[cfg(windows)]
+    pub fn in_space(mut self, space: &super::Space) -> Self {
+        self.space = Some(space.clone());
+        self
+    }
+
+    #[cfg(windows)]
+    pub(super) fn spawn(
+        &self,
+        path: &Path,
+    ) -> io::Result<(super::platform::Process, io::PipeWriter, io::PipeReader)> {
+        let space = self.space.as_ref().ok_or(io::ErrorKind::PermissionDenied)?;
+        space.launch(
+            path,
+            &self._original,
+            &self.startup,
+            self.deadline,
+            self.reservation.clone(),
+        )
+    }
+
     pub fn start(self, component: &[u8]) -> Result<Running, &'static str> {
         self.launch(component, super::Mode::Highlight)
+    }
+
+    /// Disposable installation trial only. Include the final identity
+    /// check in launch and the host's checks after A in compilation.
+    #[cfg(all(unix, feature = "developer"))]
+    pub fn timed_start(
+        self,
+        component: &[u8],
+        report: impl FnOnce([Option<u128>; 3]),
+    ) -> Result<Running, &'static str> {
+        // Only prepare() guarantees a fresh signal for this single start.
+        if !matches!(*self.reservation, Reservation::Check) {
+            return Err("Timing requires an installation check.");
+        }
+        let signal = self.startup.0.clone();
+        let spawn = Instant::now();
+        let running = self.start(component);
+        let ready = running.is_ok().then(Instant::now);
+        let ack = signal.ack.get().copied();
+        report([
+            signal.digest.get().map(std::time::Duration::as_micros),
+            ack.map(|a| (a - spawn).as_micros()),
+            ack.zip(ready).map(|(a, r)| (r - a).as_micros()),
+        ]);
+        running
     }
 
     pub fn drawing(self, component: &[u8]) -> Result<Running, &'static str> {
@@ -329,9 +400,12 @@ impl Installed {
         if self.path.canonicalize().map_err(|_| CHANGED)? != self.path {
             return Err(CHANGED);
         }
-        let now = self.path.symlink_metadata().map_err(|_| CHANGED)?;
-        if identity(&now) != identity(&self.before) {
-            return Err(CHANGED);
+        #[cfg(unix)]
+        {
+            let now = self.path.symlink_metadata().map_err(|_| CHANGED)?;
+            if identity(&now) != identity(&self.before) {
+                return Err(CHANGED);
+            }
         }
         let mut worker = Worker::empty();
         self.startup.check().map_err(|_| "Start cancelled.")?;
@@ -339,12 +413,19 @@ impl Installed {
         // Linux launches only the sealed image. On Mac the application
         // bundle is trusted; require the same fixed, link-free path.
         #[cfg(target_os = "linux")]
-        let path = descriptor(&self.image);
-        #[cfg(target_os = "macos")]
-        let path = self.path;
-        let permit = self.reservation;
+        let path = &descriptor(&self.image);
+        #[cfg(any(windows, target_os = "macos"))]
+        let path = &self.path;
         if worker
-            .connect(&path, component, mode, self.deadline, Some(permit))
+            .connect(
+                path,
+                component,
+                mode,
+                self.deadline,
+                Some(self.reservation.clone()),
+                #[cfg(windows)]
+                Some(&self),
+            )
             .is_err()
         {
             worker.stop();
@@ -431,6 +512,7 @@ fn collect(lock: &Mutex<()>, belongs: impl Fn(&Reservation) -> bool) -> io::Resu
     result
 }
 
+#[cfg(unix)]
 fn identity(meta: &Metadata) -> (u64, u64, i64, i64) {
     (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec())
 }
@@ -455,6 +537,7 @@ fn descriptor(file: &File) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
+#[cfg(unix)]
 fn source(path: &Path) -> Result<(File, Metadata), Preparation> {
     let flags =
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
@@ -497,10 +580,14 @@ fn verified(file: &File, startup: &Startup, deadline: Instant) -> Result<File, P
 fn verify_hash(file: &File, startup: &Startup, deadline: Instant) -> Result<(), Preparation> {
     let pin = option_env!("LALIA_BUILD_WORKER_SHA256")
         .ok_or(Preparation::Refused("This build has no worker pin."))?;
+    #[cfg(all(unix, feature = "developer"))]
+    let began = Instant::now();
     let mut hash = Sha256::new();
     let n = Reading(startup, deadline, file.take(LIMIT + 1)).copy(&mut hash, DAMAGED)?;
     if n > LIMIT || format!("{:x}", hash.finalize()) != pin {
         return Err(Preparation::Refused(DAMAGED));
     }
+    #[cfg(all(unix, feature = "developer"))]
+    let _ = startup.0.digest.set(began.elapsed());
     Ok(())
 }

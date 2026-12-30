@@ -7,6 +7,8 @@ import socket
 import subprocess
 import tempfile
 
+from check_startup import timed_start
+
 
 def installed(root, binary, example):
     contents = root / "Trial.app/Contents"
@@ -55,7 +57,8 @@ def installed(root, binary, example):
     subprocess.run([host, "control"], cwd=root, env=env, check=True, timeout=15)
     assert (root / "neighbour").is_file()
     (root / "neighbour").unlink()
-    check(verified=True)
+    timed_start(host, host.parent, env)
+    assert not list(scratch.iterdir())
     alias = root / "linked"
     alias.symlink_to(contents.parent, target_is_directory=True)
     check(verified=True, launcher=alias / "Contents/MacOS/trial")

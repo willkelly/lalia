@@ -246,7 +246,8 @@ class MessagePicture extends StatelessWidget {
             label: 'Show ${named.name} large',
             child: Material(
               type: MaterialType.transparency,
-              child: InkWell(
+              child: inkTarget(
+                overPicture: true,
                 onTap: () => store.dispatch(OpenPicture(row, part)),
               ),
             ),

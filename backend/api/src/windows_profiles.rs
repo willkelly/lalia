@@ -224,6 +224,49 @@ fn open(path: &Path, access: u32) -> Result<Option<(File, bool)>> {
     Ok(Some((entry, directory)))
 }
 
+#[cfg(feature = "installed-extensions")]
+pub(crate) fn record(path: &Path) -> Result<File> {
+    match open(path, FILE_READ_DATA)? {
+        Some((file, false)) if file.metadata()?.is_file() => Ok(file),
+        _ => Err(ErrorKind::InvalidData.into()),
+    }
+}
+
+#[cfg(feature = "installed-extensions")]
+pub(crate) fn replace(tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    fn wide(path: &Path) -> Result<Vec<u16>> {
+        let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+        if units.contains(&0) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        units.push(0);
+        Ok(units)
+    }
+    // A broken link is an occupied destination too. Never replace an
+    // entry that we would have refused as the source of a record.
+    match record(path) {
+        Ok(_) => (),
+        Err(e) if e.kind() == ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let src = wide(tmp.path())?;
+    let dest = wide(path)?;
+    // Match tempfile's removal of FILE_ATTRIBUTE_TEMPORARY. Keep its
+    // cleanup guard until the same-directory move succeeds.
+    // SAFETY: both paths are terminated and remain live through the calls.
+    unsafe {
+        check(SetFileAttributesW(src.as_ptr(), FILE_ATTRIBUTE_NORMAL))?;
+        check(MoveFileExW(
+            src.as_ptr(),
+            dest.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        ))?;
+    }
+    let mut tmp = tmp;
+    tmp.disable_cleanup(true);
+    Ok(())
+}
+
 fn repair(path: &Path, folder: &Rules, file: &Rules) -> Result<()> {
     let repair_child = |child: fs::DirEntry| {
         let directory = child.file_type()?.is_dir();

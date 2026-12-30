@@ -574,7 +574,7 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
             import player_checks
             check_fonts(unpacked / "Lalia.app")
             check_macos_media(unpacked / "Lalia.app")
-            player_checks.mac(unpacked / "Lalia.app", sdk, PLAYER)
+            player_checks.mac(unpacked / "Lalia.app", PLAYER, sdk=sdk, archive=tools / "player-checks.tar")
         desktop_notices.check(edition, unpacked, player=player, sdk=sdk)
 
 

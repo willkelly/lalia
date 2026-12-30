@@ -40,7 +40,7 @@ Future<void> showFullscreen(BuildContext context, Widget child) async {
   final route = PageRouteBuilder<void>(
     transitionDuration: Duration.zero,
     reverseTransitionDuration: Duration.zero,
-    pageBuilder: (context, _, _) => Material(
+    pageBuilder: (context, _, _) => OnPicture(
       color: Colors.black,
       child: CallbackShortcuts(
         bindings: {

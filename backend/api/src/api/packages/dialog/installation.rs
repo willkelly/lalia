@@ -281,13 +281,20 @@ impl Check {
     }
 
     /// No session or dialog lock while preparing, compiling, calling or stopping.
-    pub(crate) fn run(self) -> Result<Checked, ChangeError> {
+    pub(crate) fn run(
+        self,
+        #[cfg(windows)] space: impl FnOnce() -> io::Result<lalia_highlight_desktop::Space>,
+    ) -> Result<Checked, ChangeError> {
         self.current()?;
         // A previous failure can still own a process. A fresh, explicit
         // confirmation may collect it but cannot revive the old check.
         lalia_highlight_desktop::cleanup().map_err(ChangeError::Check)?;
         self.current()?;
         let image = Installed::prepare().map_err(ChangeError::Worker)?;
+        self.current()?;
+        #[cfg(windows)]
+        let image = image.in_space(&space()?);
+        #[cfg(windows)]
         self.current()?;
         let package = self.review.details();
         let mut worker = match package.interface {

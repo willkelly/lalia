@@ -868,18 +868,16 @@ mixin _TranscriptSelection on State<Log> {
     ),
   );
 
-  Widget _highlight(_LogEntry entry, int index, {required MessageLine child}) =>
-      CustomPaint(
-        key: entry.key,
-        foregroundPainter: _Highlight(
-          _range,
-          entry,
-          index,
-          child._parts,
-          Look.of(context).accent.withValues(alpha: .22),
-        ),
-        child: child,
-      );
+  Widget _highlight(
+    _LogEntry entry,
+    int index,
+    Color color, {
+    required MessageLine child,
+  }) => CustomPaint(
+    key: entry.key,
+    foregroundPainter: _Highlight(_range, entry, index, child._parts, color),
+    child: child,
+  );
 }
 
 class _Highlight extends CustomPainter {

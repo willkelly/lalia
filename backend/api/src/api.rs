@@ -2456,6 +2456,8 @@ fn shutdown_extensions(rt: &SessionRuntime) {
         controls.close();
         #[cfg(feature = "installed-extensions")]
         controls.runner.end();
+        #[cfg(all(windows, feature = "installed-extensions"))]
+        controls.home.close();
     }
 }
 

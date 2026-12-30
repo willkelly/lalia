@@ -947,7 +947,7 @@ class _RoomPanelState extends State<RoomPanel>
   /// room offers it. A single click in the room never takes the keyboard
   /// from the composer. In fullscreen it hides or shows the controls.
   Widget _surfaceOf(RoomView view, PlayerView? player, VoidCallback? toggle) {
-    final look = Look.of(context);
+    const look = Look.standard;
     final room = store.watch.room;
     final texture = player?.texture;
     final waiting = texture != null && (player?.waiting ?? false);
@@ -1017,7 +1017,7 @@ class _RoomPanelState extends State<RoomPanel>
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
                             child: Container(
-                              color: Colors.black54,
+                              color: Colors.black87,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 6,
                                 vertical: 2,
@@ -1050,7 +1050,7 @@ class _RoomPanelState extends State<RoomPanel>
         ),
       ),
     );
-    return surface;
+    return OnPicture(child: surface);
   }
 
   /// The seek bar where seeking is offered; otherwise how far along the

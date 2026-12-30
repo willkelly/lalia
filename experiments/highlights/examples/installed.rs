@@ -64,7 +64,23 @@ fn check() -> Result<(), &'static str> {
     use std::io::{self, Read, Write};
     use std::time::{Duration, Instant};
 
-    let installed = Installed::prepare().map_err(|why| why.message())?;
+    let timed = std::env::args_os().nth(1).is_some_and(|arg| arg == "timed");
+    let began = Instant::now();
+    let report = |times: [Option<u128>; 3]| {
+        let total = began.elapsed().as_micros();
+        let [digest, spawn, compile] =
+            times.map(|us| us.map_or_else(|| "incomplete".to_owned(), |n| n.to_string()));
+        println!(
+            "Startup digest_us={digest} spawn_to_A_us={spawn} A_to_R_us={compile} total_us={total}"
+        );
+    };
+    let installed = Installed::prepare().map_err(|why| {
+        if timed {
+            // Digest verification is the last step of preparation.
+            report([None; 3]);
+        }
+        why.message()
+    })?;
     // The test can change the installation at this precise boundary.
     const CHANGED: &str = "The worker changed before startup.";
     println!("Worker verified.");
@@ -74,7 +90,12 @@ fn check() -> Result<(), &'static str> {
     if go != *b"!" && go != *b"?" {
         return Err(CHANGED);
     }
-    let mut worker = installed.start(include_bytes!("../friends.wat"))?;
+    let component = include_bytes!("../friends.wat");
+    let mut worker = if timed {
+        installed.timed_start(component, report)?
+    } else {
+        installed.start(component)?
+    };
     // Let the Linux test inspect confinement before any message.
     let inspect = go == *b"?";
     if inspect {

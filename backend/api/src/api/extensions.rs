@@ -346,13 +346,21 @@ impl Panel {
     }
 
     pub fn confirm_damaged(&self, removal: &DamagedRemoval) -> io::Result<()> {
+        #[cfg(all(windows, feature = "installed-extensions"))]
+        let home = self.home()?;
+        #[cfg(all(windows, feature = "installed-extensions"))]
+        let change = home.change()?;
         #[cfg(feature = "installed-extensions")]
         return self
             .changing(|dialog, _, retire| {
                 let library = dialog.library.clone();
-                Ok(dialog
-                    .confirm_damaged(removal, |name| retire(Some(name), &|| library.forget(name)))
-                    .map_err(Into::into))
+                let result = dialog
+                    .confirm_damaged(removal, |name| retire(Some(name), &|| library.forget(name)));
+                #[cfg(windows)]
+                if result.is_ok() {
+                    change.removed(&library);
+                }
+                Ok(result.map_err(Into::into))
             })
             .map_err(ChangeError::into_io);
         #[cfg(not(feature = "installed-extensions"))]
@@ -384,12 +392,21 @@ impl Panel {
         self.apply_with(select, None).map(|(copy, _)| copy)
     }
 
+    #[cfg(all(windows, feature = "installed-extensions"))]
+    fn home(&self) -> io::Result<std::sync::Arc<super::packages::worker_profile::Home>> {
+        self.with(|_, rt| Ok(rt.extensions.as_ref().unwrap().home.clone()))
+    }
+
     #[cfg(feature = "installed-extensions")]
     fn apply_with(
         &self,
         select: impl FnOnce(&Dialog) -> io::Result<Proposal>,
         choices: Option<super::extension_window::ExtensionChoicesDto>,
     ) -> Result<(Option<Details>, Option<Permission>), ChangeError> {
+        #[cfg(windows)]
+        let home = self.home()?;
+        #[cfg(windows)]
+        let change = home.change()?;
         let available = |rt: &SessionRuntime| {
             live(rt)?;
             if rt.extensions.as_ref().unwrap().recovering() {
@@ -433,13 +450,22 @@ impl Panel {
                 }
                 Ok(())
             });
+            #[cfg(windows)]
+            if matches!(&check, Ok(None)) {
+                change.removed(&library);
+            }
             Ok(check.map(|check| (proposal.incoming, check, grant)))
         })?;
         let permission = if let Some(check) = check {
             let expected = copy
                 .as_ref()
                 .ok_or_else(|| ChangeError::Check(io::Error::other("missing copy")))?;
-            let checked = check.run().map_err(ChangeError::after_stop)?;
+            let checked = check
+                .run(
+                    #[cfg(windows)]
+                    || change.install(),
+                )
+                .map_err(ChangeError::after_stop)?;
             self.with(|dialog, rt| {
                 let publish = dialog
                     .publish(checked, || {

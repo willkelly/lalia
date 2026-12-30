@@ -1,14 +1,17 @@
 // The colours: everything written can be read, and nothing is left at a
 // toolkit default.
 
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/ui/app.dart';
-import 'package:lalia/ui/model.dart' show OpenPicker;
+import 'package:lalia/ui/appearance_file.dart';
+import 'package:lalia/ui/model.dart' show OpenPicker, SharedLayout;
 import 'package:lalia/ui/theme.dart';
+import 'package:lalia/ui/theme_file.dart';
 
 import 'support/app.dart';
 import 'support/hegel.dart';
@@ -56,7 +59,270 @@ final tokens = {
   'accentOn': Look.standard.accentOn,
 };
 
+SharedTheme _read(Map<String, Object?> fields) => SharedTheme.read(
+  AppearanceFile.read('example.lalia-theme', utf8.encode(jsonEncode(fields))),
+);
+
+// Enumerate the pairs here too. Leaving a surface out of the reader must
+// not also remove it from the test.
+void _check(Look look) {
+  final tracks = [
+    look.background,
+    look.panel,
+    look.activePane,
+    look.panelRaised,
+    look.activeComposer,
+  ];
+  final signals = [look.accent, look.warning, look.danger];
+  final paper = [...tracks, look.accentTint];
+  final ordinary = [look.text, look.textDim, look.textFaint];
+  final stock = look == Look.standard || look == Look.light;
+  final theme = look.theme();
+  final hover = theme.hoverColor;
+  expect(theme.splashColor.a, greaterThan(0));
+  final field = look.fieldSelection;
+  final selection = look.transcriptSelection(called: false);
+  final called = look.transcriptSelection(called: true);
+  Color mixed(Color top, Color bottom) =>
+      Color(Color.alphaBlend(top, bottom).toARGB32());
+  for (final tint in [field, selection, called]) {
+    expect(tint.a, greaterThan(0));
+  }
+  void pair(Color ink, Color fill, double minimum) {
+    expect(ink.a, 1);
+    expect(fill.a, 1);
+    expect(
+      contrast(ink, fill),
+      greaterThanOrEqualTo(minimum),
+      reason: '$ink on $fill',
+    );
+  }
+
+  for (final (ink, fill) in [
+    (look.stamp(called: false), look.panel),
+    (look.stamp(called: false), look.activePane),
+    (look.stamp(called: false, edited: true), look.panelRaised),
+    (look.stamp(called: true), look.accentTint),
+  ]) {
+    expect(ink.a, greaterThanOrEqualTo(.5));
+    pair(mixed(ink, fill), fill, readable);
+  }
+  for (final surface in paper) {
+    expect(
+      contrast(Colors.white, surface) > contrast(Colors.black, surface),
+      look.brightness == Brightness.dark,
+    );
+    pair(look.text, mixed(field, surface), stock ? readable : 3);
+    for (final ink in [...ordinary, look.dmNumber, ...signals, ...look.nicks]) {
+      final minimum = stock && ordinary.contains(ink) ? readable : 3.0;
+      pair(ink, surface, readable);
+      pair(ink, mixed(hover, surface), minimum);
+      pair(ink, mixed(theme.splashColor, surface), minimum);
+      if ([look.panel, look.activePane, look.panelRaised].contains(surface)) {
+        pair(mixed(selection, ink), mixed(selection, surface), minimum);
+        pair(mixed(called, ink), mixed(called, surface), minimum);
+      }
+      if (surface == look.accentTint) {
+        pair(mixed(called, ink), mixed(called, surface), minimum);
+      }
+    }
+  }
+  for (final ink in [
+    look.accent,
+    look.warning,
+    look.dmNumber,
+    look.textFaint,
+    ...look.nicks,
+  ]) {
+    for (final strength in [.13, .16]) {
+      final tint = look.wash(ink, strength);
+      for (final surface in paper) {
+        pair(ink, mixed(tint, surface), readable);
+      }
+    }
+  }
+  for (final signal in signals) {
+    pair(look.accentOn, signal, readable);
+    pair(look.accentOn, mixed(hover, signal), 3);
+  }
+  for (final surface in tracks) {
+    pair(look.track, surface, 3);
+  }
+  expect(look.nicks.length, inInclusiveRange(1, 16));
+  expect(look.gap, inInclusiveRange(4, 12));
+  expect(look.corner, inInclusiveRange(0, 16));
+  expect(look.paragraph.lines, inInclusiveRange(1.3, 1.8));
+  if (look.paragraph.width case final width?) {
+    expect(width, inInclusiveRange(45, 120));
+  }
+  final written = themeFields(look);
+  final again = _read(written);
+  expect(again.corrected, isEmpty);
+  expect(themeFields(again.look), written);
+  expect(again.look.scrim, look.scrim);
+}
+
 void main() {
+  test('the two complete examples need no corrections', () {
+    for (final stock in [Look.standard, Look.light]) {
+      _check(stock);
+      final theme = stock.theme();
+      expect(
+        stock.transcriptSelection(called: false).toARGB32(),
+        stock.accent.withValues(alpha: .22).toARGB32(),
+      );
+      expect(
+        theme.textSelectionTheme.selectionColor!.toARGB32(),
+        stock.accent.withValues(alpha: .32).toARGB32(),
+      );
+      expect(theme.brightness, stock.brightness);
+      expect(theme.colorScheme.brightness, stock.brightness);
+      final slider = theme.sliderTheme;
+      expect(slider.trackShape, isA<RoundedRectSliderTrackShape>());
+      for (final (played, rest) in [
+        (slider.activeTrackColor!, slider.inactiveTrackColor!),
+        (slider.disabledActiveTrackColor!, slider.disabledInactiveTrackColor!),
+      ]) {
+        expect(contrast(played, rest), greaterThan(2));
+      }
+    }
+  });
+
+  test('one colour everywhere, even at the dark and light boundary', () {
+    for (final value in [
+      '#000000',
+      '#FFFFFF',
+      '#757575',
+      '#767676',
+      '#777777',
+    ]) {
+      final file = _read({
+        'colours': {for (final key in tokens.keys) key: value},
+        'names': [null, '#bad', value],
+      });
+      expect(file.corrected, containsAll([...inks.keys, 'track', 'names[3]']));
+      expect(file.look.nicks, hasLength(1));
+      _check(file.look);
+    }
+  });
+
+  test('only the displayed colours and sizes change', () {
+    const source = '''
+    {"name": "Morning", "future": [true], "by": "Me",
+      "colours": {"background":"#ffffff","panel":"#000000","accent":"#FFFfff"},
+      "names": [false, "#123456", "#123", "#333333FF"],
+      "shape":{"gap":-100,"corner":20},
+      "text":{"edge":"ragged","hyphens":false,"lines":4,"width":2}}
+    ''';
+    final bytes = utf8.encode(source);
+    final theme = SharedTheme.read(AppearanceFile.read('a.lalia-theme', bytes));
+    bytes.fillRange(0, bytes.length, 0);
+    expect(utf8.decode(theme.file.bytes), source);
+    expect(theme.corrected, unorderedEquals(['panel', 'accent']));
+    expect(theme.look.panel, Look.light.panel);
+    expect(theme.look.nicks, [const Color(0xFF123456)]);
+    expect(theme.look.gap, 4);
+    expect(theme.look.corner, 16);
+    expect(theme.look.paragraph, (
+      straight: false,
+      hyphens: false,
+      lines: 1.8,
+      width: 45.0,
+    ));
+    _check(theme.look);
+    expect(
+      () => SharedTheme.read(
+        AppearanceFile.read('a.lalia-layout', utf8.encode('{}')),
+      ),
+      throwsFormatException,
+    );
+  });
+
+  test('absent and invalid values use the defaults of their side', () {
+    for (final (background, stock) in [
+      ('#001122', Look.standard),
+      ('#fffEfd', Look.light),
+    ]) {
+      final theme = _read({
+        'colours': {'background': background, 'text': '#ff0', 'panel': 0},
+        'text': {'edge': 1, 'hyphens': 'false', 'width': false, 'lines': []},
+        'shape': 'square',
+        'names': [true, null, 'pink'],
+      });
+      expect(theme.corrected, isEmpty);
+      expect(theme.look.paragraph, (
+        straight: true,
+        hyphens: true,
+        lines: 25 / 15,
+        width: null,
+      ));
+      expect(
+        themeFields(theme.look),
+        themeFields(stock.copyWith(background: theme.look.background)),
+      );
+    }
+    expect(themeFields(_read({}).look), themeFields(Look.standard));
+  });
+
+  property('every rounded colour reads and the second reading changes nothing', (
+    tc,
+  ) {
+    String colour() =>
+        '#${tc.draw(integers(min: 0, max: 0xffffff)).toRadixString(16).padLeft(6, '0')}';
+    Object? value() => switch (tc.draw(integers(min: 0, max: 7))) {
+      0 => null,
+      1 => false,
+      2 => '#12345g',
+      _ => colour(),
+    };
+    final n = tc.draw(integers(min: 0, max: 21));
+    final file = _read({
+      'colours': {
+        for (final key in tokens.keys)
+          if (tc.draw(integers(min: 0, max: 4)) != 0) key: value(),
+      },
+      'names': [for (var i = 0; i < n; i++) value()],
+      'shape': {
+        'gap': tc.draw(integers(min: -5, max: 20)),
+        'corner': tc.draw(integers(min: -5, max: 20)),
+      },
+      'text': {
+        'width': tc.draw(integers(min: -20, max: 150)),
+        'lines': tc.draw(integers(min: 0, max: 25)) / 10,
+      },
+    });
+    _check(file.look);
+  });
+
+  testWidgets('side columns leave 400 pixels after gutters and themed gaps', (
+    tester,
+  ) async {
+    final layout = SharedLayout.read(
+      AppearanceFile.read(
+        'side.lalia-layout',
+        utf8.encode('''
+      {"arrangement":"strip","columns":[
+        {"width":"full","items":[{"part":"chat-list"}]},
+        {"items":[{"part":"current-chat"}]}
+      ]}
+    '''),
+      ),
+    );
+    for (final gap in [4.0, 12.0]) {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: Look.light.copyWith(gap: gap).theme(),
+          themeAnimationDuration: Duration.zero,
+          home: const SizedBox(key: ValueKey('home')),
+        ),
+      );
+      final context = tester.element(find.byKey(const ValueKey('home')));
+      final width = 2 * Lalia.gap + 360 + gap + 400;
+      expect(LayoutFit(context, layout, width).left['chat-list'], 360);
+      expect(LayoutFit(context, layout, width - 1).drawer, isTrue);
+    }
+  });
+
   test('a look owns its name colours, even with just one', () {
     final supplied = [Colors.pink];
     final look = Look.standard.copyWith(nicks: supplied);
@@ -93,10 +359,7 @@ void main() {
       await tester.showKeyboard(input);
       tester.testTextInput.updateEditingValue(draft);
       await tester.pump();
-      final other = Look.standard.copyWith(
-        text: Colors.yellow,
-        scrim: const Color(0xB0000022),
-      );
+      const other = Look.light;
       await change(other);
       expect(tester.widget<TextField>(input).focusNode, same(field.focusNode));
       expect(field.focusNode!.hasPrimaryFocus, isTrue);
@@ -455,19 +718,44 @@ void main() {
     });
 
     test('selects text, focuses and scrolls in its own colours', () {
-      Color rgb(Color c) => c.withValues(alpha: 1);
       final selection = theme.textSelectionTheme.selectionColor;
       final thumb = theme.scrollbarTheme.thumbColor?.resolve(const {});
       if (selection == null || thumb == null) {
         fail('selection or scrollbar colour is unset');
       }
-      expect(rgb(selection), Look.standard.accent);
-      expect(rgb(theme.focusColor), Look.standard.accent);
-      expect(tokens.values, contains(rgb(thumb)));
-      expect(tokens.values, contains(rgb(theme.hoverColor)));
-      // Translucent, so what is selected or focused still shows through.
-      expect(selection.a, inExclusiveRange(0, 1));
-      expect(theme.focusColor.a, inExclusiveRange(0, 1));
+      expect(
+        selection.toARGB32(),
+        Look.standard.accent.withValues(alpha: .32).toARGB32(),
+      );
+      expect(theme.focusColor, Colors.transparent);
+      expect(thumb, Look.standard.track);
+      expect(theme.hoverColor, Look.standard.text.withValues(alpha: .06));
+      expect(theme.highlightColor, theme.hoverColor);
+      expect(
+        theme.filledButtonTheme.style!.side!.resolve({
+          WidgetState.disabled,
+        })!.color,
+        Look.standard.track,
+      );
+      for (final style in [
+        theme.textButtonTheme.style!,
+        theme.outlinedButtonTheme.style!,
+        theme.iconButtonTheme.style!,
+        theme.filledButtonTheme.style!,
+      ]) {
+        final mark = style.side!.resolve({WidgetState.focused})!;
+        for (final state in [WidgetState.hovered, WidgetState.pressed]) {
+          expect(style.overlayColor!.resolve({state}), theme.hoverColor);
+          expect(style.side!.resolve({state}), style.side!.resolve({}));
+        }
+        expect(mark.width, greaterThanOrEqualTo(2));
+        for (final surface
+            in identical(style, theme.filledButtonTheme.style)
+                ? [Look.standard.accent]
+                : surfaces.values) {
+          expect(contrast(mark.color, surface), greaterThanOrEqualTo(3));
+        }
+      }
     });
   });
 }

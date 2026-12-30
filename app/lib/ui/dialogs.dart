@@ -352,7 +352,7 @@ class DialogLayer extends StatelessWidget {
                         ? Border(left: BorderSide(color: look.accent, width: 3))
                         : Border.all(color: look.dialogLine),
                     borderRadius: calendar
-                        ? Lalia.tileCorners
+                        ? look.tileCorners
                         : BorderRadius.circular(13),
                   ),
                   child: Column(
@@ -1361,7 +1361,7 @@ class _Overview extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: target ? look.selected : null,
-        borderRadius: Lalia.tileCorners,
+        borderRadius: look.tileCorners,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1997,7 +1997,7 @@ class _PickerState extends State<_Picker> {
         ),
         decoration: BoxDecoration(
           color: active ? look.accentTint : null,
-          borderRadius: Lalia.tileCorners,
+          borderRadius: look.tileCorners,
         ),
         child: Text(
           label,
@@ -2027,7 +2027,7 @@ class _PickerState extends State<_Picker> {
       key: ValueKey(hit.id),
       decoration: BoxDecoration(
         color: selected ? look.accentTint : null,
-        borderRadius: Lalia.tileCorners,
+        borderRadius: look.tileCorners,
       ),
       child: Pressable(
         identifier: hit.id,

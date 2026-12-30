@@ -39,26 +39,24 @@ options=(--buildtype=release --wrap-mode=nofallback -Dauto_features=disabled
          -Dmpegtsdemux=enabled -Dvideoparsers=enabled)
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-8}
 # Both SDKs set the glib-mkenums shebang to the packager's own Python.
-# Give Meson a build-only glib-2.0.pc pointing to a local launcher.
+# Point Meson at a build-only copy. A .cmd launcher cuts off multiline
+# templates at the first newline.
+sdk=$prefix
 tools=$work/tools
 mkdir "$tools"
 if [[ $(uname -s) == MINGW* ]]; then
     sdk=$(cygpath -m "$prefix")
     tools=$(cygpath -m "$tools")
-    launcher=$tools/enums.cmd
-    printf '@python3 "%s/bin/glib-mkenums" %%*\r\n' "$sdk" > "$launcher"
-else
-    sdk=$prefix
-    launcher=$tools/enums
-    printf '#!/bin/bash\nexec python3 "%s/bin/glib-mkenums" "$@"\n' "$sdk" > "$launcher"
-    chmod +x "$launcher"
 fi
-python3 -B - "$sdk" "$launcher" "$tools/glib-2.0.pc" <<'PY'
+enums=$tools/glib-mkenums
+sed '1s|^.*$|#!/usr/bin/env python3|' "$sdk/bin/glib-mkenums" > "$enums"
+chmod +x "$enums"
+python3 -B - "$sdk" "$enums" "$tools/glib-2.0.pc" <<'PY'
 from pathlib import Path
 import sys
-sdk, launcher, dest = sys.argv[1:]
+sdk, enums, dest = sys.argv[1:]
 lines = (Path(sdk) / "lib/pkgconfig/glib-2.0.pc").read_text().splitlines()
-values = {"prefix": sdk, "glib_mkenums": launcher}
+values = {"prefix": sdk, "glib_mkenums": enums}
 Path(dest).write_text("".join(f"{key}={values[key]}\n" if key in values else line + "\n"
                               for line in lines for key in [line.partition("=")[0]]))
 PY
@@ -66,7 +64,7 @@ export PKG_CONFIG="$sdk/bin/pkg-config" PKG_CONFIG_LIBDIR="$sdk/lib/pkgconfig" P
 if [[ $(uname -s) == MINGW* ]]; then
     export PKG_CONFIG="$sdk/bin/pkg-config.exe"
 fi
-[[ $("$PKG_CONFIG" --variable=glib_mkenums glib-2.0) == "$launcher" ]]
+[[ $("$PKG_CONFIG" --variable=glib_mkenums glib-2.0) == "$enums" ]]
 "$PKG_CONFIG" --exact-version=1.28.9 gstreamer-1.0
 if [[ $(uname -s) == MINGW* ]]; then
     export PYTHONPATH="$(cygpath -m "$work/meson-1.7.2-py3-none-any.whl")"

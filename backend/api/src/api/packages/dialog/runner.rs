@@ -186,6 +186,8 @@ pub(crate) struct Runner {
     lane: ReadLane,
     page: Mutex<Page>,
     worker_owner: WorkerOwner,
+    #[cfg(windows)]
+    home: Arc<super::super::worker_profile::Home>,
     revision: Arc<AtomicU64>,
     next: Condvar,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -307,7 +309,7 @@ impl Owner {
         dialog: &Dialog,
         (copy, saved): (Details, Saved),
         access: AccessWatch,
-        node: &Arc<Node>,
+        rt: &crate::api::SessionRuntime,
         wake: impl Fn() + Send + Sync + 'static,
         looking: impl Fn(u64) -> bool + Send + Sync + 'static,
     ) -> io::Result<Arc<Runner>> {
@@ -316,6 +318,7 @@ impl Owner {
         if self.current(&copy).is_some() || !access.current() {
             return Err(expired());
         }
+        let node = &rt.node;
         let choices = saved.choices;
         let writer = if choices.rights.writes() {
             let chat = choices.chat.ok_or_else(expired)?;
@@ -362,6 +365,8 @@ impl Owner {
             lane,
             library: dialog.library.clone(),
             worker_owner: WorkerOwner::default(),
+            #[cfg(windows)]
+            home: rt.extensions.as_ref().ok_or_else(expired)?.home.clone(),
             page: Mutex::new(Page {
                 work: schedule::Work::default(),
                 instance: id,
@@ -912,6 +917,8 @@ impl Runner {
                 Preparation::Cancelled => Reason::Unavailable,
                 Preparation::Refused(_) => Reason::InvalidWorker,
             })?;
+        #[cfg(windows)]
+        let image = image.in_space(&self.home.space().map_err(|_| Reason::Unavailable)?);
         {
             let page = self.page.lock().unwrap();
             if !matches!(page.phase, Phase::Starting | Phase::On) || !self.current(&page) {

@@ -125,7 +125,7 @@ class PeopleColumn extends StatelessWidget {
       explicitChildNodes: true,
       child: Material(
         color: look.side,
-        borderRadius: Lalia.tileCorners,
+        borderRadius: look.tileCorners,
         clipBehavior: Clip.antiAlias,
         child: Column(
           children: [

@@ -25,6 +25,7 @@ PIPE = Path("pipe.rs")
 MARK = Path("tests/marks.rs")
 STOP = Path("tests/stopping.rs")
 PROFILE = Path("profile.rs")
+DESCRIPTORS = Path("policy.rs")
 SESSION = Path("tests/session.rs")
 REVIEW = Path("review.rs")
 DESCRIPTION = Path("description.rs")
@@ -33,15 +34,35 @@ DRAWING = Path("extensions/drawing.rs")
 
 # Name, file, unique source fragment, replacement, expected failed assertion.
 PROFILES = [
+    ("missing-ace", DESCRIPTORS, "require(self == actual)",
+     "require(self == actual || actual.entries.len() == 2)", "missing entry"),
+    ("altered-ace", DESCRIPTORS, "require(self == actual)",
+     "require(self.entries.len() == actual.entries.len())", "altered entry"),
+    ("owner-write-dac", DESCRIPTORS, "Self::Thread => 0x120842",
+     "Self::Thread => 0x160842", "owner can change rights"),
     ("unsaved-name", PROFILE, "self.system.save(record)?;", "", "missing intent"),
     ("occupied-name", PROFILE, "|| self.system.lookup(name)?.is_some()", "", "adopted existing name"),
+    ("create-collision", PROFILE, "self.system.register(name)?;",
+     "match self.system.register(name) { Err(Failure::Collision) => (), result => result?, }",
+     "adopted during creation"),
+    ("stale-removal", PROFILE, "!record.removing || record.current != Some(name)",
+     "!record.removing", "stale removal"),
+    ("revived-removal", PROFILE, "!record.removing || record.current != Some(name)",
+     "record.current != Some(name)", "revived removal"),
     ("copied-directory", PROFILE, "r.folder == folder",
      "r.folder.volume_serial == folder.volume_serial", "copied intent"),
     ("other-volume", PROFILE, "r.folder == folder", "r.folder.file_id == folder.file_id", "copied intent"),
     ("remove-foreign", PROFILE, "matches!(found, None | Some(Access::Conflict))",
      "found.is_none()", "changed foreign mapping"),
-    ("keep-foreign", PROFILE, "Ok(_) => next.pending.retain", "Ok(Some(_)) => (), Ok(None) => next.pending.retain",
+    ("keep-foreign", PROFILE, "Ok(_) => next.pending.retain", "Ok(Some(Access::Conflict)) => (), Ok(_) => next.pending.retain",
      "kept pending conflict"),
+    ("unfinished-started", PROFILE, "if found == Some(Access::Unfinished) {", "if false {", "unfinished started"),
+    ("unfinished-stuck", PROFILE, "if found == Some(Access::Unfinished) {",
+     "if found == Some(Access::Unfinished) { return Err(Failure::Cancelled); } if false {", "unfinished stuck"),
+    ("delete-unexpected", PROFILE, "if found == Some(Access::Unexpected) {",
+     "if false {", "deleted unexpected tree"),
+    ("forget-unexpected", PROFILE, "Ok(Some(Access::Unexpected)) => (),",
+     "", "forgot unexpected tree"),
     ("queue-foreign", PROFILE, "if found == Some(Access::Conflict) {", "if false {", "kept current conflict"),
     ("ignored-damage", PROFILE, "if !self.system.verify_tree(name)?", "if false", "damaged profile admitted"),
     ("wrong-child", PROFILE, "Ok(token) if token == name", "Ok(token)", "wrong child token"),
@@ -51,24 +72,25 @@ PROFILES = [
      "Err(Failure::Refused) => ()", "admitted while draining"),
     ("skip-repair", PROFILE, "match self.remove(name) {\n            Ok(None)",
      "match Err(Failure::Refused) {\n            Ok(None)", "skipped successful repair"),
-    ("second-repair", PROFILE, "self.rotate(record, None)",
-     "self.remove(name)?; self.rotate(record, None)", "repeated removal"),
+    ("second-repair", PROFILE, "self.rotate(record, None, purpose)",
+     "self.remove(name)?; self.rotate(record, None, purpose)", "repeated removal"),
     ("second-rotation", PROFILE, "let new = self.fresh(&mut record)?;",
      "self.fresh(&mut record)?; let new = self.fresh(&mut record)?;", "rotation count"),
     ("lost-resume-reply", PROFILE, "Err(Failure::Refused) => {\n                self.stop(ticket)?;",
      "Err(Failure::Refused) => {", "uncertain resume left a child"),
     ("resume-after-off", PROFILE, "pub fn off(&mut self) -> Result<()> {",
-     "pub fn off(&mut self) -> Result<()> { if self.children.values().any(|s| *s == Stage::Suspended) { return Ok(()); }",
+     "pub fn off(&mut self) -> Result<()> { if self.children.values().any(|c| c.stage == Stage::Suspended) { return Ok(()); }",
      "resumed after Off"),
-    ("seventeenth-child", PROFILE, "self.children.len() >= WORKER_LIMIT",
-     "self.children.len() > WORKER_LIMIT", "worker limit"),
+    ("seventeenth-child", PROFILE, "Purpose::Worker => WORKER_LIMIT",
+     "Purpose::Worker => WORKER_LIMIT + 1", "worker limit"),
+    ("second-check", PROFILE, "Purpose::Check => 1", "Purpose::Check => 2", "second installation check"),
     ("rotate-at-eight", PROFILE, "record.current.is_some() && record.pending.len() == PENDING_LIMIT",
      "false", "rotation at eight"),
     ("block-at-eight", PROFILE, "let mut record = self.read()?;\n        let (name, found)",
      "let mut record = self.read()?; if record.pending.len() == PENDING_LIMIT { return Err(Failure::Refused); }\n        let (name, found)",
      "healthy profile blocked at eight"),
-    ("block-on-stop", PROFILE, "self.children.len() >= WORKER_LIMIT",
-     "self.children.len() >= WORKER_LIMIT || self.children.values().any(|s| *s == Stage::Stopping)",
+    ("block-on-stop", PROFILE, "used >= limit",
+     "used >= limit || self.children.values().any(|c| c.stage == Stage::Stopping)",
      "blocked by stopping child"),
     ("early-release", PROFILE, "if !self.system.stop(ticket)? {",
      "if !self.system.stop(ticket)? { self.children.remove(&ticket);", "worker limit"),
@@ -85,6 +107,10 @@ PROFILES = [
     ("retry-pending", PROFILE, "Err(Failure::Refused) => (),\n            }",
      "Err(Failure::Refused) => { let _ = self.remove(name); }\n            }", "repeated removal"),
     ("repeat-cleanup", PROFILE, "self.cleaned || ", "", "second cleanup"),
+    ("ignored-inventory", PROFILE, "if empty && next.current.is_some() {",
+     "let _ = empty; if false {", "missing empty inventory intent"),
+    ("assumed-empty", PROFILE, "if empty && next.current.is_some() {",
+     "let _ = empty; if next.current.is_some() {", "lost installed copy"),
     ("forgot-uninstall", PROFILE, "if next.removing {", "if false {", "lost uninstall"),
     ("stop-before-save", PROFILE, "record.removing = true;\n        self.system.save(&record)?;\n        self.off()?;",
      "self.off()?; record.removing = true; self.system.save(&record)?;", "lost removal while stopping"),
@@ -327,7 +353,8 @@ INSTALLS = [
     ("stale-replacement", LIBRARY, " || old.pin != old_pin", "", ACTION),
     ("failed-check", LIBRARY, "check(new.component)?;", "drop(check(new.component));", ACTION),
     ("stale-removal", LIBRARY, "if installed.pin != pin", "if false", ACTION),
-    ("startup-load", DIALOG, "Self {\n            dir,", "drop(Library::open(&dir)); Self {\n            dir,",
+    ("startup-load", DIALOG, "pub(crate) fn new(dir: PathBuf) -> Self {",
+     "pub(crate) fn new(dir: PathBuf) -> Self { drop(Library::open(&dir));",
      "opened library at startup"),
     ("expired-review", DIALOG, "Arc::ptr_eq(&p.selection, &proposal.selection)", "true", BUTTON),
     ("changed-review", DIALOG, "expected.current != proposal.current || expected.incoming != proposal.incoming",
@@ -447,6 +474,8 @@ def profiles():
     files = {PROFILE: (HERE / "desktop/src" / PROFILE).read_text(),
              test: (HERE / test).read_text().replace("lalia_highlight_desktop::profile", "super::super::profile")}
     controls = {PROFILE: ("control", "mod profile; mod tests { mod profile; }", files)}
+    controls[DESCRIPTORS] = ("descriptors", "mod policy;", {
+        DESCRIPTORS: (HERE / "desktop/src" / DESCRIPTORS).read_text()})
     exercise(PROFILES, controls, libraries, ["hegel"])
 
 

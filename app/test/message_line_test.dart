@@ -190,13 +190,12 @@ void main() {
         expect(style.fontFamily, Lalia.mono.fontFamily);
         if (label == clock(1)) {
           final ink = style.color!;
-          expect(ink.a, .50);
+          expect(ink, Look.standard.text.withValues(alpha: .5));
           for (final pane in [
             Look.standard.activePane,
             Look.standard.inactivePane,
-            Look.standard.panelRaised,
           ]) {
-            final painted = Color.alphaBlend(ink, pane);
+            final painted = Color(Color.alphaBlend(ink, pane).toARGB32());
             final contrast =
                 (painted.computeLuminance() + .05) /
                 (pane.computeLuminance() + .05);

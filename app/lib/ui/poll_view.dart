@@ -85,7 +85,7 @@ class _PollChoices extends StatelessWidget {
       radius: Lalia.radius,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          border: Border.all(color: mine ? look.aqua : look.divider),
+          border: Border.all(color: mine ? look.aqua : look.textFaint),
           borderRadius: BorderRadius.circular(Lalia.radius),
           gradient: LinearGradient(
             colors: [

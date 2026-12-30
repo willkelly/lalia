@@ -879,7 +879,7 @@ class _FilesPaneState extends State<FilesPane> {
           contentPadding: const EdgeInsets.symmetric(vertical: 11),
           prefixIcon: const Icon(Icons.search, size: 18),
           enabledBorder: OutlineInputBorder(
-            borderSide: BorderSide(color: Look.of(context).divider),
+            borderSide: BorderSide(color: Look.of(context).track),
             borderRadius: BorderRadius.circular(10),
           ),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -918,7 +918,7 @@ class _FilesPaneState extends State<FilesPane> {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         decoration: BoxDecoration(
           color: on ? look.accentTint : null,
-          border: Border.all(color: on ? look.accentTint : look.line),
+          border: Border.all(color: on ? look.accent : look.track),
           borderRadius: BorderRadius.circular(20),
         ),
         child: Row(
@@ -998,7 +998,7 @@ class _FilesPaneState extends State<FilesPane> {
       mixed: on == null,
       label: label,
       onTap: press,
-      child: InkWell(
+      child: inkTarget(
         excludeFromSemantics: true,
         onTap: press,
         borderRadius: BorderRadius.circular(6),
@@ -1010,7 +1010,7 @@ class _FilesPaneState extends State<FilesPane> {
             decoration: BoxDecoration(
               color: on == false ? null : look.accent,
               border: Border.all(
-                color: on == false ? look.divider : look.accent,
+                color: on == false ? look.track : look.accent,
                 width: 1.5,
               ),
               borderRadius: BorderRadius.circular(6),
@@ -1228,7 +1228,7 @@ class _FilesPaneState extends State<FilesPane> {
       margin: const EdgeInsets.only(left: 8),
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
       decoration: BoxDecoration(
-        color: colour.withValues(alpha: .16),
+        color: look.wash(colour, .16),
         borderRadius: BorderRadius.circular(20),
       ),
       child: Text(text, style: TextStyle(fontSize: 12, color: colour)),
@@ -1254,7 +1254,7 @@ class _FilesPaneState extends State<FilesPane> {
       width: side,
       height: side,
       decoration: BoxDecoration(
-        color: colour.withValues(alpha: .13),
+        color: Look.of(context).wash(colour, .13),
         borderRadius: BorderRadius.circular(size / 4),
       ),
       child: Icon(icon, size: side * .56, color: colour),
@@ -1323,13 +1323,13 @@ class _FilesPaneState extends State<FilesPane> {
       padding: const EdgeInsets.symmetric(horizontal: 9),
       decoration: BoxDecoration(
         color: isTicked
-            ? look.accent.withValues(alpha: .08)
+            ? look.accentTint
             : framed
             ? look.panelRaised
             : null,
         border: Border.all(
           color: framed && s.activeChat == id
-              ? look.accent.withValues(alpha: .6)
+              ? look.accent
               : Colors.transparent,
         ),
         borderRadius: BorderRadius.circular(10),

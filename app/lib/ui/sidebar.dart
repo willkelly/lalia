@@ -217,7 +217,7 @@ class Sidebar extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: look.side,
-          borderRadius: Lalia.tileCorners,
+          borderRadius: look.tileCorners,
         ),
         // Keep Find reachable even in a short window.
         child: AtLeast(
@@ -239,15 +239,20 @@ class Sidebar extends StatelessWidget {
                 // Every row is built, so a jump can scroll to any of them.
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.all(Lalia.gap),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (final (i, group) in groups.indexed) ...[
-                        if (i > 0)
-                          const Divider(height: 17, indent: 8, endIndent: 8),
-                        ...group,
+                  // Paint hover and click above the sidebar's background
+                  // and let the ink scroll with the rows.
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final (i, group) in groups.indexed) ...[
+                          if (i > 0)
+                            const Divider(height: 17, indent: 8, endIndent: 8),
+                          ...group,
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -410,7 +415,7 @@ class _Find extends StatelessWidget {
           alignment: Alignment.centerLeft,
           decoration: BoxDecoration(
             color: look.panelRaised,
-            border: Border.all(color: look.divider),
+            border: Border.all(color: look.track),
             borderRadius: BorderRadius.circular(Lalia.radius),
           ),
           child: m.Row(
@@ -707,7 +712,7 @@ class Pressable extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final ink = InkWell(
+    final ink = inkTarget(
       // As in OffButton, start with a fresh Focus when enabled.
       key: ValueKey(onTap != null),
       focusNode: focusNode,

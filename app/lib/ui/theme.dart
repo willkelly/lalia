@@ -1,10 +1,27 @@
 import 'package:flutter/material.dart';
 
+/// Only ordinary message paragraphs use these settings, once book lines
+/// are available. A null width lets a paragraph fill the pane.
+typedef ParagraphStyle = ({
+  bool straight,
+  bool hyphens,
+  double lines,
+  double? width,
+});
+
 /// The colours of one window. A dialog or overlay can inherit them in the
 /// same way as the rest of the Material theme.
 @immutable
 final class Look extends ThemeExtension<Look> {
   const Look._({
+    this.gap = Lalia.gap,
+    this.corner = 8,
+    this.paragraph = (
+      straight: true,
+      hyphens: true,
+      lines: 25 / 15,
+      width: null,
+    ),
     this.background = const Color(0xFF0E1110),
     this.panel = const Color(0xFF121614),
     this.panelRaised = const Color(0xFF202823),
@@ -35,8 +52,50 @@ final class Look extends ThemeExtension<Look> {
   });
 
   static const standard = Look._();
+  static const light = Look._(
+    background: Color(0xFFE4EFE9),
+    panel: Color(0xFFEDF6F1),
+    panelRaised: Color(0xFFF6FBF8),
+    activePane: Color(0xFFFFFFFF),
+    activeComposer: Color(0xFFF8FFFB),
+    divider: Color(0xFFC0D4C8),
+    track: Color(0xFF77887F),
+    text: Color(0xFF152921),
+    textDim: Color(0xFF32483E),
+    textFaint: Color(0xFF405248),
+    dmNumber: Color(0xFF17568B),
+    accent: Color(0xFF005838),
+    accentOn: Color(0xFFFFFFFF),
+    accentTint: Color(0xFFC9F0DB),
+    danger: Color(0xFF9B2528),
+    warning: Color(0xFF784300),
+    scrim: Color(0x80091E15),
+    nicks: [
+      Color(0xFF713486),
+      Color(0xFF17568B),
+      Color(0xFF982350),
+      Color(0xFF4F4298),
+      Color(0xFF8D3B14),
+      Color(0xFF395A13),
+      Color(0xFF005E6C),
+      Color(0xFF89236B),
+    ],
+  );
   static Look of(BuildContext context) =>
       Theme.of(context).extension<Look>() ?? standard;
+
+  final double gap;
+  final double corner;
+  final ParagraphStyle paragraph;
+  BorderRadius get tileCorners => BorderRadius.circular(corner);
+
+  // Compare white's 1.05 / (L + .05) to black's (L + .05) / .05.
+  static Brightness sideOf(Color surface) {
+    final l = surface.computeLuminance() + .05;
+    return l * l < 1.05 * .05 ? Brightness.dark : Brightness.light;
+  }
+
+  Brightness get brightness => sideOf(background);
 
   // The canvas shows through between tiles. Lift the focused surface
   // rather than dimming the text on the other ones.
@@ -48,8 +107,16 @@ final class Look extends ThemeExtension<Look> {
   final Color divider;
 
   /// The rest of a slider, still to come. Without it a film looks like at its
-  /// end.
+  /// end. Also the edge of fields and buttons outside selected rows.
   final Color track;
+  List<Color> get trackSurfaces => [
+    background,
+    panel,
+    activePane,
+    panelRaised,
+    activeComposer,
+  ];
+  List<Color> get surfaces => [...trackSurfaces, accentTint];
 
   // Text.  Each of these reads on every surface above and on [accentTint].
   final Color text;
@@ -76,6 +143,9 @@ final class Look extends ThemeExtension<Look> {
 
   @override
   Look copyWith({
+    double? gap,
+    double? corner,
+    ParagraphStyle? paragraph,
     Color? background,
     Color? panel,
     Color? panelRaised,
@@ -99,6 +169,9 @@ final class Look extends ThemeExtension<Look> {
       throw ArgumentError('A look needs at least one name colour.');
     }
     return Look._(
+      gap: gap ?? this.gap,
+      corner: corner ?? this.corner,
+      paragraph: paragraph ?? this.paragraph,
       background: background ?? this.background,
       panel: panel ?? this.panel,
       panelRaised: panelRaised ?? this.panelRaised,
@@ -167,6 +240,97 @@ final class Look extends ThemeExtension<Look> {
 
   Color nameColour(int index) => nicks[index % nicks.length];
 
+  /// A badge or file icon on a wash of its own colour.
+  Color wash(Color ink, double strength) =>
+      _mix(ink, strength, surfaces, [(ink, 4.5)]);
+
+  Color get fieldSelection => _mix(accent, .32, surfaces, [(text, 3)]);
+
+  /// The time is normally half as strong as the message. A mention or
+  /// an edit can put it on a different background.
+  Color stamp({required bool called, bool edited = false}) {
+    final fills = called
+        ? [accentTint]
+        : edited
+        ? [panelRaised]
+        : [panel, activePane];
+    final dark = brightness == Brightness.dark;
+    final paper = [for (final c in fills) c.computeLuminance() + .05];
+    for (var a = 128; a < 255; a++) {
+      final ink = a == 128 ? text.withValues(alpha: .5) : text.withAlpha(a);
+      bool reads(int i) {
+        final mixed = Color(Color.alphaBlend(ink, fills[i]).toARGB32());
+        final l = mixed.computeLuminance() + .05;
+        return (dark ? l / paper[i] : paper[i] / l) >= 4.5;
+      }
+
+      if (reads(0) && (fills.length == 1 || reads(1))) return ink;
+    }
+    return text;
+  }
+
+  /// Unlike a field, the log paints the selection over the letters too.
+  /// Replies and mentions already have a tint under them.
+  Color transcriptSelection({required bool called}) => _mix(
+    accent,
+    .22,
+    [panel, activePane, panelRaised, if (called) accentTint],
+    _inks,
+    foreground: true,
+  );
+
+  // A copy of either built-in palette keeps its stronger guarantee,
+  // including when a file has changed just the shape or name colours.
+  List<(Color, double)> get _inks {
+    final stock = brightness == Brightness.dark ? standard : light;
+    final own = _logColours == stock._logColours;
+    return [
+      for (final ink in [text, textDim, textFaint]) (ink, own ? 4.5 : 3.0),
+      for (final ink in [dmNumber, accent, danger, warning, ...nicks])
+        (ink, 3.0),
+    ];
+  }
+
+  (Color, Color, Color, Color, Color, Color, Color, Color) get _logColours => (
+    panel,
+    activePane,
+    panelRaised,
+    accentTint,
+    accent,
+    text,
+    textDim,
+    textFaint,
+  );
+
+  // Rounding can reverse a small change in contrast. Try strengths from
+  // the requested one down, one step per possible alpha byte. Compare
+  // each ink just once against the worst of the mixed surfaces.
+  Color _mix(
+    Color colour,
+    double strength,
+    List<Color> fills,
+    List<(Color, double)> inks, {
+    bool foreground = false,
+  }) {
+    final dark = brightness == Brightness.dark;
+    for (var a = (strength * 255).round(); a > 0; a--) {
+      final tint = colour.withAlpha(a);
+      double mixed(Color c) =>
+          Color(Color.alphaBlend(tint, c).toARGB32()).computeLuminance() + .05;
+      final paper = fills
+          .map(mixed)
+          .reduce((a, b) => (dark ? a > b : a < b) ? a : b);
+      if (inks.every((pair) {
+        final (ink, minimum) = pair;
+        final l = foreground ? mixed(ink) : ink.computeLuminance() + .05;
+        return (dark ? l / paper : paper / l) >= minimum;
+      })) {
+        return tint;
+      }
+    }
+    return Colors.transparent;
+  }
+
   /// A stable colour for [author]'s name, from [nicks].  The same
   /// name always gets the same colour, in every session.
   Color nickColor(String author) {
@@ -183,7 +347,7 @@ final class Look extends ThemeExtension<Look> {
 
   ThemeData theme() {
     final scheme = ColorScheme(
-      brightness: Brightness.dark,
+      brightness: brightness,
       primary: accent,
       onPrimary: accentOn,
       primaryContainer: accentTint,
@@ -210,7 +374,7 @@ final class Look extends ThemeExtension<Look> {
       surfaceContainer: panel,
       surfaceContainerHigh: panelRaised,
       surfaceContainerHighest: panelRaised,
-      outline: textFaint,
+      outline: track,
       outlineVariant: divider,
       inverseSurface: text,
       onInverseSurface: background,
@@ -219,16 +383,35 @@ final class Look extends ThemeExtension<Look> {
       shadow: Colors.black,
       scrim: scrim,
     );
-    final focus = accent.withValues(alpha: 0.24);
-    final hover = text.withValues(alpha: 0.06);
     final outline = RoundedRectangleBorder(
       side: BorderSide(color: divider),
       borderRadius: BorderRadius.all(Radius.circular(Lalia.radius)),
     );
-    const button = RoundedRectangleBorder(borderRadius: Lalia.tileCorners);
+    final button = RoundedRectangleBorder(borderRadius: tileCorners);
+    final hover = text.withValues(alpha: .06);
+    // Draw the keyboard mark on the inside of the button. Filled buttons
+    // have the accent under it; all others have an ordinary surface.
+    ButtonStyle edges({bool filled = false, bool outlined = false}) =>
+        ButtonStyle(
+          overlayColor: WidgetStateProperty.resolveWith(
+            (states) =>
+                states.contains(WidgetState.hovered) ||
+                    states.contains(WidgetState.pressed)
+                ? hover
+                : Colors.transparent,
+          ),
+          side: WidgetStateProperty.resolveWith((states) {
+            if (states.contains(WidgetState.focused)) {
+              return BorderSide(color: filled ? accentOn : accent, width: 2);
+            }
+            return outlined || filled && states.contains(WidgetState.disabled)
+                ? BorderSide(color: track)
+                : BorderSide.none;
+          }),
+        );
     return ThemeData(
       extensions: [this],
-      brightness: Brightness.dark,
+      brightness: brightness,
       fontFamily: Lalia._sans,
       fontFamilyFallback: Lalia._sansFallback,
       colorScheme: scheme,
@@ -236,18 +419,37 @@ final class Look extends ThemeExtension<Look> {
       canvasColor: panel,
       cardColor: panelRaised,
       dividerColor: divider,
-      focusColor: focus,
+      focusColor: Colors.transparent,
       hoverColor: hover,
       highlightColor: hover,
-      splashColor: focus,
+      splashColor: _mix(accent, .24, surfaces, _inks),
+      iconButtonTheme: IconButtonThemeData(style: edges()),
       filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(shape: button),
+        style: edges(filled: true).merge(
+          FilledButton.styleFrom(
+            shape: button,
+            disabledBackgroundColor: panelRaised,
+            disabledForegroundColor: textFaint,
+          ),
+        ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(shape: button, foregroundColor: text),
+        style: edges(outlined: true).merge(
+          OutlinedButton.styleFrom(
+            shape: button,
+            foregroundColor: text,
+            disabledForegroundColor: textFaint,
+          ),
+        ),
       ),
       textButtonTheme: TextButtonThemeData(
-        style: TextButton.styleFrom(shape: button, foregroundColor: textDim),
+        style: edges().merge(
+          TextButton.styleFrom(
+            shape: button,
+            foregroundColor: textDim,
+            disabledForegroundColor: textFaint,
+          ),
+        ),
       ),
       primaryTextTheme: Lalia.privateFonts ? Lalia._concourse : null,
       textTheme: (Lalia.privateFonts ? Lalia._concourse : const TextTheme())
@@ -262,7 +464,7 @@ final class Look extends ThemeExtension<Look> {
       dividerTheme: DividerThemeData(color: divider, thickness: 1),
       textSelectionTheme: TextSelectionThemeData(
         cursorColor: accent,
-        selectionColor: accent.withValues(alpha: 0.32),
+        selectionColor: fieldSelection,
         selectionHandleColor: accent,
       ),
       // No borders here: one named per state would win over a field's
@@ -296,13 +498,19 @@ final class Look extends ThemeExtension<Look> {
         contentTextStyle: Lalia.sans.copyWith(fontSize: 15, color: textDim),
       ),
       sliderTheme: SliderThemeData(
+        // The played part is two pixels thicker, even when the two
+        // corrected colours are identical.
+        trackShape: const RoundedRectSliderTrackShape(),
+        activeTrackColor: accent,
+        secondaryActiveTrackColor: textDim,
+        disabledSecondaryActiveTrackColor: textDim,
         inactiveTrackColor: track,
         disabledInactiveTrackColor: track,
         disabledActiveTrackColor: textFaint,
         disabledThumbColor: textFaint,
       ),
       scrollbarTheme: ScrollbarThemeData(
-        thumbColor: WidgetStatePropertyAll(textFaint.withValues(alpha: 0.5)),
+        thumbColor: WidgetStatePropertyAll(track),
         trackColor: const WidgetStatePropertyAll(Colors.transparent),
         thickness: const WidgetStatePropertyAll(6),
         radius: const Radius.circular(3),
@@ -311,13 +519,70 @@ final class Look extends ThemeExtension<Look> {
   }
 }
 
+/// Over a black picture the controls always use Lalia's own dark colours.
+class OnPicture extends StatelessWidget {
+  const OnPicture({super.key, this.color, required this.child});
+  // Fonts are registered before runApp. A tick of the player clock
+  // must not give every control a new theme.
+  static final _theme = Look.standard.theme();
+  final Color? color;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: _theme,
+    child: color == null ? child : Material(color: color, child: child),
+  );
+}
+
+/// A tint alone can disappear against the selected row. Keep the mark
+/// inside the tap target, above any decoration on the child, without
+/// changing its dimensions or moving focus when the mark comes and goes.
+InkWell inkTarget({
+  Key? key,
+  FocusNode? focusNode,
+  required VoidCallback? onTap,
+  VoidCallback? onLongPress,
+  GestureTapUpCallback? onTapUp,
+  GestureTapUpCallback? onSecondaryTapUp,
+  bool autofocus = false,
+  bool excludeFromSemantics = false,
+  bool overPicture = false,
+  BorderRadius? borderRadius,
+  Widget? child,
+}) => InkWell(
+  key: key,
+  focusNode: focusNode,
+  onTap: onTap,
+  onLongPress: onLongPress,
+  onTapUp: onTapUp,
+  onSecondaryTapUp: onSecondaryTapUp,
+  autofocus: autofocus,
+  excludeFromSemantics: excludeFromSemantics,
+  overlayColor: overPicture
+      ? const WidgetStatePropertyAll(Colors.transparent)
+      : null,
+  borderRadius: borderRadius,
+  child: Builder(
+    builder: (context) => DecoratedBox(
+      position: DecorationPosition.foreground,
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        border: Focus.of(context).hasPrimaryFocus
+            ? Border.all(color: Look.of(context).accent, width: 2)
+            : null,
+      ),
+      child: child,
+    ),
+  ),
+);
+
 /// Spacing and type are independent of the window's colours.
 abstract final class Lalia {
   // Spacing.
   static const double gap = 8;
   static const double pad = 16;
   static const double radius = 6;
-  static const tileCorners = BorderRadius.all(Radius.circular(8));
 
   // The families bundled in pubspec.yaml.  In a browser the engine asks
   // a font server for any character the style's own families lack, so

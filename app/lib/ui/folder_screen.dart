@@ -752,7 +752,7 @@ class FolderScreen extends StatelessWidget {
           child: Semantics(
             identifier: ident('folder-browse', share.sender, entry?.path),
             container: true,
-            child: InkWell(
+            child: inkTarget(
               onTap: state.folderSeq != null
                   ? null
                   : () => store.dispatch(FolderAct(dialog, view, action)),

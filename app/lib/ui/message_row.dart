@@ -36,9 +36,9 @@ bool _continues(Row previous, Row row) {
   return true;
 }
 
-TextStyle _stampStyle(BuildContext context) => Lalia.mono.copyWith(
+TextStyle _stampStyle(Color colour) => Lalia.mono.copyWith(
   fontSize: 14,
-  color: Look.of(context).text.withValues(alpha: 0.50),
+  color: colour,
   fontFeatures: Lalia.clockFeatures,
 );
 
@@ -113,7 +113,11 @@ Widget _discordLine(
           spacing: Lalia.gap,
           children: [
             if (time.isNotEmpty)
-              Text(time, strutStyle: logStrut, style: _stampStyle(context)),
+              Text(
+                time,
+                strutStyle: logStrut,
+                style: _stampStyle(look.stamp(called: false)),
+              ),
             if (!discord.damaged)
               Semantics(
                 label: source,
@@ -436,7 +440,7 @@ class _MessageLineState extends State<MessageLine> {
           final stamp = Text(
             time,
             strutStyle: logStrut,
-            style: _stampStyle(context),
+            style: _stampStyle(look.stamp(called: called, edited: edited)),
           );
           final menu = _menu(
             s,
@@ -497,7 +501,7 @@ class _MessageLineState extends State<MessageLine> {
                         identifier: ident('excerpt', row.chat, row.id),
                         container: true,
                         button: quoted != null,
-                        child: InkWell(
+                        child: inkTarget(
                           onTap: quoted == null
                               ? null
                               : () => widget.onReveal(quoted),
@@ -625,7 +629,7 @@ class _MessageLineState extends State<MessageLine> {
           identifier: ident('spoiler', row.chat, row.id, '$start'),
           button: true,
           label: open ? 'Hide spoiler' : 'Spoiler, hidden',
-          child: InkWell(
+          child: inkTarget(
             onTap: () => store.dispatch(ToggleSpoiler(row, start)),
             child: ExcludeSemantics(
               child: MediaQuery.withNoTextScaling(
@@ -760,7 +764,7 @@ class _MessageLineState extends State<MessageLine> {
             enabled: opens,
             child: Hint(
               label,
-              child: InkWell(
+              child: inkTarget(
                 onTapUp: (details) =>
                     mouse = details.kind == PointerDeviceKind.mouse,
                 onTap: !opens

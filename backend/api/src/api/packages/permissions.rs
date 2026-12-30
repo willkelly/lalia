@@ -3,12 +3,12 @@
 use super::dialog::Details;
 #[cfg(feature = "installed-extensions")]
 use super::fs;
-use super::{Library, NamedTempFile, Write, io, read_file};
+use super::{Library, io, records};
 use crate::api::extension_window::{
     ExtensionDatedAccessDto, ExtensionSourcesDto, ExtensionStopDto as Reason,
 };
 use lalia_node::sync::app_writer::{Limits, MB};
-use lalia_node::{AudienceId, DeviceId, NetworkId, blake3_hash, decode_cbor, encode_cbor};
+use lalia_node::{AudienceId, DeviceId, NetworkId, decode_cbor, encode_cbor};
 use lalia_release::package::{Interface, Sources};
 use minicbor::{Decode, Encode, bytes::ByteVec};
 
@@ -263,12 +263,12 @@ pub(super) fn record_name(name: &str) -> Option<&str> {
 
 impl Library {
     fn record(&self, name: &str) -> Option<Vec<u8>> {
-        read_file(&self.dir.join(format!("filter-{name}.permissions")), 4096).ok()
+        records::read(&self.dir.join(format!("filter-{name}.permissions"))).ok()
     }
 
     #[cfg(feature = "installed-extensions")]
     pub(crate) fn record_id(&self, name: &str) -> Option<[u8; 32]> {
-        self.record(name).map(|raw| blake3_hash(&raw))
+        self.record(name).map(|raw| lalia_node::blake3_hash(&raw))
     }
 
     #[cfg(feature = "installed-extensions")]
@@ -298,27 +298,19 @@ impl Library {
         copy: &Details,
     ) -> Option<Saved> {
         let raw = self.record(&copy.name)?;
-        let file: (ByteVec, [u8; 32]) = decode_cbor(&raw).ok()?;
-        if file.1 != blake3_hash(&file.0) || encode_cbor(&file).ok()? != raw {
-            return None;
-        }
-        let record: Saved = decode_cbor(&file.0).ok()?;
+        let bytes = records::payload(&raw)?;
+        let record: Saved = decode_cbor(&bytes).ok()?;
         let mut expected = Saved::new(network, device, copy, record.choices).ok()?;
         if !record.choices.on {
             expected.reason = record.reason;
         }
-        (record == expected && encode_cbor(&record).ok()? == file.0.as_slice()).then_some(record)
+        (record == expected && encode_cbor(&record).ok()? == bytes).then_some(record)
     }
 
     pub(crate) fn save(&self, copy: &Details, record: &Saved) -> io::Result<()> {
         let bytes = encode_cbor(record).map_err(io::Error::other)?;
-        let checksum = blake3_hash(&bytes);
-        let file = encode_cbor(&(ByteVec::from(bytes), checksum)).map_err(io::Error::other)?;
-        let mut tmp = NamedTempFile::new_in(&self.dir)?;
-        tmp.write_all(&file)?;
-        tmp.as_file().sync_all()?;
-        tmp.persist(self.dir.join(format!("filter-{}.permissions", copy.name)))?;
-        self.flush("permissions saved")
+        let path = self.dir.join(format!("filter-{}.permissions", copy.name));
+        records::save(&path, bytes, || self.flush("permissions saved"))
     }
 
     #[cfg(feature = "installed-extensions")]

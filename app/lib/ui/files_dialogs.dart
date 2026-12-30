@@ -206,7 +206,7 @@ class FollowAsk extends StatelessWidget {
       container: true,
       inMutuallyExclusiveGroup: true,
       checked: on,
-      child: InkWell(
+      child: inkTarget(
         borderRadius: BorderRadius.circular(12),
         onTap: dialog.isSent
             ? null
@@ -214,8 +214,8 @@ class FollowAsk extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
-            color: on ? look.accent.withValues(alpha: .08) : null,
-            border: Border.all(color: on ? look.accent : look.divider),
+            color: on ? look.accentTint : null,
+            border: Border.all(color: on ? look.accent : look.track),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Row(

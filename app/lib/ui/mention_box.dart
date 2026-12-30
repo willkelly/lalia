@@ -348,7 +348,7 @@ class _MentionBoxState extends State<_MentionBox> {
             child: Material(
               color: Look.of(context).dialog,
               elevation: 6,
-              borderRadius: Lalia.tileCorners,
+              borderRadius: Look.of(context).tileCorners,
               clipBehavior: Clip.antiAlias,
               child: ListView.builder(
                 controller: _scroll,

@@ -1,6 +1,13 @@
 //! The desktop launcher creates the job and the AppContainer before the
 //! first instruction. Refuse direct execution outside an AppContainer.
+#[cfg(not(feature = "installed"))]
 use win_custody::{Process, ProcessAccess};
+
+#[cfg(feature = "installed")]
+#[path = "protected.rs"]
+mod protected;
+#[cfg(feature = "installed")]
+pub use protected::enter;
 
 pub fn stop(code: i32) -> ! {
     use std::ffi::c_void;
@@ -18,6 +25,7 @@ pub fn stop(code: i32) -> ! {
     std::process::abort()
 }
 
+#[cfg(not(feature = "installed"))]
 pub fn enter() -> Result<(), Box<dyn std::error::Error>> {
     let worker = Process::open(std::process::id(), ProcessAccess::QueryLimited)?;
     if !worker.is_app_container()? {

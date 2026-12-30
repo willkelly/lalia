@@ -995,6 +995,8 @@ class _LogState extends State<Log> with _TranscriptSelection {
       return child == null ? null : inset(child);
     }
 
+    late final selection = look.transcriptSelection(called: false);
+    late final calledSelection = look.transcriptSelection(called: true);
     Widget half(int half) {
       final look = Look.of(context);
       final before = half == 0;
@@ -1043,6 +1045,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
                 message = _highlight(
                   entry,
                   i,
+                  row.namesMe || row.answersMe ? calledSelection : selection,
                   child: MessageLine._(
                     key: ValueKey(ident('msg', widget.chat, position.id)),
                     entry: entry,

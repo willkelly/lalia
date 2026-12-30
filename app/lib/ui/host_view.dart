@@ -52,7 +52,7 @@ class HostConfirm extends StatelessWidget {
           alignment: Alignment.bottomRight,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 280),
-            child: ColoredBox(
+            child: OnPicture(
               color: Colors.black87,
               child: MediaControls(
                 device: store.player,

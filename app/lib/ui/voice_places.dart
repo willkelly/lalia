@@ -138,29 +138,26 @@ class _VoicePlacesState extends State<VoicePlaces> {
     return SizedBox(
       width: widget.width,
       height: outer + _Disc.size,
-      child: Opacity(
-        opacity: widget.heard ? 1 : .45,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: CustomPaint(painter: _Arc(outer, Look.of(context).line)),
-            ),
-            at(0, 0, const _Disc('You', me: true)),
-            for (final p in widget.people)
-              if (hand != null && hand.member == p.memberIdHex)
-                at(
-                  hand.radius,
-                  hand.degrees,
-                  _person(p, hand.radius, hand.degrees),
-                )
-              else
-                at(
-                  radii[p.memberIdHex]!,
-                  p.place,
-                  _person(p, radii[p.memberIdHex]!, p.place),
-                ),
-          ],
-        ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: CustomPaint(painter: _Arc(outer, Look.of(context).line)),
+          ),
+          at(0, 0, _Disc('You', me: true, heard: widget.heard)),
+          for (final p in widget.people)
+            if (hand != null && hand.member == p.memberIdHex)
+              at(
+                hand.radius,
+                hand.degrees,
+                _person(p, hand.radius, hand.degrees),
+              )
+            else
+              at(
+                radii[p.memberIdHex]!,
+                p.place,
+                _person(p, radii[p.memberIdHex]!, p.place),
+              ),
+        ],
       ),
     );
   }
@@ -203,6 +200,7 @@ class _VoicePlacesState extends State<VoicePlaces> {
                 excludeFromSemantics: true,
                 child: _Disc(
                   p.name,
+                  heard: widget.heard,
                   own: p.ownPlace,
                   focused: Focus.of(context).hasFocus,
                 ),
@@ -218,13 +216,14 @@ class _VoicePlacesState extends State<VoicePlaces> {
 class _Disc extends StatelessWidget {
   const _Disc(
     this.name, {
+    required this.heard,
     this.me = false,
     this.own = false,
     this.focused = false,
   });
   static const size = 36.0;
   final String name;
-  final bool me, own, focused;
+  final bool heard, me, own, focused;
 
   @override
   Widget build(BuildContext context) {
@@ -236,10 +235,10 @@ class _Disc extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: me ? look.accent : look.panel,
+        color: me && heard ? look.accent : look.panel,
         border: Border.all(
           width: focused ? 3 : 1,
-          color: focused ? look.text : look.line,
+          color: focused ? look.text : look.track,
         ),
       ),
       // The list below has the whole names.
@@ -250,7 +249,11 @@ class _Disc extends StatelessWidget {
             me ? name : name.characters.take(2).string,
             style: TextStyle(
               fontSize: 13,
-              color: me ? look.accentOn : look.text,
+              color: !heard
+                  ? look.textFaint
+                  : me
+                  ? look.accentOn
+                  : look.text,
               decoration: own ? TextDecoration.underline : null,
             ),
           ),

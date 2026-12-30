@@ -231,7 +231,7 @@ class _MentionsState extends State<Mentions> {
           identifier: ident('mention-message', row.chat, row.eventId ?? row.id),
           button: true,
           label: '$reason. $who. $when. $excerpt',
-          child: InkWell(
+          child: inkTarget(
             autofocus: first && !widget.fixed && state.dialog == widget.dialog,
             borderRadius: BorderRadius.circular(Lalia.radius),
             onTap: () => store.dispatch(OpenMention(row, _visible())),

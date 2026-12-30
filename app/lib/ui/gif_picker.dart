@@ -30,7 +30,7 @@ Future<KlipyGif?> pickGif(BuildContext context, Store store) {
         alignment: Alignment.bottomLeft,
         shape: RoundedRectangleBorder(
           side: BorderSide(color: look.dialogLine),
-          borderRadius: Lalia.tileCorners,
+          borderRadius: look.tileCorners,
         ),
         insetPadding: EdgeInsets.fromLTRB(
           left,
@@ -118,7 +118,7 @@ class _PickerState extends State<_Picker> {
         return Semantics(
           button: true,
           label: 'Insert ${gif.title}',
-          child: InkWell(
+          child: inkTarget(
             onTap: () => Navigator.pop(context, gif),
             child: KlipyImage(
               key: ValueKey(gif.thumbnail),

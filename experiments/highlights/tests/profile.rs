@@ -30,6 +30,7 @@ struct Job {
     name: Name,
     token: Name,
     running: bool,
+    check: bool,
 }
 
 #[derive(Clone, Default)]
@@ -41,11 +42,13 @@ struct Fake {
     owners: BTreeMap<Name, Folder>,
     windows: BTreeMap<Name, Access>,
     jobs: BTreeMap<Ticket, Job>,
+    checking: bool,
     delayed: BTreeSet<Ticket>,
     watching: BTreeSet<Ticket>,
     latest: Ticket,
     damaged: Option<Name>,
     wrong_token: bool,
+    collision: bool,
     // Report successful removal but leave these registrations in place.
     retained: BTreeSet<Name>,
     calls: Calls,
@@ -55,7 +58,7 @@ impl Fake {
     fn call<T>(&mut self, effect: impl FnOnce(&mut Self) -> T) -> Result<T> {
         self.calls.count += 1;
         // At most one read, nine three-call removals and two saves.
-        // Even stopping sixteen children before uninstall costs less.
+        // Even stopping sixteen workers and the check costs less.
         assert!(self.calls.count <= 30, "unbounded profile work");
         let fault = if self.calls.at == self.calls.count {
             self.calls.fault
@@ -102,7 +105,9 @@ impl Fake {
     }
 
     fn check(&self, admitted: Option<Ticket>) {
-        assert!(self.jobs.len() <= 16, "worker limit");
+        let checks = self.jobs.values().filter(|job| job.check).count();
+        assert!(checks <= 1, "second installation check");
+        assert!(self.jobs.len() - checks <= 16, "worker limit");
         for (&ticket, job) in &self.jobs {
             self.own(job.name);
             // A refused child can remain suspended if its stop failed.
@@ -158,12 +163,21 @@ impl System for Fake {
         self.own(name);
         self.call(|s| {
             s.windows.insert(name, Access::Registered);
-        })
+        })?;
+        if std::mem::take(&mut self.collision) {
+            return Err(Failure::Collision);
+        }
+        Ok(())
     }
 
     fn narrow(&mut self, name: Name) -> Result<()> {
         self.own(name);
         assert!(self.jobs.is_empty());
+        assert_ne!(
+            self.windows.get(&name),
+            Some(&Access::Unfinished),
+            "unfinished started"
+        );
         assert_eq!(self.windows.get(&name), Some(&Access::Registered));
         self.call(|s| {
             s.windows.insert(name, Access::Narrowed);
@@ -177,6 +191,11 @@ impl System for Fake {
 
     fn remove(&mut self, name: Name) -> Result<()> {
         self.own(name);
+        assert_ne!(
+            self.windows.get(&name),
+            Some(&Access::Unexpected),
+            "deleted unexpected tree"
+        );
         assert!(self.jobs.is_empty(), "removed while in use");
         assert!(!self.calls.removals.contains(&name), "repeated removal");
         self.calls.removals.push(name);
@@ -195,6 +214,7 @@ impl System for Fake {
                 name,
                 token,
                 running: false,
+                check: s.checking,
             };
             assert!(s.jobs.insert(ticket, job).is_none());
             s.latest = ticket;
@@ -231,6 +251,7 @@ impl System for Fake {
 #[derive(Clone, Copy)]
 enum Action {
     Start,
+    Check,
     Resume(Ticket),
     Exit(Ticket),
     Off,
@@ -255,9 +276,13 @@ fn crash(host: &mut Host) {
 
 fn apply(host: &mut Host, action: Action, calls: Calls) -> Result<()> {
     host.system_mut().calls = calls;
+    host.system_mut().checking = matches!(action, Action::Check);
     let result = match action {
         Action::Start => host
             .start()
+            .map(|ticket| assert_eq!(ticket, host.system().latest)),
+        Action::Check => host
+            .start_check()
             .map(|ticket| assert_eq!(ticket, host.system().latest)),
         Action::Resume(ticket) => host.resume(ticket),
         Action::Exit(ticket) => host.stop(ticket),
@@ -293,8 +318,8 @@ fn apply(host: &mut Host, action: Action, calls: Calls) -> Result<()> {
         );
         crash(host);
     }
-    let admitted =
-        (matches!(action, Action::Start) && result.is_ok()).then_some(host.system().latest);
+    let admitted = (matches!(action, Action::Start | Action::Check) && result.is_ok())
+        .then_some(host.system().latest);
     host.system().check(admitted);
     result
 }
@@ -350,7 +375,7 @@ fn continue_after_cancel(mut host: Host, action: Action) {
     for ticket in std::mem::take(&mut fake.watching) {
         run(&mut host, Action::Exit(ticket)).unwrap();
     }
-    if matches!(action, Action::Start | Action::Resume(_)) {
+    if matches!(action, Action::Start | Action::Check | Action::Resume(_)) {
         assert!(host.system().jobs.is_empty(), "cancelled child leaked");
     } else {
         run(&mut host, Action::Off).unwrap();
@@ -370,6 +395,7 @@ fn continue_after_cancel(mut host: Host, action: Action) {
         run(&mut host, Action::Resume(ticket)).unwrap();
     }
     assert_eq!(host.system().jobs.len(), 16);
+    run(&mut host, Action::Check).expect("cancelled check leaked");
     run(&mut host, Action::Off).unwrap();
 }
 
@@ -457,6 +483,51 @@ fn crash_boundaries_and_lost_replies() {
         host.system().windows.get(&foreign),
         Some(&Access::Registered)
     );
+}
+
+#[test]
+fn interrupted_creation_and_collision_recover_only_on_a_new_start() {
+    use Action::*;
+    for (fault, collision, registered) in [
+        (Fault::Before, false, false),
+        (Fault::After, false, true),
+        (Fault::None, true, true),
+    ] {
+        let mut host = Owner::new(Fake {
+            collision,
+            ..Fake::default()
+        });
+        // Read, generate, check absence, save intent, then create.
+        let result = apply(
+            &mut host,
+            Start,
+            Calls {
+                at: 5,
+                fault,
+                ..Calls::default()
+            },
+        );
+        assert_eq!(
+            result,
+            Err(if collision {
+                Failure::Collision
+            } else {
+                Failure::Interrupted
+            }),
+            "adopted during creation"
+        );
+        assert_eq!(host.system().record().current, Some(1));
+        assert_eq!(host.system().windows.contains_key(&1), registered);
+        assert!(host.system().calls.removals.is_empty());
+        assert!(host.system().jobs.is_empty());
+        run(&mut host, Restart).unwrap();
+        run(&mut host, Start).unwrap();
+        assert_eq!(host.system().record().current, Some(1));
+        assert_eq!(host.system().windows.get(&1), Some(&Access::Narrowed));
+        run(&mut host, Remove).unwrap();
+        assert!(host.system().windows.is_empty());
+        assert_eq!(host.system().record(), &Record::default());
+    }
 }
 
 #[test]
@@ -630,6 +701,172 @@ fn cancelled_verification_arranges_its_own_exit_watch() {
 }
 
 #[test]
+fn installation_check_holds_its_own_place_until_exit() {
+    use Action::*;
+    for first in [true, false] {
+        let mut host = Owner::new(Fake::default());
+        if first {
+            boundaries(&mut host, Check, Ok(()));
+        }
+        for _ in 0..16 {
+            run(&mut host, Start).unwrap();
+        }
+        if !first {
+            run(&mut host, Check).unwrap();
+        }
+        let check = if first { 1 } else { 17 };
+        assert_eq!(host.system().jobs.len(), 17);
+        assert_eq!(host.system().windows.len(), 1);
+        assert_eq!(
+            run(&mut host, Check),
+            Err(Failure::Refused),
+            "second installation check"
+        );
+        assert_eq!(run(&mut host, Start), Err(Failure::Refused), "worker limit");
+        for ticket in 1..=17 {
+            run(&mut host, Resume(ticket)).unwrap();
+        }
+        host.system_mut().delayed.insert(check);
+        assert_eq!(run(&mut host, Off), Err(Failure::Refused));
+        assert_eq!(
+            run(&mut host, Check),
+            Err(Failure::Refused),
+            "second installation check"
+        );
+        run(&mut host, Start).expect("blocked by stopping child");
+        let worker = host.system().latest;
+        run(&mut host, Exit(worker)).unwrap();
+        // A failed verification cannot repair while only the check remains.
+        host.system_mut().wrong_token = true;
+        assert_eq!(run(&mut host, Start), Err(Failure::Refused));
+        host.system_mut().wrong_token = false;
+        assert!(host.system().calls.removals.is_empty());
+        assert_eq!(run(&mut host, Remove), Err(Failure::Refused));
+        assert!(host.system().record().removing);
+        assert!(host.system().calls.removals.is_empty());
+        host.system_mut().delayed.clear();
+        run(&mut host, Exit(check)).unwrap();
+        run(&mut host, Remove).unwrap();
+        assert!(host.system().windows.is_empty());
+        run(&mut host, Check).unwrap();
+        run(&mut host, Exit(check)).unwrap();
+        assert_eq!(
+            run(&mut host, Check),
+            Err(Failure::Refused),
+            "second installation check"
+        );
+        run(&mut host, Remove).unwrap();
+    }
+}
+
+#[test]
+fn interrupted_registration_and_acl_propagation_are_recreated() {
+    use Action::*;
+    let mut host = Owner::new(Fake::default());
+    run(&mut host, Start).unwrap();
+    crash(&mut host);
+    assert_eq!(Access::observed(true, &[false; 5]), Access::Registered);
+    assert_eq!(Access::observed(true, &[true; 5]), Access::Narrowed);
+    for observation in [
+        Access::observed(false, &[]),
+        Access::observed(false, &[false; 5]),
+        Access::observed(true, &[false; 3]),
+        Access::observed(true, &[true, true, false, false, false]),
+        Access::observed(true, &[true, true, true, true, false]),
+    ] {
+        assert_eq!(observation, Access::Unfinished);
+        host.system_mut().windows.insert(1, observation);
+        let mut denied = host.clone();
+        let fault = Calls {
+            at: 2, // The first lookup, after reading the record.
+            fault: Fault::Reject,
+            ..Calls::default()
+        };
+        assert_eq!(apply(&mut denied, Start, fault), Err(Failure::Refused));
+        assert_eq!(denied.system().calls.count, 2);
+        assert!(denied.system().calls.removals.is_empty());
+        let mut repair = host.clone();
+        assert_eq!(run(&mut repair, Start), Ok(()), "unfinished stuck");
+        assert_eq!(repair.system().calls.removals, [1]);
+        assert_eq!(repair.system().record().current, Some(1));
+        assert_eq!(repair.system().windows[&1], Access::Narrowed);
+        let mut uninstall = host.clone();
+        run(&mut uninstall, Remove).unwrap();
+        assert!(uninstall.system().windows.is_empty());
+        let mut restart = host.clone();
+        restart.system_mut().disk.as_mut().unwrap().removing = true;
+        run(&mut restart, Restart).unwrap();
+        assert!(restart.system().windows.is_empty());
+    }
+}
+
+#[test]
+fn unexpected_contents_survive_rotation_removal_and_cleanup() {
+    use Action::*;
+    let mut host = Owner::new(Fake::default());
+    run(&mut host, Check).unwrap();
+    crash(&mut host);
+    host.system_mut().windows.insert(1, Access::Unexpected);
+    let mut uninstall = host.clone();
+    run(&mut uninstall, Remove).unwrap();
+    assert_eq!(uninstall.system().record().pending, [1]);
+    assert_eq!(uninstall.system().record().current, None);
+    assert_eq!(
+        run(&mut host, Start),
+        Ok(()),
+        "unexpected tree blocked rotation"
+    );
+    assert_eq!(host.system().record().current, Some(2));
+    run(&mut host, Remove).unwrap();
+    for mut h in [uninstall, host] {
+        run(&mut h, Restart).unwrap();
+        assert_eq!(h.system().record().pending, [1], "forgot unexpected tree");
+        assert_eq!(h.system().windows[&1], Access::Unexpected);
+        h.system_mut().windows.insert(1, Access::Unfinished);
+        run(&mut h, Restart).unwrap();
+        assert!(h.system().windows.is_empty());
+        assert!(h.system().record().pending.is_empty());
+    }
+}
+
+#[test]
+fn reconcile_an_interrupted_first_install_or_last_unlink() {
+    let mut host = Owner::new(Fake::default());
+    run(&mut host, Action::Check).unwrap();
+    run(&mut host, Action::Exit(1)).unwrap();
+    let mut retained = Owner::new(host.system().clone());
+    retained.reconcile(false).unwrap();
+    assert!(
+        retained.system().windows.contains_key(&1),
+        "lost installed copy"
+    );
+    assert_eq!(retained.reconcile(true), Err(Failure::Refused));
+
+    let mut fake = host.system().clone();
+    fake.calls = Calls {
+        at: 2,
+        fault: Fault::LostReply,
+        ..Calls::default()
+    };
+    let mut interrupted = Owner::new(fake);
+    assert_eq!(
+        interrupted.reconcile(true),
+        Err(Failure::Refused),
+        "missing empty inventory intent"
+    );
+    assert!(interrupted.system().record().removing);
+    assert!(interrupted.system().calls.removals.is_empty());
+
+    let mut empty = Owner::new(host.system().clone());
+    empty.reconcile(true).unwrap();
+    assert!(empty.system().windows.is_empty());
+    assert_eq!(empty.system().record(), &Record::default());
+    let mut fresh = Owner::new(Fake::default());
+    fresh.reconcile(true).unwrap();
+    assert!(fresh.system().disk.is_none());
+}
+
+#[test]
 fn stopping_holds_only_its_place_until_exit() {
     use Action::*;
     let mut host = Owner::new(Fake::default());
@@ -649,6 +886,7 @@ fn stopping_holds_only_its_place_until_exit() {
     assert_eq!(host.system().jobs.len(), 1, "did not stop other children");
     assert_eq!(host.system().watching, BTreeSet::from([1]));
     assert!(host.system().calls.removals.is_empty());
+    assert_eq!(host.finish_after_exit(1), Err(Failure::Refused));
     host.system_mut().delayed.clear();
     run(&mut host, Exit(1)).unwrap();
     let mut restart = host.clone();
@@ -658,6 +896,22 @@ fn stopping_holds_only_its_place_until_exit() {
         "lost removal while stopping"
     );
     assert_eq!(restart.system().record(), &Record::default());
+    let mut callback = host.clone();
+    assert_eq!(
+        callback.finish_after_exit(2),
+        Err(Failure::Refused),
+        "stale removal"
+    );
+    let mut changed = host.clone();
+    changed.system_mut().disk.as_mut().unwrap().removing = false;
+    assert_eq!(
+        changed.finish_after_exit(1),
+        Err(Failure::Refused),
+        "revived removal"
+    );
+    callback.finish_after_exit(1).unwrap();
+    assert!(callback.system().windows.is_empty());
+    assert_eq!(callback.finish_after_exit(1), Err(Failure::Refused));
     run(&mut host, Remove).unwrap();
     assert!(host.system().windows.is_empty());
 }
@@ -786,6 +1040,7 @@ fn concurrent_starts_and_directory_changes(tc: TestCase) {
             6..=10 => Exit(ticket),
             11..=19 => Resume(ticket),
             20 => OtherVolume,
+            21 => Check,
             _ => Start,
         };
         let fault = match tc.draw(gs::integers::<u8>().max_value(7)) {

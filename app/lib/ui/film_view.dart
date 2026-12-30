@@ -437,7 +437,7 @@ class _FilmViewState extends State<FilmView> {
                   : Border.all(
                       width: 2,
                       color: _picture.hasFocus
-                          ? Look.of(context).accent
+                          ? Look.standard.accent
                           : Colors.black,
                     ),
             ),
@@ -546,7 +546,7 @@ class _FilmViewState extends State<FilmView> {
                             key: const ValueKey('film-pointed'),
                             textAlign: TextAlign.center,
                             style: Lalia.time.copyWith(
-                              color: Look.of(context).text,
+                              color: Look.standard.text,
                             ),
                           ),
                         ),
@@ -638,16 +638,12 @@ class _FilmViewState extends State<FilmView> {
   );
 
   /// What the room has to say.
-  List<Widget> _roomWords(RoomFilm room) {
-    final look = Look.of(context);
+  List<Widget> _roomWords(RoomFilm room, Look look) {
     Widget words(String id, String text, [Color? color]) => Semantics(
       identifier: id,
       container: true,
       liveRegion: true,
-      child: Text(
-        text,
-        style: TextStyle(color: color ?? Look.of(context).soft),
-      ),
+      child: Text(text, style: TextStyle(color: color ?? look.soft)),
     );
     final apart = room.roomMs - room.positionMs;
     return [
@@ -693,10 +689,10 @@ class _FilmViewState extends State<FilmView> {
 
   /// What there is to say while the picture is there.
   List<Widget> _words(PlayerSurface surface) {
-    final look = Look.of(context);
+    const look = Look.standard;
     final room = this.room;
     return [
-      if (room != null) ..._roomWords(room),
+      if (room != null) ..._roomWords(room, look),
       if (film.waits ||
           film.phase == FilmPhase.standing &&
               !film.plays &&
@@ -1199,7 +1195,7 @@ class _FilmViewState extends State<FilmView> {
             time(room.roomMs),
             style: Lalia.time.copyWith(color: Look.of(context).text),
           ),
-          ..._roomWords(room),
+          ..._roomWords(room, Look.of(context)),
           ..._wayOut(),
         ],
       ],
@@ -1237,7 +1233,7 @@ class _FilmViewState extends State<FilmView> {
   Widget _above(PlayerSurface surface) {
     final words = _words(surface), out = _wayOut();
     return SingleChildScrollView(
-      child: ColoredBox(
+      child: OnPicture(
         color: Colors.black87,
         child: Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
@@ -1432,7 +1428,7 @@ class _FilmViewState extends State<FilmView> {
               label: 'Show the video ${film.name}, $_news',
               excludeSemantics: true,
               onTap: _show,
-              child: InkWell(
+              child: inkTarget(
                 onTap: _show,
                 child: Padding(
                   padding: const EdgeInsets.all(4),

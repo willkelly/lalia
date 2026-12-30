@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 
+from check_startup import timed_start
 from silverblue import FILES, digest, inventory, verify
 
 
@@ -92,8 +93,8 @@ class LinuxWorker(unittest.TestCase):
         env = dict(PATH=str(root), LALIA_HIGHLIGHT_WORKER=str(other),
                    LALIA_BUILD_WORKER_SHA256="0" * 64)
 
-        def check(reason=None, *, command=None, environment=env):
-            result = subprocess.run(command or [app], cwd=root, env=environment,
+        def check(reason=None, *, command=None):
+            result = subprocess.run(command or [app], cwd=root, env=env,
                                     input="!", text=True, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
             lines = ["Highlights unavailable. " + reason] if reason else [
@@ -132,7 +133,7 @@ class LinuxWorker(unittest.TestCase):
                  "os.execv(sys.argv[1],sys.argv[1:])")
         check("Linux could not prepare a sealed executable.",
               command=[sys.executable, "-I", "-c", limit, app])
-        check(environment={})
+        timed_start(app, root, {})
         check()
 
         # Use two installations of this build. Only a change to the

@@ -47,6 +47,19 @@ def check_clippy():
         print("CONTROL clippy", feature, sum(found.values()), flush=True)
 
 
+def installed_build(worker, target):
+    """Pin the optimized helper in the optimized stand-in, as for shipping."""
+    build = ["cargo", "build", *worker, "--release"]
+    subprocess.run([*build, "--bin", "lalia-highlight-worker"], cwd=ROOT, check=True)
+    binary = target / "release/lalia-highlight-worker"
+    with binary.open("rb") as stream:
+        pin = hashlib.file_digest(stream, "sha256").hexdigest()
+    print(f"{sys.platform} release worker: {binary.stat().st_size} bytes, SHA-256 {pin}", flush=True)
+    subprocess.run([*build, "--example", "installed"], cwd=ROOT,
+                   env=dict(os.environ, LALIA_BUILD_WORKER_SHA256=pin), check=True)
+    return binary, target / "release/examples/installed"
+
+
 def main():
     if sys.platform == "linux":
         check_clippy()
@@ -71,16 +84,15 @@ def main():
                    cwd=root, env=env, check=True)
     subprocess.run([*api, "--test", "alerts", "--", "--test-threads=1"], cwd=root, env=env, check=True)
     if sys.platform in ("linux", "darwin"):
+        helper, launcher = installed_build(worker, target)
+        if sys.platform == "darwin":
+            import check_macos
+            check_macos.check(helper, launcher)
+            return
         binary = Path(env["LALIA_HIGHLIGHT_WORKER"])
         with binary.open("rb") as stream:
             pin = hashlib.file_digest(stream, "sha256").hexdigest()
         print(f"{sys.platform} trial worker: {binary.stat().st_size} bytes, SHA-256 {pin}", flush=True)
-        if sys.platform == "darwin":
-            import check_macos
-            subprocess.run(["cargo", "build", *worker, "--example", "installed"], cwd=root,
-                           env=dict(env, LALIA_BUILD_WORKER_SHA256=pin), check=True)
-            check_macos.check(binary, target / "debug/examples/installed")
-            return
         # The author example and its wire library form a separate workspace.
         template = manifest.parent / "kit/template/Cargo.toml"
         subprocess.run(["cargo", "test", *locked, "--manifest-path", template, "--workspace"],
@@ -94,8 +106,8 @@ def main():
                     shutil.copy(manifest.parent / "kit" / example / name, project / "src")
                 subprocess.run(["cargo", "test", *locked, "--lib", "-p", "pane"],
                                cwd=project, check=True)
-        subprocess.run(["cargo", "build", *worker, "--example", "installed",
-                        "--example", "streams", "--example", "capacity"], cwd=root,
+        subprocess.run(["cargo", "build", *worker, "--example", "streams",
+                        "--example", "capacity"], cwd=root,
                        env=dict(env, LALIA_BUILD_WORKER_SHA256=pin), check=True)
         with tempfile.TemporaryDirectory(dir=binary.parent) as folder:
             shutil.copy(binary, folder)
@@ -108,9 +120,9 @@ def main():
                                      env={"LALIA_STREAM_TEST": "parent only"}, capture_output=True)
         if streams.returncode:
             sys.exit(streams.stderr.decode(errors="replace") or "Linux launcher check failed")
-        env["LALIA_TRIAL_APP"] = str(target / "debug/examples/installed")
+        installed = dict(env, LALIA_TRIAL_APP=str(launcher), LALIA_HIGHLIGHT_WORKER=str(helper))
         subprocess.run([sys.executable, "-B", manifest.with_name("test_linux.py")],
-                       cwd=root, env=env, check=True)
+                       cwd=root, env=installed, check=True)
         subprocess.run([sys.executable, "-B", manifest.with_name("installation.py"), binary, pin],
                        cwd=root, check=True)
         subprocess.run([sys.executable, "-B", manifest.with_name("parallel.py"), binary, pin],
