@@ -519,18 +519,30 @@ final class Look extends ThemeExtension<Look> {
   }
 }
 
+/// Keep the way back readable, including text inherited from the scaffold.
+class LaliaColours extends StatelessWidget {
+  const LaliaColours({super.key, required this.child});
+  final Widget child;
+  static final _theme = Look.standard.theme();
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: _theme,
+    child: DefaultTextStyle(style: _theme.textTheme.bodyMedium!, child: child),
+  );
+}
+
 /// Over a black picture the controls always use Lalia's own dark colours.
 class OnPicture extends StatelessWidget {
   const OnPicture({super.key, this.color, required this.child});
   // Fonts are registered before runApp. A tick of the player clock
   // must not give every control a new theme.
-  static final _theme = Look.standard.theme();
   final Color? color;
   final Widget child;
 
   @override
   Widget build(BuildContext context) => Theme(
-    data: _theme,
+    data: LaliaColours._theme,
     child: color == null ? child : Material(color: color, child: child),
   );
 }

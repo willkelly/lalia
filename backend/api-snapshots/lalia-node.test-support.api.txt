@@ -1149,7 +1149,7 @@ pub lalia_node::sync::Node::async fn offer_before_entry(self: &Self, __arg1: Sha
 pub lalia_node::sync::Node::async fn open(setup: Setup) -> Result<Arc<Self>>
 pub lalia_node::sync::Node::async fn open_with_relays(setup: Setup, relays: profile::Relays) -> Result<Arc<Self>>
 pub lalia_node::sync::Node::async fn pause_work(self: &Self) -> tokio::sync::MutexGuard<'_, ()>
-pub lalia_node::sync::Node::async fn picture(self: &Self, hash: BlobHash, size: u64, side: u32) -> Result<Option<Pixels>>
+pub lalia_node::sync::Node::async fn picture(self: &Self, hash: BlobHash, size: u64, side: u32) -> Result<Option<(Frame, Option<Motion>)>>
 pub lalia_node::sync::Node::async fn post_answer(self: &Self, request: CommandRequest<crate::ChatCommand>, consent: Option<impl PostingConsent>) -> Result<CommandOutcome<crate::ChatRefuse>>
 pub lalia_node::sync::Node::async fn posted_bytes(self: &Arc<Self>, key: FileKey, hash: BlobHash, size: u64, name: String) -> Result<Option<bytes::Bytes>>
 pub lalia_node::sync::Node::async fn posted_name(self: &Self, key: &FileKey) -> anyhow::Result<Option<String>>

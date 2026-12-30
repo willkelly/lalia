@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import '../core/outside.dart' show isolated;
 import '../core/protocol.dart' show FileUse, FileUseState, NamedFile, PlaceData;
 import '../core/voice.dart' show PostedFilm;
-import 'appearance.dart' show openPostedLayout;
+import 'appearance.dart' show openPostedAppearance;
 import 'file_card.dart' show byteProgress, byteSize;
 import 'hint.dart';
 import 'ident.dart';
@@ -490,7 +490,7 @@ class MessageFile extends StatelessWidget {
               },
             ),
             if (use != null) FileProgress(use),
-            if (use != null && store.state.offersLayout(use))
+            if (use != null && store.state.offersAppearance(use))
               Wrap(
                 spacing: Lalia.gap,
                 children: [
@@ -499,7 +499,7 @@ class MessageFile extends StatelessWidget {
                     ('Use', true),
                   ])
                     TextButton(
-                      onPressed: () => openPostedLayout(
+                      onPressed: () => openPostedAppearance(
                         store,
                         use,
                         ScaffoldMessenger.of(context),

@@ -424,6 +424,8 @@ class ExtensionScreen extends StatelessWidget {
             'The file or your access changed. Review it again before continuing.',
           .uncertain =>
             'Couldn’t save. Previous settings may return. Look again.',
+          .removalUncertain =>
+            'Lalia couldn’t confirm removal. Open Extensions again to check.',
           .workerMissing => 'Lalia couldn’t find or read the extension worker.',
           .unavailable =>
             'Lalia couldn’t check the extension. Review it again.',
@@ -433,6 +435,40 @@ class ExtensionScreen extends StatelessWidget {
             'The saved file changed or is no longer shown. '
                 'Close this window and choose a saved file again.',
         };
+    }
+    final notice = dialog.notice;
+    if (notice != null) {
+      if (notice.cleanup && page is AbsentExtension) {
+        const cleanup =
+            'Lalia will finish cleaning up in Windows the next time it starts.';
+        note = page.removed ? 'Extension removed. $cleanup' : cleanup;
+      }
+      if (notice.step case final step?) {
+        if (page is! AbsentExtension || !page.removed) {
+          final message = switch ((notice.record, step)) {
+            (true, 'Save worker-profile') =>
+              'Lalia cannot save its record of the protected space for extensions.',
+            (true, _) =>
+              'Lalia cannot read its record of the protected space for extensions.',
+            (false, _) =>
+              'Windows did not let Lalia set up its protected space for extensions.',
+          };
+          if (page is ExtensionProblem) {
+            summary = message;
+          } else if (page is AbsentExtension ||
+              run == null ||
+              run.reason == .crashed ||
+              run.reason == .unavailable) {
+            note = message;
+          }
+        }
+        details.addAll([
+          Text(step),
+          if (notice.record && !step.contains('worker-profile'))
+            const Text('worker-profile'),
+          if (notice.code case final code?) Text('Windows error $code'),
+        ]);
+      }
     }
     final valid =
         choices != null &&

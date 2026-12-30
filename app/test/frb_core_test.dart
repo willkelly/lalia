@@ -1488,8 +1488,10 @@ void main() {
     bob.send(Command.showFile(chat, row.eventId!, 0), 1);
     expect((await here).fileUses!.single.savedPath, isNull);
     final shown = await bob.picture(file, side: 100);
-    expect((shown!.width, shown.height), (3, 1));
-    expect(shown.rgba, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
+    expect(shown!.motion, isNull);
+    final frame = shown.frame;
+    expect((frame.width, frame.height), (3, 1));
+    expect(frame.rgba, [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]);
 
     // Clipboard bytes need not be pixels. No path or ending tells the app
     // about this film, and Send precedes even the first progress report.
@@ -1529,6 +1531,47 @@ void main() {
     );
     expect(sent.error, isNull);
     expect(sent.rows.last.files.single.hash, clip.file.hash);
+
+    // Two frames with no loop extension. Advancing borrows the same handle.
+    final gif = Uint8List.fromList([
+      ...ascii.encode('GIF89a'),
+      ...[1, 0, 1, 0, 128, 0, 0, 0, 0, 0, 255, 255, 255],
+      for (final code in [0x44, 0x4c]) ...[
+        44,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0,
+        0,
+        2,
+        2,
+        code,
+        1,
+        0,
+      ],
+      59,
+    ]);
+    bool moving(FileUse f) => f.item.isEmpty && f.file.name == 'Moving.gif';
+    final added = alice.snapshots.awaitWhere(
+      (s) => s.fileUses?.any(moving) ?? false,
+    );
+    final result = await answer(Command.addPicture(chat, 'Moving', gif), 8);
+    expect(result.error, isNull);
+    final use = (await added).fileUses!.singleWhere(moving);
+    final first = (await alice.picture(use.file, side: 1))!;
+    final motion = first.motion!;
+    try {
+      expect(first.frame.rgba, [0, 0, 0, 255]);
+      expect(first.frame.delay, const Duration(milliseconds: 100));
+      expect((await motion.next())!.rgba, [255, 255, 255, 255]);
+      expect((await motion.next())!.rgba, first.frame.rgba);
+    } finally {
+      motion.dispose();
+    }
   });
 
   for (final founderName in const ['will', 'alice']) {

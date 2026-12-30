@@ -185,7 +185,9 @@
   pub field lalia_api::api::PeerRouteDto.device_hex: String
   pub field lalia_api::api::PeerRouteDto.path: String
   pub field lalia_api::api::PeerRouteDto.status: String
+  pub field lalia_api::api::PictureDto.delay_ms: u32
   pub field lalia_api::api::PictureDto.height: u32
+  pub field lalia_api::api::PictureDto.motion: Option<MovingPicture>
   pub field lalia_api::api::PictureDto.rgba: Vec<u8>
   pub field lalia_api::api::PictureDto.width: u32
   pub field lalia_api::api::PollBodyDto.choices: Vec<String>
@@ -365,6 +367,10 @@
   pub field lalia_api::api::extension_window::ExtensionListDto.readers: Option<ReaderWarningDto>
   pub field lalia_api::api::extension_window::ExtensionListDto.selected: bool
   pub field lalia_api::api::extension_window::ExtensionListDto.waiting: bool
+  pub field lalia_api::api::extension_window::ExtensionNoticeDto.cleanup: bool
+  pub field lalia_api::api::extension_window::ExtensionNoticeDto.code: Option<i32>
+  pub field lalia_api::api::extension_window::ExtensionNoticeDto.record: bool
+  pub field lalia_api::api::extension_window::ExtensionNoticeDto.step: Option<String>
   pub field lalia_api::api::extension_window::ExtensionRemovalDto.decision: u64
   pub field lalia_api::api::extension_window::ExtensionRemovalDto.installed: ExtensionCopyDto
   pub field lalia_api::api::extension_window::ExtensionReviewDto.author: String
@@ -943,7 +949,6 @@ impl Clone for lalia_api::api::NoteBodyDto
 impl Clone for lalia_api::api::NotePieceDto
 impl Clone for lalia_api::api::OutsideDto
 impl Clone for lalia_api::api::PeerRouteDto
-impl Clone for lalia_api::api::PictureDto
 impl Clone for lalia_api::api::PlaceDataDto
 impl Clone for lalia_api::api::PollBodyDto
 impl Clone for lalia_api::api::PollVoteDto
@@ -1155,6 +1160,7 @@ impl Debug for lalia_api::api::Mirrored
 impl Debug for lalia_api::api::MirroredReply
 impl Debug for lalia_api::api::MirroredRow
 impl Debug for lalia_api::api::MirroredState
+impl Debug for lalia_api::api::MovingPicture
 impl Debug for lalia_api::api::NetworkAskDto
 impl Debug for lalia_api::api::NetworkNameDto
 impl Debug for lalia_api::api::NoteActDto
@@ -1206,6 +1212,7 @@ impl Debug for lalia_api::api::extension_window::ExtensionFrameDto
 impl Debug for lalia_api::api::extension_window::ExtensionLeafDto
 impl Debug for lalia_api::api::extension_window::ExtensionListActionDto
 impl Debug for lalia_api::api::extension_window::ExtensionListDto
+impl Debug for lalia_api::api::extension_window::ExtensionNoticeDto
 impl Debug for lalia_api::api::extension_window::ExtensionPhaseDto
 impl Debug for lalia_api::api::extension_window::ExtensionRemovalDto
 impl Debug for lalia_api::api::extension_window::ExtensionReviewDto
@@ -1330,7 +1337,6 @@ impl Eq for lalia_api::api::NoteActDto
 impl Eq for lalia_api::api::NoteBodyDto
 impl Eq for lalia_api::api::NotePieceDto
 impl Eq for lalia_api::api::OutsideDto
-impl Eq for lalia_api::api::PictureDto
 impl Eq for lalia_api::api::PlaceDataDto
 impl Eq for lalia_api::api::PollBodyDto
 impl Eq for lalia_api::api::PollVoteDto
@@ -1546,6 +1552,7 @@ impl IntoDart for lalia_api::api::extension_window::ExtensionFrameDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionLeafDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionListActionDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionListDto
+impl IntoDart for lalia_api::api::extension_window::ExtensionNoticeDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionPhaseDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionRemovalDto
 impl IntoDart for lalia_api::api::extension_window::ExtensionReviewDto
@@ -1712,6 +1719,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionFram
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionLeafDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionListActionDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionListDto
+impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionNoticeDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionPhaseDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionRemovalDto
 impl IntoDartExceptPrimitive for lalia_api::api::extension_window::ExtensionReviewDto
@@ -1840,6 +1848,7 @@ impl IntoIntoDart<ExtensionFrameDto> for lalia_api::api::extension_window::Exten
 impl IntoIntoDart<ExtensionLeafDto> for lalia_api::api::extension_window::ExtensionLeafDto
 impl IntoIntoDart<ExtensionListActionDto> for lalia_api::api::extension_window::ExtensionListActionDto
 impl IntoIntoDart<ExtensionListDto> for lalia_api::api::extension_window::ExtensionListDto
+impl IntoIntoDart<ExtensionNoticeDto> for lalia_api::api::extension_window::ExtensionNoticeDto
 impl IntoIntoDart<ExtensionPhaseDto> for lalia_api::api::extension_window::ExtensionPhaseDto
 impl IntoIntoDart<ExtensionRemovalDto> for lalia_api::api::extension_window::ExtensionRemovalDto
 impl IntoIntoDart<ExtensionReviewDto> for lalia_api::api::extension_window::ExtensionReviewDto
@@ -1989,7 +1998,6 @@ impl PartialEq for lalia_api::api::NoteActDto
 impl PartialEq for lalia_api::api::NoteBodyDto
 impl PartialEq for lalia_api::api::NotePieceDto
 impl PartialEq for lalia_api::api::OutsideDto
-impl PartialEq for lalia_api::api::PictureDto
 impl PartialEq for lalia_api::api::PlaceDataDto
 impl PartialEq for lalia_api::api::PollBodyDto
 impl PartialEq for lalia_api::api::PollVoteDto
@@ -2129,7 +2137,6 @@ impl StructuralPartialEq for lalia_api::api::NoteActDto
 impl StructuralPartialEq for lalia_api::api::NoteBodyDto
 impl StructuralPartialEq for lalia_api::api::NotePieceDto
 impl StructuralPartialEq for lalia_api::api::OutsideDto
-impl StructuralPartialEq for lalia_api::api::PictureDto
 impl StructuralPartialEq for lalia_api::api::PlaceDataDto
 impl StructuralPartialEq for lalia_api::api::PollBodyDto
 impl StructuralPartialEq for lalia_api::api::PollVoteDto
@@ -2368,6 +2375,7 @@ pub fn lalia_api::api::extension_window::change_extension(session_id: u64, panel
 pub fn lalia_api::api::extension_window::close_extension(session_id: u64, panel: u64)
 pub fn lalia_api::api::extension_window::confirm_extension(session_id: u64, panel: u64, decision: u64) -> Result<Option<ExtensionCopyDto>, ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::extension_library(session_id: u64, panel: u64) -> Result<Vec<ExtensionSlotDto>, ExtensionFailureDto>
+pub fn lalia_api::api::extension_window::extension_notice(session_id: u64, panel: u64) -> Result<Option<ExtensionNoticeDto>, ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::extension_settings(session_id: u64, panel: u64) -> Result<u64, ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::extension_status(session_id: u64, panel: u64, name: String) -> Result<Option<ExtensionCopyDto>, ExtensionFailureDto>
 pub fn lalia_api::api::extension_window::extensions_available(session_id: u64) -> bool
@@ -2497,6 +2505,7 @@ pub lalia_api::api::Mirror::fn wait<T>(self: &Self, next: impl Future<Output = T
 pub lalia_api::api::Mirror::fn watch<T: FnMut(News) + Send + 'static>(self: &Self, tell: T) -> Result<impl Future<Output = ()> + Send + use<T>, String>
 pub lalia_api::api::Mirror::fn write(self: &Self, m: &Mirrored, now_ms: i64) -> Result<bool, String>
 pub lalia_api::api::Mirror::fn write_page(self: &Self, all: &[Mirrored], now_ms: i64) -> Result<Vec<u64>, String>
+pub lalia_api::api::MovingPicture::fn next(self: &Self) -> Option<PictureDto>
 pub mod lalia_api
 pub mod lalia_api::api
 pub mod lalia_api::api::extension_window
@@ -2533,6 +2542,7 @@ pub struct lalia_api::api::JoinRequest
 pub struct lalia_api::api::Mirror
 pub struct lalia_api::api::Mirrored
 pub struct lalia_api::api::MirroredRow
+pub struct lalia_api::api::MovingPicture
 pub struct lalia_api::api::NetworkNameDto
 pub struct lalia_api::api::NoteActDto
 pub struct lalia_api::api::NoteBodyDto
@@ -2573,6 +2583,7 @@ pub struct lalia_api::api::extension_window::ExtensionFieldDto
 pub struct lalia_api::api::extension_window::ExtensionFrameDto
 pub struct lalia_api::api::extension_window::ExtensionLeafDto
 pub struct lalia_api::api::extension_window::ExtensionListDto
+pub struct lalia_api::api::extension_window::ExtensionNoticeDto
 pub struct lalia_api::api::extension_window::ExtensionRemovalDto
 pub struct lalia_api::api::extension_window::ExtensionReviewDto
 pub struct lalia_api::api::extension_window::ExtensionRunDto

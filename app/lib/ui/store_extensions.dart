@@ -14,6 +14,8 @@ class _SavedReview {
   ExtensionChoices? saved;
   ExtensionStopDto? reason;
   BigInt? ownBytes, totalBytes;
+  (Object, BigInt?, ExtensionPhaseDto?)? noticeFor;
+  int noticeRequest = 0;
 }
 
 extension SavedExtensions on Store {
@@ -141,7 +143,7 @@ extension SavedExtensions on Store {
       if (before is ExtensionDialog) _dismissExtension();
       return;
     }
-    if (before is ExtensionDialog && after.request == before.request) return;
+    final same = before is ExtensionDialog && after.request == before.request;
     if (event is _OpenSaved && before == null) {
       _review = _SavedReview(event.window, event.card);
     }
@@ -152,10 +154,36 @@ extension SavedExtensions on Store {
     }
     final review = _review;
     if (review == null) return;
+    final page = after.page;
+    if (page is InstalledExtension ||
+        page is AbsentExtension && after.notice == null ||
+        page is ExtensionProblem && page.reason == .unavailable) {
+      final run = page is InstalledExtension ? runFor(page.copy) : null;
+      final key = (after.request, run?.instance, run?.phase);
+      if (review.noticeFor != key) {
+        review.noticeFor = key;
+        unawaited(_notice(review, after, ++review.noticeRequest));
+      }
+    }
+    if (same) return;
     if (after.page is LookingForExtension ||
         after.page is CheckingExtension ||
         after.page is ChangingExtension) {
       unawaited(_answerExtension(review, after, first: event is _OpenSaved));
+    }
+  }
+
+  Future<void> _notice(
+    _SavedReview review,
+    ExtensionDialog dialog,
+    int number,
+  ) async {
+    final notice = await review.window.notice();
+    if (!_disposed &&
+        identical(_review, review) &&
+        review.noticeRequest == number &&
+        notice != dialog.notice) {
+      dispatch(ExtensionNoticeReceived(dialog.request, notice));
     }
   }
 
@@ -243,7 +271,16 @@ extension SavedExtensions on Store {
         );
         final copy = expected is IncomingExtension ? expected.copy : null;
         if (installed != copy) return say(.failed);
-        if (installed != null) await controls(installed);
+        if (installed != null) {
+          await controls(installed);
+        } else {
+          if (!current()) return;
+          final notice = await window.notice();
+          if (current()) {
+            dispatch(ExtensionDecision(request, .done, notice: notice));
+          }
+          return;
+        }
         return say(.done);
       }
       if (page is! LookingForExtension) return;

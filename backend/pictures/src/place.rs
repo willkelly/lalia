@@ -322,15 +322,15 @@ fn gif(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// A part of a WebP file, or of a frame in it.
-struct Riff<'a> {
-    kind: &'a [u8; 4],
-    body: &'a [u8],
+pub(super) struct Riff<'a> {
+    pub(super) kind: &'a [u8; 4],
+    pub(super) body: &'a [u8],
     /// All of it, with its filling byte.
     whole: &'a [u8],
 }
 
 /// The first part, and what follows it.
-fn riff(bytes: &[u8]) -> Option<(Riff<'_>, &[u8])> {
+pub(super) fn riff(bytes: &[u8]) -> Option<(Riff<'_>, &[u8])> {
     let kind = bytes.first_chunk()?;
     let len = usize::try_from(u32::from_le_bytes(*bytes.get(4..)?.first_chunk()?)).ok()?;
     let body = bytes.get(8..)?.get(..len)?;

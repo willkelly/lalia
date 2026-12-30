@@ -16,10 +16,13 @@ import 'package:lalia/core/protocol.dart'
         Snapshot,
         generalChannel,
         localMember;
+import 'package:lalia/ui/app.dart' show Shell;
 import 'package:lalia/ui/appearance.dart' show TrialBar;
 import 'package:lalia/ui/appearance_file.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
+import 'package:lalia/ui/theme.dart' show Look;
+import 'package:lalia/ui/theme_file.dart' show SharedTheme;
 
 import 'app.dart';
 import 'fonts.dart' show loadFontsForPictures, picture;
@@ -40,8 +43,14 @@ class _Posted extends Staged implements PostedFiles {
   }
 }
 
+Future<void> usePostedLayout(WidgetTester tester) =>
+    _posted(tester, AppearanceKind.layout);
+
+Future<void> usePostedTheme(WidgetTester tester) =>
+    _posted(tester, AppearanceKind.theme);
+
 /// Keep the answer in flight while the post or the window changes.
-Future<void> usePostedLayout(WidgetTester tester) async {
+Future<void> _posted(WidgetTester tester, AppearanceKind kind) async {
   await tester.runAsync(loadFontsForPictures);
   final core = _Posted();
   final store = await pumpApp(tester, core: core);
@@ -105,12 +114,82 @@ Future<void> usePostedLayout(WidgetTester tester) async {
   }
 
   try {
-    await frame(FileUseState.here, name: 'example.lalia-theme');
+    await frame(FileUseState.here, name: 'example.lalia-theme.txt');
     expect(find.text('Preview'), findsNothing);
     expect(find.text('Use'), findsNothing);
     await frame(FileUseState.fetching);
     expect(find.text('Preview'), findsNothing);
     expect(find.text('Use'), findsNothing);
+    if (kind == AppearanceKind.theme) {
+      const name = 'spring.lalia-theme';
+      final bytes = utf8.encode(
+        '\uFEFF{"name":"Spring","by":"Mia","future":9e90,'
+        '"colours":{"background":"#E4EFE9"}}\r\n',
+      );
+      await frame(FileUseState.unreadable, name: name, bytes: bytes);
+      expect(find.text('Use'), findsNothing);
+      await frame(FileUseState.here, name: name, bytes: bytes);
+      expect(byHint('Download'), findsOneWidget);
+      (await press('Preview')).complete(bytes);
+      await tester.pumpAndSettle();
+      expect(store.state.themeTrial!.file.bytes, bytes);
+      expect(store.state.themePath, isNull);
+      expect(find.textContaining('By (from file):'), findsOneWidget);
+      expect(Look.of(tester.element(find.text('Keep'))), same(Look.standard));
+      await frame(FileUseState.here, name: name, gone: true, bytes: bytes);
+      expect(store.state.themeTrial!.file.bytes, bytes);
+      expect(find.text('Save a copy'), findsOneWidget);
+      await escape();
+      expect(store.state.visibleTheme, isNull);
+      expect(store.state.canUndoTheme, isFalse);
+      for (final state in [FileUseState.onlyHere, FileUseState.here]) {
+        await frame(state, name: name, bytes: bytes);
+        (await press('Use')).complete(bytes);
+        await tester.pumpAndSettle();
+        expect(store.state.themeTrial, isNull);
+        expect(store.state.visibleTheme!.file.bytes, bytes);
+        expect(store.state.canUndoTheme, isTrue);
+        expect(find.textContaining('Theme applied.'), findsOneWidget);
+        if (state == FileUseState.onlyHere) {
+          store.dispatch(const UndoTheme());
+          expect(store.state.canUndoTheme, isFalse);
+        } else {
+          store.dispatch(const UseLaliaLook());
+          expect(store.state.canUndoTheme, isTrue);
+        }
+        await tester.pump();
+        expect(find.textContaining('Theme applied.'), findsNothing);
+        expect(store.state.visibleTheme, isNull);
+      }
+      final amended = utf8.encode(
+        '{"name":"Snow","colours":{"background":"#ffffff","panel":"#000000"}}',
+      );
+      await frame(FileUseState.here, name: name, bytes: amended);
+      (await press('Use')).complete(amended);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Theme applied.'), findsNothing);
+      expect(find.text('1 colour made clearer.'), findsOneWidget);
+      expect(store.state.themeTrial!.file.bytes, amended);
+      final lost = await press('Use');
+      await frame(FileUseState.here, name: name, gone: true, bytes: amended);
+      lost.complete(amended);
+      await tester.pumpAndSettle();
+      expect(find.text(appearanceUnavailable), findsOneWidget);
+      await escape();
+      expect(store.state.themeTrial!.file.bytes, amended);
+      await click(tester, find.text('Go back'));
+      await tester.pumpAndSettle();
+      store.dispatch(const UndoTheme());
+      expect(store.state.visibleTheme!.file.bytes, bytes);
+      await frame(FileUseState.here, name: name, bytes: amended);
+      final late = await press('Preview');
+      await escape();
+      late.complete(amended);
+      await tester.pumpAndSettle();
+      expect(store.state.appearanceTrial, isNull);
+      expect(store.state.visibleTheme!.file.bytes, bytes);
+      return;
+    }
     await frame(FileUseState.onlyHere);
     Future<void> capture(String name) async {
       await tester.runAsync(() => picture(tester, name));
@@ -158,7 +237,7 @@ Future<void> usePostedLayout(WidgetTester tester) async {
     await frame(FileUseState.here, gone: true);
     lost.complete(source);
     await tester.pumpAndSettle();
-    expect(find.text(layoutUnavailable), findsOneWidget);
+    expect(find.text(appearanceUnavailable), findsOneWidget);
     expect(store.state.activeSpace.layout, isNull);
     await escape();
     await frame(FileUseState.here);
@@ -242,6 +321,89 @@ Future<void> usePostedLayout(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox());
     await settleKeyboard(tester);
   }
+}
+
+class ThemeGestures extends ScreenFeature {
+  Look? _previous;
+
+  @override
+  List<String>? words(Device d, Row row) => null;
+
+  @override
+  Future<void> opened(World w) async => _previous = null;
+
+  @override
+  void restarted(Device d) {
+    if (d is Windowed) _previous = null;
+  }
+
+  @override
+  List<Gesture<Object?>> get gestures => [
+    for (final dialog in [false, true])
+      for (final undo in [false, true])
+        Gesture<AppearanceEvent>(
+          undo ? 'undo theme' : 'use theme',
+          inDialog: dialog,
+          menu: AtMenu.also,
+          leadsTo: undo ? const {} : const {'undo theme'},
+          when: (w, d) =>
+              d.store.state.trial == null &&
+              (undo
+                  ? _previous != null
+                  : d.store.state.dialog == null ||
+                        d.store.state.visibleTheme != null),
+          window: (d, event) async {
+            d.store.dispatch(event);
+            await d.world.quiet();
+          },
+          deed: (w, d, press) async {
+            final store = d.store;
+            final before = store.state;
+            final film = store.film;
+            final focus = FocusManager.instance.primaryFocus;
+            Look shown() => Look.of(w.tester.element(find.byType(Shell)));
+            final look = shown();
+            final Look expected;
+            if (undo) {
+              w.note('${d.name}: undo theme');
+              expected = _previous!;
+              _previous = null;
+              await press(const UndoTheme());
+            } else {
+              _previous = look;
+              if (before.dialog != null) {
+                w.note('${d.name}: use Lalia’s look with a dialog open');
+                expected = Look.standard;
+                await press(const UseLaliaLook());
+              } else {
+                final colour = look.brightness == Brightness.dark
+                    ? '#ffffff'
+                    : '#000000';
+                w.note('${d.name}: use theme $colour');
+                final theme = SharedTheme.read(
+                  AppearanceFile.read(
+                    'history.lalia-theme',
+                    utf8.encode('{"colours":{"background":"$colour"}}'),
+                  ),
+                );
+                expected = theme.look;
+                await press(UseTheme(theme, tryFirst: false));
+              }
+            }
+            expect(shown(), same(expected));
+            expect(store.state.canUndoTheme, !undo);
+            expect(
+              store.state.activeSpace.toJson(),
+              before.activeSpace.toJson(),
+            );
+            expect(store.state.dialog, same(before.dialog));
+            expect(FocusManager.instance.primaryFocus, same(focus));
+            expect(store.film, same(film));
+            expect(store.state.voice?.mine?.join, before.voice?.mine?.join);
+            SideGestures._drafts(d);
+          },
+        ),
+  ];
 }
 
 class SideGestures extends ScreenFeature {

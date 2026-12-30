@@ -789,6 +789,7 @@ void main() {
       final help = chatKeyHelp(mac);
       for (final hint in [
         'Cmd+Shift+A',
+        'Cmd+Shift+T',
         'Cmd+J',
         'Cmd+1 to Cmd+0',
         'Cmd+[',
@@ -800,6 +801,7 @@ void main() {
       for (final platform in [TargetPlatform.linux, TargetPlatform.windows]) {
         final other = chatKeyHelp(platform);
         expect(other, contains('Alt+A'));
+        expect(other, contains('Ctrl+Shift+T'));
         expect(other, contains('Alt+J'));
         expect(other, isNot(contains('Cmd+')));
       }

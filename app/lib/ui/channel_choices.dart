@@ -2,15 +2,21 @@ import 'dart:convert';
 
 import '../core/core.dart' show DraftStore;
 import '../core/voice.dart' show VoiceEffect;
+import 'appearance_file.dart';
 import 'model.dart';
 import 'subtitle_choices.dart';
+import 'theme_file.dart';
 
 /// Where the person's own choices on this device are kept.
 abstract interface class ChoiceStore {
   /// Null if there is a text that cannot be read. The next [write] then puts
   /// it aside. If reading fails, nothing may be written.
   Future<ChannelPreferences?> read();
-  Future<void> write(ChannelPreferences choices, {bool replaceWindow = false});
+  Future<void> write(
+    ChannelPreferences choices, {
+    bool replaceWindow = false,
+    bool replaceTheme = false,
+  });
 }
 
 /// In the profile, beside the messages and the drafts.
@@ -34,6 +40,7 @@ class NodeChoices implements ChoiceStore {
   Future<void> write(
     ChannelPreferences choices, {
     bool replaceWindow = false,
+    bool replaceTheme = false,
   }) async {
     final saved = await _load();
     await _node.saveSettings(
@@ -41,6 +48,7 @@ class NodeChoices implements ChoiceStore {
         (saved ?? readChoices(null)).encode(
           choices,
           replaceWindow: replaceWindow,
+          replaceTheme: replaceTheme,
         ),
       ),
       keepOld: saved == null,
@@ -54,19 +62,34 @@ class SavedChoices {
   final Map<String, Object?> fields;
   final String? _unknownWindow;
 
-  String encode(ChannelPreferences next, {required bool replaceWindow}) {
+  String encode(
+    ChannelPreferences next, {
+    required bool replaceWindow,
+    bool replaceTheme = false,
+  }) {
     final raw = _unknownWindow;
-    if (raw == null) return writeChoices(fields, next);
-    final rest = {...fields}..remove('window');
-    if (replaceWindow) return writeChoices(rest..remove('windowFolds'), next);
-    final text = writeChoices(rest, next.copyWith(window: (null,)));
-    return '{"window":$raw,${text.substring(1)}';
+    final rest = {...fields};
+    if (!replaceTheme) {
+      next = next.copyWith(theme: (choices.theme, choices.unknownTheme));
+    }
+    if (raw != null) {
+      rest.remove('window');
+      if (replaceWindow) {
+        rest.remove('windowFolds');
+      } else {
+        next = next.copyWith(window: (null,));
+      }
+    }
+    final text = writeChoices(rest, next);
+    return raw != null && !replaceWindow
+        ? '{"window":$raw,${text.substring(1)}'
+        : text;
   }
 }
 
 // The JSON is already validated. Retain the original spelling, even of
 // numbers that would lose precision on a decode/encode round trip.
-String _windowSource(String source) {
+String _fieldSource(String source, String key) {
   final tokens = RegExp(r'[{}\[\],]|("(?:[^"\\]|\\.)*")\s*(:)?');
   var depth = 0;
   int? start;
@@ -82,9 +105,7 @@ String _windowSource(String source) {
       case '}' || ']':
         depth--;
       default:
-        if (depth == 1 &&
-            token[2] != null &&
-            jsonDecode(token[1]!) == 'window') {
+        if (depth == 1 && token[2] != null && jsonDecode(token[1]!) == key) {
           start = token.end;
         }
     }
@@ -115,8 +136,24 @@ SavedChoices readChoices(String? saved) {
   Set<String> ids(String key) => Set.unmodifiable(_ids(json[key]) ?? const {});
   final lastChat = json['lastChat'];
   final window = SavedWindow.read(json['window'], folds: json['windowFolds']);
+  SharedTheme? theme;
+  final encoded = json['theme'];
+  if (encoded is String &&
+      encoded.length <= (AppearanceFile.limit + 2) ~/ 3 * 4) {
+    try {
+      theme = SharedTheme.read(
+        AppearanceFile.read(AppearanceKind.theme.suffix, base64Decode(encoded)),
+      );
+    } on FormatException {
+      // A newer theme format must not cost the person their other choices.
+    }
+  }
   return SavedChoices._(
     ChannelPreferences(
+      theme: theme,
+      unknownTheme: theme == null && encoded != null
+          ? _fieldSource(saved, 'theme')
+          : null,
       window: window,
       dimmed: ids('dimmed'),
       lastChat: lastChat is String ? lastChat : null,
@@ -151,7 +188,9 @@ SavedChoices readChoices(String? saved) {
       },
     ),
     json,
-    window == null && json['window'] != null ? _windowSource(saved) : null,
+    window == null && json['window'] != null
+        ? _fieldSource(saved, 'window')
+        : null,
   );
 }
 
@@ -230,9 +269,12 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
           entry.key: entry.value,
     };
   }
-  return jsonEncode({
-    ...fields,
+  final text = jsonEncode({
+    ...({...fields}..remove('theme')),
     for (final MapEntry(:key, :value) in all.entries)
-      if (!fields.containsKey(key) || known(key, fields[key])) key: value,
+      if (key == 'theme' || !fields.containsKey(key) || known(key, fields[key]))
+        key: value,
   });
+  final raw = choices.unknownTheme;
+  return raw == null ? text : '{"theme":$raw,${text.substring(1)}';
 }

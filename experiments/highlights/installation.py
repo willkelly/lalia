@@ -13,14 +13,15 @@ from silverblue import digest
 HERE = Path(__file__).resolve().parent
 
 
-def compile_caller(path, messages, prepare=False, source="installation.rs", test_api=None):
-    def library(name):
-        archive, = (Path(file) for row in messages if row["reason"] == "compiler-artifact"
-                    and row["target"]["name"] == name
-                    for file in row["filenames"] if file.endswith(".rlib"))
-        return archive
+def library(messages, name):
+    archive, = (Path(file) for row in messages if row["reason"] == "compiler-artifact"
+                and row["target"]["name"] == name
+                for file in row["filenames"] if file.endswith(".rlib"))
+    return archive
 
-    installed = library("lalia_api")
+
+def compile_caller(path, messages, prepare=False, source="installation.rs", test_api=None):
+    installed = library(messages, "lalia_api")
     api = test_api or installed
     command = ["rustc", "--edition=2024", "-Dwarnings", HERE / source,
                "-o", path, "--extern", f"lalia_api={api}", "-L", installed.parent / "deps"]
@@ -31,12 +32,12 @@ def compile_caller(path, messages, prepare=False, source="installation.rs", test
     if prepare:
         command.extend(["--cfg", "prepare"])
         for name in ("lalia_node", "hex"):
-            command.extend(["--extern", f"{name}={library(name)}"])
+            command.extend(["--extern", f"{name}={library(messages, name)}"])
     else:
-        command.extend(["--extern", f"tokio={library('tokio')}"])
+        command.extend(["--extern", f"tokio={library(messages, 'tokio')}"])
     if source in ("visible.rs", "parallel.rs"):
         for name in ("lalia_highlight_desktop", "lalia_release"):
-            command.extend(["--extern", f"{name}={library(name)}"])
+            command.extend(["--extern", f"{name}={library(messages, name)}"])
     subprocess.run(command, check=True)
 
 

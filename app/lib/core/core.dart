@@ -105,7 +105,20 @@ abstract interface class DraftStore implements Core {
 }
 
 /// Finished pixels: red, green, blue and alpha, one byte each, row by row.
-typedef Picture = ({int width, int height, Uint8List rgba});
+typedef PictureFrame = ({
+  int width,
+  int height,
+  Uint8List rgba,
+  Duration delay,
+});
+
+/// The motion belongs to this opening alone. Drop it with the view.
+typedef PictureMotion = ({
+  Future<PictureFrame?> Function() next,
+  void Function() dispose,
+});
+
+typedef Picture = ({PictureFrame frame, PictureMotion? motion});
 
 /// A core that decodes pictures. The app never decodes bytes from others.
 abstract interface class PictureStore implements Core {

@@ -3493,7 +3493,12 @@ fn a_picture_and_a_folder_download_keep_their_pieces_across_two_clicks() {
             .picture(picture.blob_hash, picture.size, 1)
             .await
             .unwrap();
-        assert_eq!(decoded.unwrap().rgba.len(), 4);
+        let (frame, motion) = decoded.unwrap();
+        assert_eq!(frame.pixels.rgba.len(), 4);
+        // The large GIF repeats the same pixel, with no delay specified.
+        let second = motion.unwrap().advance().unwrap();
+        assert_eq!(second.pixels.rgba, frame.pixels.rgba);
+        assert_eq!(second.delay_ms, 100);
         node.let_come(Some(0));
         drop((b, c));
         until(&world.viewer, |_| progress(a).is_some()).await;

@@ -44,10 +44,15 @@ class ChannelFile implements ChoiceStore {
   Future<void> write(
     ChannelPreferences choices, {
     bool replaceWindow = false,
+    bool replaceTheme = false,
   }) => Isolate.run(() {
     // Recheck the sidecar before atomic replacement. Keep unknown fields
     // even if they were added after this window opened.
-    final next = _read().encode(choices, replaceWindow: replaceWindow);
+    final next = _read().encode(
+      choices,
+      replaceWindow: replaceWindow,
+      replaceTheme: replaceTheme,
+    );
     final dir = _file.parent.createTempSync('.channels-');
     try {
       File('${dir.path}/next')

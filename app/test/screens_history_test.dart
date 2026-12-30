@@ -69,6 +69,12 @@ void main() {
   }, variant: _desktop);
 
   testWidgets(
+    'Preview and use posted themes, including a correction and late reads',
+    usePostedTheme,
+    variant: _desktop,
+  );
+
+  testWidgets(
     'Use a posted layout, Undo, lose access or leave before the answer',
     usePostedLayout,
     variant: _desktop,
@@ -230,6 +236,7 @@ final _desktop = TargetPlatformVariant.only(TargetPlatform.linux);
       voice,
       FilmGestures(voice),
       SideGestures(),
+      ThemeGestures(),
     ],
     () async => workers.close(),
   );

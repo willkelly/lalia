@@ -11,6 +11,7 @@ import '../core/extensions.dart';
 import '../core/frb/api/extension_window.dart'
     show
         ExtensionFailureDto,
+        ExtensionPhaseDto,
         ExtensionRunDto,
         ExtensionStopDto,
         ExtensionSubmissionDto;
@@ -44,6 +45,7 @@ import 'path_io.dart' show downloadPath;
 import 'player.dart';
 import 'player_channel.dart' show LocalSound;
 import 'subtitle_choices.dart';
+import 'theme_file.dart';
 import 'watch.dart';
 
 part 'store_drafts.dart';
@@ -411,6 +413,8 @@ class Store extends ChangeNotifier {
   _ChannelHistory? _channelHistory;
   Future<void>? _channelIO;
   String? get channelError => _state.channelError;
+  final _theme = ValueNotifier<SharedTheme?>(null);
+  ValueListenable<SharedTheme?> get theme => _theme;
   bool get hasDeviceSettings => _channelHistory != null;
   bool get channelPreferencesBusy => _channelHistory?.busy ?? false;
 
@@ -551,6 +555,19 @@ class Store extends ChangeNotifier {
     // Only the current opening may install a result or report an error.
     history.busy = true;
     _channelIO = (_channelIO ?? Future<void>.value()).then((_) async {
+      if (history.opening) {
+        await history._open();
+        history.opening = false;
+        final saved = history._choices;
+        if (_channelHistory == history &&
+            !_disposed &&
+            saved != null &&
+            (saved.theme != null || saved.unreadableTheme) &&
+            (history.pendingTheme == null || history.undoOpeningTheme)) {
+          final forUndo = history.undoOpeningTheme;
+          dispatch(OpeningTheme(history.scope, saved, forUndo: forUndo));
+        }
+      }
       var result = await history.drain();
       while (history.hasPending) {
         result = await history.drain();
@@ -1498,6 +1515,7 @@ class Store extends ChangeNotifier {
       calendarTime: _state.dialog is CalendarDialog ? calendarTime : null,
     );
     _state = result.state;
+    _theme.value = _state.visibleTheme;
     if (event is CoreSnapshot && previous.channelScope != _state.channelScope) {
       _visibleEdits.clear();
     }
@@ -1531,6 +1549,11 @@ class Store extends ChangeNotifier {
         when previous.baseline &&
             previous.channelScope == _state.channelScope &&
             event is! ChannelInput) {
+      if (event is AppearanceEvent &&
+          previous.channelPrefs != _state.channelPrefs) {
+        history.chooseTheme(_state.channelPrefs, undo: event is UndoTheme);
+        _scheduleChannelIO();
+      }
       // A delayed settings read must not move a composer out from under
       // someone typing, or undo a chat choice made with a navigation key.
       if (event is LayoutEvent && event is! RestorePanes ||
@@ -1909,6 +1932,7 @@ class Store extends ChangeNotifier {
     }
     // A player does not outlive the window.
     _film?.dispose();
+    _theme.dispose();
     final device = player, open = _playing.player ?? _playing.opening;
     if (device != null && open != null) unawaited(_close(device, open));
     unawaited(_said?.cancel());
@@ -1928,6 +1952,7 @@ class _ChannelHistory {
   bool restoreWindow = true;
   bool replaceWindow = false;
   (SavedWindow?,)? pendingWindow;
+  (SharedTheme?, String?)? pendingTheme;
   bool? pendingFont;
   bool? pendingMedia;
   int? pendingVolume;
@@ -1945,6 +1970,7 @@ class _ChannelHistory {
   bool get hasPending =>
       pending.isNotEmpty ||
       pendingWindow != null ||
+      pendingTheme != null ||
       pendingChat != null ||
       pendingFont != null ||
       pendingMedia != null ||
@@ -1960,8 +1986,17 @@ class _ChannelHistory {
       pendingMark != null;
   bool busy = false;
   bool saved(String chat) => !busy && _choices?.lastChat == chat;
-  late final _opened = _open();
+  bool opening = true;
+  bool undoOpeningTheme = false;
   ChannelPreferences? _choices;
+
+  void chooseTheme(ChannelPreferences next, {required bool undo}) {
+    // Before the read, the first Undo means leave the saved bytes alone.
+    // After a second Keep, Undo goes to the first local choice instead.
+    final cancel = opening && undo && undoOpeningTheme;
+    undoOpeningTheme = opening && !undo && pendingTheme == null;
+    pendingTheme = cancel ? null : (next.theme, next.unknownTheme);
+  }
 
   /// Said until the app ends, because the next change removes the reason.
   String? _notice;
@@ -1982,10 +2017,11 @@ class _ChannelHistory {
   }
 
   Future<ChannelPreferencesReceived> drain() async {
-    await _opened;
     final loaded = _choices;
     final window = pendingWindow;
     pendingWindow = null;
+    final theme = pendingTheme;
+    pendingTheme = null;
     final replace = replaceWindow;
     replaceWindow = false;
     final chat = pendingChat;
@@ -2026,6 +2062,7 @@ class _ChannelHistory {
     var error = _notice;
     if (pending.isNotEmpty ||
         window != null ||
+        theme != null ||
         chat != null && chat != loaded.lastChat ||
         font != null && font != loaded.variableWidth ||
         media != null && media != loaded.externalMedia ||
@@ -2043,6 +2080,7 @@ class _ChannelHistory {
           .switched(effects)
           .copyWith(
             window: window,
+            theme: theme,
             lastChat: chat,
             variableWidth: font,
             externalMedia: media,
@@ -2061,7 +2099,11 @@ class _ChannelHistory {
       }
       pending.clear();
       try {
-        await _file.write(choices, replaceWindow: replace);
+        await _file.write(
+          choices,
+          replaceWindow: replace,
+          replaceTheme: theme != null,
+        );
       } on Object {
         if (window != null) {
           choices = choices.copyWith(window: (loaded.window,));

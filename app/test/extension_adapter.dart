@@ -179,6 +179,10 @@ class ExtensionBridge extends QuietBridge {
   }
 
   ExtensionCopyDto? installed = _copy;
+  ExtensionNoticeDto? notice;
+  final noticePanels = <BigInt>[];
+  final askedNotice = Completer<void>();
+  Completer<ExtensionNoticeDto?>? blockedNotice;
   ExtensionCopyDto? previous;
   final changes = <ExtensionChoicesDto>[];
   ExtensionFailureDto? changeFailure;
@@ -337,6 +341,18 @@ class ExtensionBridge extends QuietBridge {
   }
 
   @override
+  Future<ExtensionNoticeDto?> crateApiExtensionWindowExtensionNotice({
+    required BigInt sessionId,
+    required BigInt panel,
+  }) async {
+    noticePanels.add(panel);
+    if (!askedNotice.isCompleted) askedNotice.complete();
+    final blocked = blockedNotice;
+    if (blocked != null) return blocked.future;
+    return notice;
+  }
+
+  @override
   Future<List<ExtensionSlotDto>> crateApiExtensionWindowExtensionLibrary({
     required BigInt sessionId,
     required BigInt panel,
@@ -483,6 +499,98 @@ void main() {
       ),
     );
   }
+
+  test(
+    'notice preserves decisions and reports a pending last removal',
+    () async {
+      const refused = ExtensionNoticeDto(
+        step: 'Register',
+        code: 5,
+        record: false,
+        cleanup: false,
+      );
+      bridge.notice = refused;
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenExtensionSettings());
+      await until(
+        store,
+        (s) => s.dialog is ExtensionDialog && dialog().notice == refused,
+      );
+      final original = dialog().request;
+      press(.details);
+      expect(dialog().request, same(original));
+      expect(bridge.noticePanels, [BigInt.one]);
+      expect(bridge.switches, isEmpty);
+      press(.removal);
+      await inspected();
+      expect(dialog().notice, isNull);
+      bridge.notice = const ExtensionNoticeDto(record: false, cleanup: true);
+      press(.confirm);
+      await until(
+        store,
+        (s) => s.dialog is ExtensionDialog && dialog().page is AbsentExtension,
+      );
+      expect(dialog().notice?.cleanup, isTrue);
+      expect(bridge.installed, isNull);
+      expect(bridge.noticePanels, [BigInt.one, BigInt.one]);
+      expect(bridge.panels, 1);
+    },
+  );
+
+  test('a late diagnostic cannot change a new review', () async {
+    final blocked = bridge.blockedNotice = Completer<ExtensionNoticeDto?>();
+    store.dispatch(const OpenSettings());
+    store.dispatch(const OpenExtensionSettings());
+    await bridge.askedNotice.future;
+    expect(bridge.noticePanels, [BigInt.one]);
+    press(.removal);
+    blocked.complete(
+      const ExtensionNoticeDto(
+        record: true,
+        cleanup: false,
+        step: 'Read worker-profile',
+      ),
+    );
+    await inspected();
+    expect(dialog().page, isA<RemoveExtension>());
+    expect(dialog().notice, isNull);
+    expect(bridge.panels, 1);
+  });
+
+  test('closing a panel retires its outstanding diagnostic', () async {
+    final blocked = bridge.blockedNotice = Completer<ExtensionNoticeDto?>();
+    store.dispatch(const OpenSettings());
+    store.dispatch(const OpenExtensionSettings());
+    await bridge.askedNotice.future;
+    press(.close);
+    expect(await bridge.dismissed.future, BigInt.one);
+    bridge.blockedNotice = null;
+    bridge.notice = const ExtensionNoticeDto(
+      step: 'Save worker-profile',
+      record: true,
+      cleanup: false,
+    );
+    store.dispatch(const OpenSettings());
+    store.dispatch(const OpenExtensionSettings());
+    await until(
+      store,
+      (s) => s.dialog is ExtensionDialog && dialog().notice == bridge.notice,
+    );
+    final fresh = dialog();
+    blocked.complete(
+      const ExtensionNoticeDto(
+        step: 'Register',
+        code: 5,
+        record: false,
+        cleanup: false,
+      ),
+    );
+    bridge.show(2, _saved());
+    await refresh(2);
+    expect(dialog(), same(fresh));
+    expect(bridge.noticePanels, [BigInt.one, BigInt.two]);
+    expect(bridge.panels, 2);
+  });
 
   test('turning off a newer highlight leaves the earlier mark live', () async {
     const other = ExtensionCopyDto(

@@ -71,7 +71,7 @@ fn every_name_becomes_one_that_every_disk_takes() {
         tc.note(&format!("{raw:?}"));
         let name = clean_name(&raw);
         stored(&name);
-        assert!(name.len() <= MAX_NAME_BYTES + 1);
+        assert!(name.len() <= MAX_NAME_BYTES);
         assert_eq!(clean_name(&name), name, "a clean name stays as it is");
         let mut seen = BTreeSet::from([name.clone()]);
         for n in 2..12 {
@@ -146,6 +146,14 @@ fn a_name_keeps_its_real_ending() {
     assert!(numbered_name(&name, 3).ends_with("x (3).tar"));
     assert_eq!(numbered_name("a.txt", 2), "a (2).txt");
     assert_eq!(numbered_name("a.txt", 1), "a.txt");
+    let stem = "x".repeat(174);
+    let cut = clean_name(&format!("{stem}..{}", "y".repeat(40)));
+    assert_eq!(cut, format!("{stem}.{}", "y".repeat(24)));
+    let device = clean_name(&format!("CON.{}", "y".repeat(196)));
+    assert_eq!(device, format!("_CON.{}", "y".repeat(195)));
+    for name in [cut, device] {
+        assert_eq!(clean_name(&name), name);
+    }
 }
 
 fn device(n: usize) -> DeviceId {

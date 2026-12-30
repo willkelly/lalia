@@ -21,6 +21,7 @@ import '../core/frb/api/extension_window.dart'
         ExtensionCopyDto,
         ExtensionDamageDto,
         ExtensionDatedAccessDto,
+        ExtensionNoticeDto,
         ExtensionSourcesDto,
         ExtensionSlotDto,
         ExtensionPhaseDto;
@@ -41,6 +42,7 @@ import 'file_card.dart';
 import 'general_watch.dart';
 import 'path.dart';
 import 'subtitle_choices.dart';
+import 'theme_file.dart';
 
 part 'block_model.dart';
 part 'appearance_model.dart';
@@ -103,6 +105,8 @@ bool availableTalkKey(int key) => key >= 2 && key <= 24 && key != 10;
 class ChannelPreferences {
   const ChannelPreferences({
     this.window,
+    this.theme,
+    this.unknownTheme,
     this.dimmed = const {},
     this.lastChat,
     this.variableWidth = true,
@@ -120,6 +124,10 @@ class ChannelPreferences {
   });
   final Set<String> dimmed;
   final SavedWindow? window;
+  final SharedTheme? theme;
+  // Preserve an unreadable value verbatim, including on Undo.
+  final String? unknownTheme;
+  bool get unreadableTheme => unknownTheme != null;
   final String? lastChat;
   final bool variableWidth;
   final bool externalMedia;
@@ -154,6 +162,7 @@ class ChannelPreferences {
 
   ChannelPreferences copyWith({
     (SavedWindow?,)? window,
+    (SharedTheme?, String?)? theme,
     Set<String>? dimmed,
     String? lastChat,
     bool? variableWidth,
@@ -170,6 +179,8 @@ class ChannelPreferences {
     TalkChoice? talk,
   }) => ChannelPreferences(
     window: window == null ? this.window : window.$1,
+    theme: theme == null ? this.theme : theme.$1,
+    unknownTheme: theme == null ? unknownTheme : theme.$2,
     dimmed: dimmed ?? this.dimmed,
     lastChat: lastChat ?? this.lastChat,
     variableWidth: variableWidth ?? this.variableWidth,
@@ -211,6 +222,7 @@ class ChannelPreferences {
     'dimmed': dimmed.toList(),
     'window': ?window?.json,
     'windowFolds': ?window?.folds,
+    if (theme case final kept?) 'theme': base64Encode(kept.file.bytes),
     'lastChat': ?lastChat,
     // Existing sidecars without this key represent monospace.
     if (variableWidth) 'variableWidth': true,
@@ -838,6 +850,9 @@ class UiState {
   List<Space> spaces = [Space()];
   _PreviousLayout? _previousLayout;
   LayoutTrial? trial;
+  ThemeTrial? themeTrial;
+  String? _themePath;
+  _PreviousTheme? _previousTheme;
 
   /// The name of the film that I watch.
   String? film;
@@ -1271,6 +1286,9 @@ class UiState {
       ..spaces = [for (final sp in spaces) sp.copy()]
       .._previousLayout = _previousLayout
       ..trial = trial
+      ..themeTrial = themeTrial
+      .._themePath = _themePath
+      .._previousTheme = _previousTheme
       ..film = film
       ..files = files
       .._restoring = _restoring
@@ -4214,6 +4232,9 @@ void _onSnapshot(
       s._choosingTalk = false;
       s.previewEpoch++;
       s.channelPrefs = const ChannelPreferences();
+      s.themeTrial = null;
+      s._previousTheme = null;
+      s._themePath = null;
       s.channelError = null;
     }
     s._cleanReviewPush =
@@ -4947,6 +4968,7 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       // branch never runs.
       if (!s.takesEscape) {
         if (s.trial case final trial?) _endTrial(s, trial, keep: false);
+        s.themeTrial = null;
         return;
       }
       if (s.jump != null) {
@@ -5215,6 +5237,19 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
     case SetAlertLevel(:final scope, :final chat, :final level):
       if (scope == s.channelScope && (chat == null || s.hasOptions(chat))) {
         _send(s, effects, Command.setAlert(chat, level));
+      }
+    case OpeningTheme(:final scope, :final saved, :final forUndo):
+      if (!s.baseline || scope != s.channelScope) return;
+      if (forUndo) {
+        s._previousTheme = (
+          theme: saved.theme,
+          unknown: saved.unknownTheme,
+          path: null,
+        );
+      } else {
+        s.channelPrefs = s.channelPrefs.copyWith(
+          theme: (saved.theme, saved.unknownTheme),
+        );
       }
     case ChannelPreferencesReceived(:final scope, :final choices, :final error):
       if (!s.baseline || scope != s.channelScope) return;

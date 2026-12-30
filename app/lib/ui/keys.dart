@@ -208,12 +208,16 @@ final _chatKeys = <_ChatKey>[
   ),
 ];
 
+String lookShortcut(TargetPlatform platform) =>
+    platform == TargetPlatform.macOS ? 'Cmd+Shift+T' : 'Ctrl+Shift+T';
+
 String chatKeyHelp(TargetPlatform platform, {SharedLayout? layout}) {
   final mac = platform == TargetPlatform.macOS;
   return [
     'Chat shortcuts',
     for (final key in _chatKeys) '${mac ? key.mac : key.alt} — ${key.name}',
     'Hold Shift on the second jump digit to open beside.',
+    '${lookShortcut(platform)} — Use Lalia’s look (Go back during a theme try)',
     if (layout != null && layout.fixed.isNotEmpty) ...[
       'Side columns (Tab to the button, then Enter)',
       for (final column in layout.fixed)
@@ -263,12 +267,12 @@ UiEvent? _shortcut(UiState state, KeyEvent event, KeyContext keys) {
     final talking = state.talking;
     return talking == null ? const Escape() : LetGo(talking);
   }
+  final command = shift && !alt && (mac ? meta && !control : control && !meta);
+  if (command && logical == LogicalKeyboardKey.keyT) {
+    return const UseLaliaLook();
+  }
   if (state.dialog != null) return null;
-  if (shift &&
-      !alt &&
-      (mac ? meta && !control : control && !meta) &&
-      logical == LogicalKeyboardKey.keyL &&
-      state.canUndoLayout) {
+  if (command && logical == LogicalKeyboardKey.keyL && state.canUndoLayout) {
     return const UndoLayout();
   }
   if ((control || meta) && !alt && logical == LogicalKeyboardKey.keyK) {

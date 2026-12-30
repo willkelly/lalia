@@ -71,6 +71,27 @@ fn handle(session: u64, number: u64) -> Panel {
     }
 }
 
+#[cfg(windows)]
+pub(in crate::api) fn notice(
+    session: u64,
+    number: u64,
+) -> Result<Option<super::super::extension_window::ExtensionNoticeDto>, Failure> {
+    let panel = handle(session, number);
+    let home = panel.home().map_err(|_| Failure::Changed)?;
+    let (problem, cleanup) = home.notice();
+    panel.with(|_, _| Ok(())).map_err(|_| Failure::Changed)?;
+    Ok(
+        (problem.is_some() || cleanup).then(|| {
+            super::super::extension_window::ExtensionNoticeDto {
+                step: problem.map(|p| p.step.to_owned()),
+                code: problem.and_then(|p| p.code),
+                record: problem.is_some_and(|p| p.record),
+                cleanup,
+            }
+        }),
+    )
+}
+
 pub(in crate::api) fn close(session: u64, number: u64) {
     if let Ok(rt) = get_session(session)
         && let Some(controls) = &rt.extensions

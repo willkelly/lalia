@@ -158,10 +158,12 @@ Color _adjust(Color colour, double other, bool lighter, double ratio) {
   return at(high);
 }
 
+String colourHex(Color c) =>
+    '#${c.toARGB32().toRadixString(16).substring(2).toUpperCase()}';
+
 /// A complete example for a person starting from a built-in look.
 Map<String, Object?> themeFields(Look look) {
-  String hex(Color c) =>
-      '#${c.toARGB32().toRadixString(16).substring(2).toUpperCase()}';
+  const hex = colourHex;
   return {
     'colours': {
       'background': hex(look.background),

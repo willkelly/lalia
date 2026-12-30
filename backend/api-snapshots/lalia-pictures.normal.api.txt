@@ -1,3 +1,5 @@
+  pub field lalia_pictures::Frame.delay_ms: u32
+  pub field lalia_pictures::Frame.pixels: Pixels
   pub field lalia_pictures::Pixels.rgba: Vec<u8>
   pub field lalia_pictures::Pixels.shape: Shape
   pub field lalia_pictures::Shape.height: u32
@@ -11,6 +13,8 @@ impl Clone for lalia_pictures::Pixels
 impl Clone for lalia_pictures::Place
 impl Clone for lalia_pictures::Shape
 impl Copy for lalia_pictures::Shape
+impl Debug for lalia_pictures::Frame
+impl Debug for lalia_pictures::Motion
 impl Debug for lalia_pictures::Pixels
 impl Debug for lalia_pictures::Place
 impl Debug for lalia_pictures::Shape
@@ -30,13 +34,20 @@ pub fn lalia_pictures::ending(bytes: &[u8]) -> Option<&'static str>
 pub fn lalia_pictures::is_whole(bytes: &[u8]) -> bool
 pub fn lalia_pictures::named_like_a_place(name: &str) -> bool
 pub fn lalia_pictures::pasted(bytes: Vec<u8>) -> Vec<u8>
+pub fn lalia_pictures::picture(file: impl AsRef<[u8]> + Send + 'static, side: u32) -> Option<(Frame, Option<Motion>)>
 pub fn lalia_pictures::shape(bytes: &[u8]) -> Option<Shape>
 pub fn lalia_pictures::without_place(bytes: &[u8]) -> Place
+pub lalia_pictures::Motion::fn advance(self: &Self) -> Option<Frame>
 pub lalia_pictures::Shape::fn new(width: u32, height: u32) -> Option<Self>
 pub mod lalia_pictures
+pub struct lalia_pictures::Frame
+pub struct lalia_pictures::Motion
 pub struct lalia_pictures::Pixels
 pub struct lalia_pictures::Shape
+pub use lalia_pictures::Frame (= motion::Frame)
+pub use lalia_pictures::Motion (= motion::Motion)
 pub use lalia_pictures::Place (= place::Place)
 pub use lalia_pictures::is_whole (= place::is_whole)
 pub use lalia_pictures::named_like_a_place (= place::named_like_a_place)
+pub use lalia_pictures::picture (= motion::picture)
 pub use lalia_pictures::without_place (= place::without_place)

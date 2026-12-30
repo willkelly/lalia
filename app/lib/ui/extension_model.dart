@@ -198,6 +198,7 @@ class ExtensionDialog extends Dialog {
     this.fromSettings, {
     Object? token,
     this.details = false,
+    this.notice,
   }) : request = token ?? Object();
 
   final ExtensionPage page;
@@ -205,6 +206,7 @@ class ExtensionDialog extends Dialog {
   final bool fromSettings;
   final Object request;
   final bool details;
+  final ExtensionNoticeDto? notice;
 
   // An edit expires the previous buttons but keeps the field and selection.
   ExtensionCopy? get copy => switch (page) {
@@ -316,13 +318,17 @@ class ChangingExtension extends ExtensionPage {
 
 /// A null name means the whole library was checked and found empty.
 class AbsentExtension extends ExtensionFinding {
-  const AbsentExtension(this.name) : super('not installed');
+  const AbsentExtension(this.name, {this.removed = false})
+    : super('not installed');
   final String? name;
+  // An empty inventory alone does not prove that removal succeeded.
+  final bool removed;
 }
 
 enum ExtensionFailure {
   changed,
   uncertain,
+  removalUncertain,
   workerMissing,
   unavailable,
   invalid,
@@ -365,6 +371,11 @@ class ExtensionInspected extends ExtensionAnswer {
   final ExtensionFinding review;
 }
 
+class ExtensionNoticeReceived extends ExtensionAnswer {
+  const ExtensionNoticeReceived(super.request, this.notice);
+  final ExtensionNoticeDto? notice;
+}
+
 class ChooseExtension extends ExtensionAnswer {
   const ChooseExtension(super.request, this.slot);
   final ExtensionSlotDto slot;
@@ -398,8 +409,9 @@ enum ExtensionAction {
 }
 
 class ExtensionDecision extends ExtensionAnswer {
-  const ExtensionDecision(super.request, this.action);
+  const ExtensionDecision(super.request, this.action, {this.notice});
   final ExtensionAction action;
+  final ExtensionNoticeDto? notice;
 }
 
 void _extensionEvent(UiState s, ExtensionEvent event) {
@@ -425,6 +437,19 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
   }
   final page = d.page;
   switch (event) {
+    case ExtensionNoticeReceived(:final notice):
+      if (page is! InstalledExtension &&
+          page is! ExtensionProblem &&
+          page is! AbsentExtension) {
+        return;
+      }
+      s.dialog = ExtensionDialog._(
+        page,
+        fromSettings,
+        token: d.request,
+        details: d.details,
+        notice: notice,
+      );
     case ChooseExtension(:final slot):
       if (page is! ExtensionLibrary || !page.slots.contains(slot)) return;
       if (slot.installed case final copy?) {
@@ -462,12 +487,16 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
       switch ((action, page)) {
         case (.close, _):
           _toChats(s);
-        case (.details, _) when d.copy != null || page is RemoveExtension:
+        case (.details, _)
+            when d.copy != null ||
+                page is RemoveExtension ||
+                d.notice?.step != null:
           s.dialog = ExtensionDialog._(
             page,
             fromSettings,
             token: d.request,
             details: !d.details,
+            notice: d.notice,
           );
         case (.installOn, IncomingExtension p)
             when p.installed == null && p.choices?.enabled == true:
@@ -502,7 +531,12 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
         case (.changed || .failed, ChangingExtension(:final copy)):
           show(ExtensionProblem(.uncertain, copy.name));
         case (.changed || .failed, CheckingExtension(:final review)):
-          show(ExtensionProblem(.uncertain, review.name));
+          show(
+            ExtensionProblem(
+              review is IncomingExtension ? .uncertain : .removalUncertain,
+              review.name,
+            ),
+          );
         case (.failed, LookingForExtension()):
           show(ExtensionProblem(.uncertain, lookup));
         case (.changed, _) when page is! ExtensionProblem:
@@ -512,6 +546,14 @@ void _extensionEvent(UiState s, ExtensionEvent event) {
         case (.done, CheckingExtension(:final review)):
           if (review is IncomingExtension) {
             return show(InstalledExtension(review.copy));
+          }
+          if (event.notice?.cleanup == true) {
+            s.dialog = ExtensionDialog._(
+              const AbsentExtension(null, removed: true),
+              fromSettings,
+              notice: event.notice,
+            );
+            return;
           }
           s.dialog = null;
         default:

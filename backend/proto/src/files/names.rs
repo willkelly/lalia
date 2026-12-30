@@ -59,16 +59,15 @@ fn split(name: &str) -> (&str, &str) {
 
 fn joined(name: &str, suffix: &str) -> String {
     let (stem, ending) = split(name);
-    let mut end = stem
-        .len()
-        .min(MAX_NAME_BYTES.saturating_sub(suffix.len() + ending.len()));
-    while !stem.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!(
-        "{}{suffix}{ending}",
-        stem[..end].trim_end_matches(['.', ' '])
-    )
+    let end = stem.floor_char_boundary(MAX_NAME_BYTES - suffix.len() - ending.len());
+    let stem = &stem[..end];
+    // Cutting can leave a short ending where there was none before.
+    let (stem, ending) = if ending.is_empty() {
+        split(stem.trim_end_matches(['.', ' ']))
+    } else {
+        (stem, ending)
+    };
+    format!("{}{suffix}{ending}", stem.trim_end_matches(['.', ' ']))
 }
 
 /// A plain file name that every system can store, with the same ending.
@@ -90,7 +89,7 @@ pub fn clean_name(raw: &str) -> String {
         None => joined(name, ""),
     };
     if is_device(&name) {
-        format!("_{name}")
+        joined(&format!("_{name}"), "")
     } else {
         name
     }

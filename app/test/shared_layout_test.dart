@@ -19,6 +19,7 @@ import 'package:lalia/ui/desktop_files.dart' show desktopPaths;
 import 'package:lalia/ui/keys.dart' show chatKeyHelp;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart' show Store;
+import 'package:lalia/ui/theme_file.dart';
 
 import 'support/app.dart' show byId, click, pumpApp;
 import 'support/hegel.dart';
@@ -220,7 +221,9 @@ void main() {
           chooser(null);
         }
         await tester.pumpAndSettle();
-        expect(requests, [label == 'Open a file' ? 'open' : 'save']);
+        expect(requests, [
+          if (label != 'Load again') label == 'Open a file' ? 'open' : 'save',
+        ]);
       }
 
       store.dispatch(const OpenSettings());
@@ -324,6 +327,32 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.getSize(byId('show-people')).width, strip.width);
       expect(store.state.exportLayout(), export.readAsBytesSync());
+      final theme = File(
+        '${root.path}${Platform.pathSeparator}one.lalia-theme',
+      );
+      final bytes = utf8.encode('\uFEFF{"name":"One","future":9e90}\r\n');
+      theme.writeAsBytesSync(bytes);
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenAppearance());
+      await tester.pumpAndSettle();
+      await choose('Open a file', theme);
+      expect(store.state.themeTrial!.file.bytes, bytes);
+      await click(tester, find.text('Keep'));
+      await tester.pumpAndSettle();
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenAppearance());
+      await tester.pumpAndSettle();
+      theme.writeAsStringSync('{"name":"Two"}');
+      final saved = File('${theme.path}.copy');
+      await choose('Save a copy of the theme', saved);
+      expect(File('${saved.path}.lalia-theme').readAsBytesSync(), bytes);
+      await choose('Load again', theme);
+      expect(store.state.themeTrial!.file.name, 'Two');
+      await click(tester, find.text('Go back'));
+      await tester.pumpAndSettle();
+      expect(store.state.visibleTheme!.file.bytes, bytes);
+      expect(store.state.themePath, theme.path);
+      expect(store.state.exportLayout(), export.readAsBytesSync());
       expect(store.state.voice?.mine?.join, BigInt.from(7));
       expect(core.done, isEmpty);
     }),
@@ -402,7 +431,7 @@ void main() {
       store.dispatch(const Escape());
       store.dispatch(EndLayoutTrial(again, keep: true));
       expect(store.state.activeSpace.layout, isNull);
-      expect(store.state.offersLayout(use), isFalse);
+      expect(store.state.offersAppearance(use), isFalse);
       expect(core.reads, [use, use]);
     },
   );
@@ -492,13 +521,13 @@ void main() {
       }
 
       frame(use);
-      expect(sim.s.offersLayout(use), isTrue);
+      expect(sim.s.offersAppearance(use), isTrue);
       sim.fire(OpenAppearance(post: use));
       final open = sim.s.dialog;
       if (open is! AppearanceDialog) fail('Expected a layout preview');
       frame(saved(path: '/different'));
       expect(sim.s.dialog, same(open));
-      expect(sim.s.offersLayout(use), isTrue);
+      expect(sim.s.offersAppearance(use), isTrue);
       frame(
         saved(
           file: const NamedFile(
@@ -508,9 +537,9 @@ void main() {
           ),
         ),
       );
-      expect(sim.s.offersLayout(use), isFalse);
+      expect(sim.s.offersAppearance(use), isFalse);
       frame(use, post: false);
-      expect(sim.s.offersLayout(use), isFalse);
+      expect(sim.s.offersAppearance(use), isFalse);
       expect(sim.s.dialog, isA<StatusDialog>());
       sim.fire(const Escape());
       sim.fire(OpenAppearance(post: use));
@@ -518,10 +547,44 @@ void main() {
     },
   );
 
+  test('only one try at a time, with separate Undo for theme and layout', () {
+    final sim = Sim();
+    final original = layout([current, 'people']);
+    final other = layout(['chat-list', current]);
+    final theme = SharedTheme.read(
+      AppearanceFile.read('one.lalia-theme', utf8.encode('{}')),
+    );
+    sim.fire(UseLayout(LayoutPreview(sim.s, original)));
+    sim.fire(UseTheme(theme, tryFirst: false));
+    sim.fire(UseLayout(LayoutPreview(sim.s, other), tryFirst: true));
+    final staleLayout = sim.s.trial!;
+    sim.fire(UseTheme(theme));
+    expect(sim.s.trial, isNull);
+    expect(sim.s.activeSpace.layout, same(original));
+    final staleTheme = sim.s.themeTrial!;
+    sim.fire(staleLayout.finish(true));
+    expect(sim.s.themeTrial, same(staleTheme));
+    sim.fire(UseLayout(LayoutPreview(sim.s, other), tryFirst: true));
+    sim.fire(staleTheme.finish(true));
+    expect(sim.s.themeTrial, isNull);
+    expect(sim.s.activeSpace.layout, same(other));
+    sim.fire(const Escape());
+    sim.fire(const UndoTheme());
+    expect(sim.s.visibleTheme, isNull);
+    expect(sim.s.activeSpace.layout, same(original));
+    sim.fire(const UndoLayout());
+    expect(sim.s.activeSpace.layout, isNull);
+  });
+
   test('a change of profile returns to the layout before the try', () {
     final sim = Sim();
     final original = layout([current, 'people']);
     sim.fire(UseLayout(LayoutPreview(sim.s, original)));
+    final theme = SharedTheme.read(
+      AppearanceFile.read('one.lalia-theme', utf8.encode('{}')),
+    );
+    sim.fire(UseTheme(theme, path: '/one.lalia-theme', tryFirst: false));
+    expect(sim.s.canUndoTheme, isTrue);
     final before = SavedWindow.capture(sim.s)!;
     final other = layout(['chat-list', current]);
     sim.fire(UseLayout(LayoutPreview(sim.s, other), tryFirst: true));
@@ -540,6 +603,9 @@ void main() {
       ),
     );
     expect(sim.s.channelScope, isNot(core.identity));
+    expect(sim.s.visibleTheme, isNull);
+    expect(sim.s.themePath, isNull);
+    expect(sim.s.canUndoTheme, isFalse);
     expect(sim.s.trial, isNull);
     expect(sim.s.activeSpace.layout, same(original));
     expect(SavedWindow.capture(sim.s)!.json, before.json);

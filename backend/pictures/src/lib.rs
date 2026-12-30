@@ -7,8 +7,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
+mod motion;
 mod place;
 
+pub use motion::{Frame, Motion, picture};
 pub use place::{Place, is_whole, named_like_a_place, without_place};
 
 /// Larger files are never read into memory as pictures.
@@ -66,14 +68,21 @@ fn guarded<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
     catch_unwind(AssertUnwindSafe(run)).ok().flatten()
 }
 
-fn open(bytes: &[u8], format: ImageFormat) -> Option<(impl ImageDecoder, Shape, Orientation)> {
+fn limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_MEMORY);
+    limits
+}
+
+fn open(bytes: &[u8], format: ImageFormat) -> Option<(impl ImageDecoder, Shape, Orientation)> {
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().ok()?;
+    reader.limits(limits());
+    checked(reader.into_decoder().ok()?)
+}
+
+fn checked<D: ImageDecoder>(mut decoder: D) -> Option<(D, Shape, Orientation)> {
     let (width, height) = decoder.dimensions();
     let shape = Shape::new(width, height)?;
     if decoder.total_bytes() > MAX_MEMORY {
@@ -112,21 +121,29 @@ pub fn shape(bytes: &[u8]) -> Option<Shape> {
 
 /// The first frame, at most `side` wide and high, never enlarged.
 pub fn decode(bytes: &[u8], side: u32) -> Option<Pixels> {
+    Some(first_frame(bytes, side)?.0)
+}
+
+fn first_frame(bytes: &[u8], side: u32) -> Option<(Pixels, Shape)> {
     let format = format(bytes)?;
-    let side = side.max(1);
     guarded(|| {
-        let (decoder, shape, turn) = open(bytes, format)?;
-        let mut picture = DynamicImage::from_decoder(decoder).ok()?;
-        if shape.width > side || shape.height > side {
-            picture = picture.thumbnail(side, side);
-        }
-        picture.apply_orientation(turn);
-        let rgba = picture.into_rgba8();
-        let shape = Shape::new(rgba.width(), rgba.height())?;
-        Some(Pixels {
-            shape,
-            rgba: rgba.into_raw(),
-        })
+        let (decoder, canvas, turn) = open(bytes, format)?;
+        let pixels = scaled(DynamicImage::from_decoder(decoder).ok()?, side, turn)?;
+        Some((pixels, canvas))
+    })
+}
+
+fn scaled(mut picture: DynamicImage, side: u32, turn: Orientation) -> Option<Pixels> {
+    let side = side.max(1);
+    if picture.width() > side || picture.height() > side {
+        picture = picture.thumbnail(side, side);
+    }
+    picture.apply_orientation(turn);
+    let rgba = picture.into_rgba8();
+    let shape = Shape::new(rgba.width(), rgba.height())?;
+    Some(Pixels {
+        shape,
+        rgba: rgba.into_raw(),
     })
 }
 

@@ -122,11 +122,13 @@ pub async fn do_picture(
 ) -> Result<Option<PictureDto>, ApiError> {
     let rt = get_session(session_id)?;
     let hash = BlobHash::from_bytes(parse_hex32("file", &file.hash_hex)?);
-    let pixels = until_closed(&rt, rt.node.picture(hash, file.size, side)).await?;
-    Ok(pixels.map(|p| PictureDto {
-        width: p.shape.width,
-        height: p.shape.height,
-        rgba: p.rgba,
+    let picture = until_closed(&rt, rt.node.picture(hash, file.size, side)).await?;
+    Ok(picture.map(|(frame, motion)| {
+        let motion = motion.map(|motion| MovingPicture {
+            session: Arc::downgrade(&rt),
+            motion,
+        });
+        PictureDto::frame(frame, motion)
     }))
 }
 

@@ -1,10 +1,14 @@
-// In-memory pixels only. The faces in this check are the public assets.
+// In-memory pixels only. Public assets and an installed system family.
 #include "subtitle_text.h"
 #include "subtitle_packets.h"
 #include "subtitle_pictures.h"
 
 #include <gst/video/video.h>
-#ifdef __linux__
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <CoreText/CoreText.h>
+#else
 #include <fontconfig/fontconfig.h>
 #endif
 
@@ -345,6 +349,41 @@ void ssa(const Fonts& fonts) {
   g_assert_true(draw(*file).pixels == ink.pixels);
 }
 
+// The fallback file is a last resort. It does not install its family for
+// lookup by name. Check that prerequisite before comparing the renderings.
+const char* installed_family() {
+#if defined(_WIN32)
+  const char* family = "Arial";
+  HDC dc = CreateCompatibleDC(nullptr);
+  g_assert_nonnull(dc);
+  bool found = false;
+  EnumFontFamiliesA(dc, family,
+                    [](const LOGFONTA*, const TEXTMETRICA*, DWORD, LPARAM data) {
+                      *reinterpret_cast<bool*>(data) = true;
+                      return 0;
+                    }, reinterpret_cast<LPARAM>(&found));
+  DeleteDC(dc);
+#elif defined(__APPLE__)
+  const char* family = "Helvetica";
+  auto names = CTFontManagerCopyAvailableFontFamilyNames();
+  g_assert_nonnull(names);
+  const bool found = CFArrayContainsValue(
+      names, CFRangeMake(0, CFArrayGetCount(names)), CFSTR("Helvetica"));
+  CFRelease(names);
+#else
+  const char* family = "DejaVu Sans";
+  auto* pattern = FcPatternBuild(nullptr, FC_FAMILY, FcTypeString, family, nullptr);
+  auto* fields = FcObjectSetBuild(FC_FAMILY, nullptr);
+  auto* matches = FcFontList(nullptr, pattern, fields);
+  const bool found = matches && matches->nfont > 0;
+  if (matches) FcFontSetDestroy(matches);
+  FcObjectSetDestroy(fields);
+  FcPatternDestroy(pattern);
+#endif
+  if (!found) g_error("Subtitle check requires installed font family: %s", family);
+  return family;
+}
+
 Ink styled(const Fonts& fonts, const std::string& face) {
   const std::string header =
       "[Script Info]\nScriptType: v4.00+\nPlayResX: 640\nPlayResY: 360\n"
@@ -466,12 +505,13 @@ int main(int argc, char** argv) {
   g_assert_cmpint(line.right, <, 578);
   g_assert_cmpint(line.bottom - line.top, >, 30);
   g_assert_cmpint(line.white, >, 50);
-  const auto named = styled(fonts, "DejaVu Sans");
+  const auto family = installed_family();
+  const auto named = styled(fonts, family);
   fonts.family = "Roboto";
   fonts.faces = {read_face(folder, "Roboto-Regular.ttf"),
                  read_face(folder, "Roboto-Bold.ttf")};
   plain(Format::srt, fonts);
-  g_assert_true(styled(fonts, "DejaVu Sans").pixels == named.pixels);
+  g_assert_true(styled(fonts, family).pixels == named.pixels);
   const auto reading = styled(fonts, "Roboto");
   g_assert_true(reading.pixels != named.pixels);
   g_assert_true(styled(fonts, "").pixels == reading.pixels);

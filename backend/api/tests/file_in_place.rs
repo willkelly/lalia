@@ -564,7 +564,7 @@ fn a_dead_disk_at_choosing_holds_up_only_its_own_files() {
     let picture = std::thread::spawn(move || wait(do_picture(a, shown, 100)));
     hung.recv_timeout(LIMIT).expect("nothing hangs");
     let other = within("another picture", move || wait(do_picture(a, here, 100)));
-    assert_eq!(other.unwrap(), None);
+    assert!(other.unwrap().is_none());
     // The person leaves one out that hangs. It does not come back.
     let hung = node.only_hung(nas.path().into(), 1);
     let number = do_next_draft_file(a).unwrap();
@@ -576,7 +576,7 @@ fn a_dead_disk_at_choosing_holds_up_only_its_own_files() {
     drop(held);
     let error = left_out.join().unwrap().unwrap_err();
     assert_eq!(error.to_string(), "This file was left out.");
-    assert_eq!(picture.join().unwrap().unwrap(), None);
+    assert!(picture.join().unwrap().unwrap().is_none());
     // 2 texts, 4 here and 8 there. They wait in the order of the clicks.
     two.until(0, "all that was chosen", |files| {
         files.iter().filter(|f| f.key.item.is_empty()).count() == 14

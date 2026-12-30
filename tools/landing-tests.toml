@@ -43,7 +43,7 @@ skipped = 0
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 467
+passed = 471
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
@@ -124,7 +124,7 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded --file-reporter json:build/landing-tests.json test
 """
 files = ["app/test/*_test.dart"]
-passed = 1930
+passed = 1948
 skipped = 3
 
 # The opt-in extension bridge adapter is outside Flutter's *_test.dart
@@ -132,7 +132,7 @@ skipped = 3
 [suite.adapter]
 command = "cd app && flutter test --no-pub --reporter expanded test/extension_adapter.dart"
 reject = ["INVALID"]
-passed = 13
+passed = 16
 skipped = 0
 
 # PYTHON has bridge/requirements-test.txt.

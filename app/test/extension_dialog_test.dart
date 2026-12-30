@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart' show integers;
+import 'package:lalia/core/frb/api/extension_window.dart'
+    show ExtensionNoticeDto;
 import 'package:lalia/core/protocol.dart' show Snapshot;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
@@ -49,6 +51,129 @@ Future<void> _press(WidgetTester tester, String label) async {
 }
 
 void main() {
+  testWidgets('protection details belong to the displayed review', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(900, 800));
+    store.dispatch(const OpenExtension());
+    store.dispatch(ExtensionDecision(_dialog(store).request, .unavailable));
+    final request = _dialog(store).request;
+    const denied = ExtensionNoticeDto(
+      step: 'Register',
+      code: 5,
+      record: false,
+      cleanup: false,
+    );
+    store.dispatch(ExtensionNoticeReceived(request, denied));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Windows did not let Lalia set up its protected space for extensions.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Windows error 5'), findsNothing);
+    expect(find.text('Register'), findsNothing);
+    await _press(tester, 'Details');
+    expect(find.text('Register'), findsOneWidget);
+    expect(find.text('Windows error 5'), findsOneWidget);
+    expect(_dialog(store).request, same(request));
+    await _press(tester, 'Look again');
+    store.dispatch(
+      ExtensionInspected(
+        _dialog(store).request,
+        const InstalledExtension(_copy),
+      ),
+    );
+    store.dispatch(ExtensionNoticeReceived(request, denied));
+    expect(_dialog(store).notice, isNull);
+    store.dispatch(
+      ExtensionNoticeReceived(
+        _dialog(store).request,
+        const ExtensionNoticeDto(
+          step: 'Read worker-profile',
+          record: true,
+          cleanup: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Lalia cannot read its record of the protected space for extensions.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Review removal'), findsOneWidget);
+    expect(find.textContaining('worker-profile'), findsNothing);
+    await _press(tester, 'Details');
+    expect(find.text('Read worker-profile'), findsOneWidget);
+    expect(find.text('Windows error 5'), findsNothing);
+    store.dispatch(
+      ExtensionNoticeReceived(
+        _dialog(store).request,
+        const ExtensionNoticeDto(
+          step: 'Save worker-profile',
+          record: true,
+          cleanup: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Read worker-profile'), findsNothing);
+    expect(find.text('Save worker-profile'), findsOneWidget);
+    expect(
+      find.text(
+        'Lalia cannot save its record of the protected space for extensions.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      _dialog(store).toJson().toString(),
+      isNot(contains('worker-profile')),
+    );
+  });
+
+  testWidgets('a failed removal never promises Windows cleanup', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(900, 800));
+    Object request() => _dialog(store).request;
+    store.dispatch(const OpenExtension());
+    store.dispatch(ExtensionInspected(request(), const RemoveExtension(_copy)));
+    store.dispatch(ExtensionDecision(request(), .confirm));
+    final old = request();
+    store.dispatch(ExtensionDecision(old, .failed));
+    const pending = ExtensionNoticeDto(record: false, cleanup: true);
+    store.dispatch(ExtensionDecision(old, .done, notice: pending));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Lalia couldn’t confirm removal. Open Extensions again to check.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Extension removed.'), findsNothing);
+    await _press(tester, 'Look again');
+    store.dispatch(
+      ExtensionInspected(
+        request(),
+        const DamagedExtension('friends', .invalid),
+      ),
+    );
+    store.dispatch(ExtensionDecision(request(), .confirm));
+    store.dispatch(ExtensionDecision(request(), .done, notice: pending));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Extension removed. Lalia will finish cleaning up in Windows the next time it starts.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Remove'), findsNothing);
+    expect(find.textContaining('confirm removal'), findsNothing);
+  });
+
   test('calendar replacements keep only reviewed calendar rights', () {
     const request = DatedAccess(read: true, save: true);
     const reader = DatedAccess(read: true, save: false);

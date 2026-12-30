@@ -914,5 +914,7 @@ void main() {
   test(
     'a cold second window cannot hide a commit in the first',
     () => run(List.filled(8, 1), preload: 500),
+    // 500 real saves, each flushed to disk: 18 s on a GitHub Windows runner.
+    timeout: const Timeout(Duration(minutes: 4)),
   );
 }

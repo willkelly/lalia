@@ -269,10 +269,14 @@ class UseLayout extends LayoutEvent {
   final bool tryFirst;
 }
 
-class LayoutTrial {
+class LayoutTrial extends AppearanceTrial {
   LayoutTrial._(this.layout, this._original);
   final SharedLayout layout;
   final _PreviousLayout _original;
+  @override
+  AppearanceFile get file => layout.file;
+  @override
+  UiEvent finish(bool keep) => EndLayoutTrial(this, keep: keep);
 }
 
 class EndLayoutTrial extends LayoutEvent {
@@ -436,6 +440,7 @@ void _useLayout(UiState s, UseLayout event) {
   final preview = event.preview;
   if (!preview.current(s)) return;
   if (s.dialog != null && s.dialog is! AppearanceDialog) return;
+  s.themeTrial = null;
   s.dialog = null;
   final original = s.trial?._original ?? _PreviousLayout(s, event.anchors);
   if (event.tryFirst) {

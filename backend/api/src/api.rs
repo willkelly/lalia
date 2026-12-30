@@ -470,11 +470,45 @@ pub enum PlaceDataDto {
 }
 
 /// Red, green, blue and alpha, one byte each, row by row.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct PictureDto {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    pub delay_ms: u32,
+    /// Given with the first frame only, and only if a second one exists.
+    pub motion: Option<MovingPicture>,
+}
+
+/// The remaining frames of this opening. It does not keep the session alive.
+#[frb(opaque)]
+#[derive(Debug)]
+pub struct MovingPicture {
+    session: std::sync::Weak<SessionRuntime>,
+    motion: lalia_pictures::Motion,
+}
+
+impl MovingPicture {
+    /// None at the end, on damage or after closing the session.
+    pub fn next(&self) -> Option<PictureDto> {
+        let session = self.session.upgrade()?;
+        if session.node.ended().is_some() || *session.closed_tx.borrow() {
+            return None;
+        }
+        Some(PictureDto::frame(self.motion.advance()?, None))
+    }
+}
+
+impl PictureDto {
+    fn frame(frame: lalia_pictures::Frame, motion: Option<MovingPicture>) -> Self {
+        Self {
+            width: frame.pixels.shape.width,
+            height: frame.pixels.shape.height,
+            rgba: frame.pixels.rgba,
+            delay_ms: frame.delay_ms,
+            motion,
+        }
+    }
 }
 
 /// One use of a file: by an item, or waiting in the message field.

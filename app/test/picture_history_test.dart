@@ -1,6 +1,7 @@
 // Whole histories of pictures in the chat and their large view, against
 // test/support/picture_model.dart.
 
+import 'dart:async';
 import 'dart:math' show min;
 import 'dart:ui' as ui;
 
@@ -9,11 +10,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show Generator, TestCase, booleans, integers, sampled;
+import 'package:lalia/core/core.dart' show Picture, PictureFrame;
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/file_card.dart' show byteProgress, byteSize;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/message_file.dart';
 import 'package:lalia/ui/message_picture.dart';
+import 'package:lalia/ui/model.dart' show WindowFocusChanged;
 import 'package:lalia/ui/pane.dart' show Log, endSlack;
 
 import 'support/app.dart';
@@ -102,10 +105,17 @@ class _World {
   /// Lets the engine make images of the pixels that were handed over.
   Future<void> settle() async {
     await tester.pumpAndSettle();
+    await decode();
+    await tester.pumpAndSettle();
+  }
+
+  /// Finish decoding without advancing the clock.
+  Future<void> decode() async {
+    await tester.pump();
     for (var i = 0; i < 4; i++) {
       await tester.runAsync(() async {
         final buffer = await ui.ImmutableBuffer.fromUint8List(
-          plainPicture(1, 1).rgba,
+          plainPicture(1, 1).frame.rgba,
         );
         final raw = ui.ImageDescriptor.raw(
           buffer,
@@ -121,7 +131,6 @@ class _World {
       });
       await tester.pump();
     }
-    await tester.pumpAndSettle();
   }
 
   /// Where all messages are that are laid out.
@@ -272,7 +281,247 @@ class _World {
   }
 }
 
+/// The decoder answers only when the history gives it another frame.
+class _Film {
+  int requests = 0;
+  bool freed = false;
+  Completer<PictureFrame?>? pending;
+
+  Picture open() => plainPicture(
+    4,
+    3,
+    motion: (
+      next: () {
+        expect(freed, isFalse);
+        expect(pending, isNull, reason: 'two frames requested at once');
+        requests++;
+        return (pending = Completer<PictureFrame?>()).future;
+      },
+      dispose: () {
+        expect(freed, isFalse, reason: 'decoder dropped twice');
+        freed = true;
+      },
+    ),
+  );
+
+  void answer({bool damaged = false}) {
+    final question = pending!;
+    pending = null;
+    if (damaged) {
+      question.completeError(Exception('lost file'));
+    } else {
+      question.complete(plainPicture(4, 3, red: 80 + requests).frame);
+    }
+  }
+}
+
 void main() {
+  testWidgets('waiting for a picture asks for no window frames', (
+    tester,
+  ) async {
+    final core = PictureCore();
+    final store = await pumpApp(tester, core: core);
+    final film = _Film();
+    final picture = PicturePixels(
+      store: store,
+      file: _named(Pic(0, size: 100, shape: (4, 3), really: Pixels.good)),
+      state: FileUseState.here,
+      side: 4,
+    );
+    Future<void> ticks(bool enabled) =>
+        tester.pumpWidget(TickerMode(enabled: enabled, child: picture));
+
+    await ticks(false);
+    core.decoding.single.$3.complete(film.open());
+    final world = _World(tester, core, {});
+    await world.decode();
+    ui.Image shown() => tester.widget<RawImage>(find.byType(RawImage)).image!;
+    expect(film.requests, 1); // One frame ahead, even with ticks stopped.
+    await ticks(true);
+    final first = shown();
+    expect(film.requests, 1);
+    await tester.pump(const Duration(milliseconds: 60));
+    film.answer();
+    await world.decode();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.pump(const Duration(milliseconds: 39));
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    expect(shown(), same(first));
+    expect(film.requests, 1);
+    await tester.pump(const Duration(milliseconds: 1));
+    final second = shown();
+    expect(second, isNot(same(first)));
+    expect(film.requests, 2);
+    await tester.pump(const Duration(seconds: 3));
+    film.answer();
+    await world.decode();
+    final late = shown();
+    expect(late, isNot(same(second)));
+    expect(film.requests, 3);
+    film.answer();
+    await world.decode();
+    await tester.pump(const Duration(milliseconds: 99));
+    expect(shown(), same(late));
+    await ticks(false);
+    await tester.pump(const Duration(seconds: 2));
+    expect(shown(), same(late));
+    expect(film.requests, 3);
+    await ticks(true);
+    // On resuming, Flutter discards a ready frame and asks for a fresh one.
+    expect(film.requests, 4);
+    film.answer();
+    await world.decode();
+    expect(film.requests, 5);
+    await tester.pumpWidget(const SizedBox());
+    expect(film.freed, isTrue);
+    film.answer();
+    await tester.pump();
+  });
+
+  testWidgets('moving pictures in the chat and large view', (tester) async {
+    final platform = tester.platformDispatcher;
+    addTearDown(platform.clearAccessibilityFeaturesTestValue);
+    await checkProperty((tc) async {
+      final core = PictureCore();
+      final store = await pumpApp(tester, core: core, disposeAtEnd: false);
+      final p = Pic(40, size: 2048, shape: (480, 360), really: Pixels.good)
+        ..state = Has.here;
+      core.rows = [for (var i = 0; i < p.id; i++) _row(i), _row(p.id, p)];
+      final world = _World(tester, core, {p.id: p})..push();
+      final small = _Film(), large = _Film();
+      final at = world.within(
+        p.id,
+        find.byType(PicturePixels, skipOffstage: false),
+      );
+      ui.Image shown() => tester
+          .widget<RawImage>(
+            world.within(p.id, find.byType(RawImage, skipOffstage: false)),
+          )
+          .image!;
+      void reduce(bool reduced) {
+        platform.accessibilityFeaturesTestValue = FakeAccessibilityFeatures(
+          disableAnimations: reduced,
+        );
+      }
+
+      try {
+        await world.settle();
+        core.decoding.removeLast().$3.complete(small.open());
+        await world.settle();
+        final box = tester.getRect(at);
+        expect(small.requests, 1);
+        await tester.pump(const Duration(seconds: 5));
+        expect(small.requests, 1, reason: 'late answer');
+        final moves = tc.draw(integers(min: 1, max: 4));
+        for (var i = 0; i < moves; i++) {
+          final before = shown();
+          small.answer();
+          await world.settle();
+          expect(shown(), isNot(same(before)));
+          expect(tester.getRect(at), box);
+          expect(small.requests, i + 2);
+        }
+        final position = Scrollable.of(tester.element(at)).position;
+        final bottom = position.pixels;
+        final deeds = ['hide', 'scroll', 'reduce'];
+        while (deeds.isNotEmpty) {
+          final deed = tc.draw(sampled(deeds));
+          deeds.remove(deed);
+          final before = shown();
+          final asked = small.requests;
+          void hide(bool hidden) {
+            switch (deed) {
+              case 'hide':
+                store.dispatch(WindowFocusChanged(!hidden, hidden: hidden));
+              case 'scroll':
+                position.jumpTo(
+                  hidden ? bottom - (world.log.bottom - box.top + 10) : bottom,
+                );
+              case 'reduce':
+                reduce(hidden);
+            }
+          }
+
+          hide(true);
+          await tester.pumpAndSettle();
+          if (deed == 'scroll') {
+            expect(tester.getRect(at).overlaps(world.log), isFalse);
+          }
+          small.answer();
+          await world.settle();
+          await tester.pump(const Duration(seconds: 3));
+          if (deed != 'scroll') {
+            expect(shown(), same(before), reason: deed);
+            expect(small.requests, asked, reason: deed);
+          } else {
+            // The sliver keeps a few rows just beyond the edge alive.
+            expect(small.requests, asked + 1);
+          }
+          hide(false);
+          await world.settle();
+          expect(small.requests, asked + 1, reason: deed);
+          final resumed = shown();
+          small.answer();
+          await world.settle();
+          expect(shown(), isNot(same(resumed)));
+          expect(small.requests, asked + 2);
+        }
+        reduce(true);
+        await tester.pumpAndSettle();
+        await tester.tap(world.within(p.id, find.byType(InkWell)));
+        await tester.pumpAndSettle();
+        expect(find.byType(PictureView), findsOneWidget);
+        core.decoding.removeLast().$3.complete(large.open());
+        await world.settle();
+        expect(large.requests, 1);
+        ui.Image opened() => tester
+            .widget<RawImage>(
+              find.descendant(
+                of: find.byType(PictureView),
+                matching: find.byType(RawImage),
+              ),
+            )
+            .image!;
+        final still = opened();
+        large.answer();
+        await world.settle();
+        expect(large.requests, 1);
+        expect(opened(), same(still));
+        reduce(false);
+        await world.settle();
+        expect(large.requests, 2);
+        large.answer();
+        await world.settle();
+        expect(large.requests, 3);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(large.freed, isTrue);
+        large.answer(); // A late answer from a view that has gone.
+        final last = shown();
+        if (tc.draw(booleans())) {
+          small.answer(damaged: true);
+        } else {
+          small.pending!.complete(null); // Clean end.
+        }
+        await world.settle();
+        expect(small.freed, isTrue);
+        expect(shown(), same(last));
+        final count = small.requests;
+        reduce(true);
+        await tester.pumpAndSettle();
+        reduce(false);
+        await tester.pumpAndSettle();
+        expect(small.requests, count);
+        expect(shown().isCloneOf(last), isTrue);
+        world.check('last good picture');
+      } finally {
+        await tester.pumpWidget(const SizedBox());
+        store.dispose();
+        reduce(false);
+      }
+    }, testCases: 10);
+  });
+
   testWidgets('pictures in the chat', (tester) async {
     var elsewhere = 0;
     // A picture that lay partly above the edge turned into a row while the

@@ -280,6 +280,21 @@ class ExtensionWindow {
   Future<ExtensionCopyDto?> status(String name) async =>
       extensionStatus(sessionId: session, panel: await _panel(), name: name);
 
+  /// A diagnostic must never open a panel, or change the result of a
+  /// completed installation or removal if the panel has already closed.
+  Future<ExtensionNoticeDto?> notice() async {
+    final opening = _opening;
+    if (opening == null) return null;
+    try {
+      final panel = await opening;
+      if (_opening != opening) return null;
+      final result = await extensionNotice(sessionId: session, panel: panel);
+      return _opening == opening ? result : null;
+    } on Object {
+      return null;
+    }
+  }
+
   Future<ExtensionRemovalDto> removal(String name, String digest) async =>
       reviewExtensionRemoval(
         sessionId: session,

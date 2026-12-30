@@ -207,7 +207,11 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
         item: item.clone(),
         part,
     };
-    assert_eq!(wait(do_picture(b, photo.file.clone(), 100)).unwrap(), None);
+    assert!(
+        wait(do_picture(b, photo.file.clone(), 100))
+            .unwrap()
+            .is_none()
+    );
     let mut last = 0;
     for part in [0, 1] {
         while !wait(do_want_file(b, key(part), None)).unwrap() {
@@ -223,12 +227,16 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
     let part = |n| here.iter().find(|f| f.key.part == n).unwrap().file.clone();
     assert_eq!(part(0), photo.file);
     let shown = wait(do_picture(b, part(0), 100)).unwrap().unwrap();
+    assert!(shown.motion.is_none());
     assert_eq!((shown.width, shown.height), (3, 1));
     let colours = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255];
     assert_eq!(shown.rgba, colours);
     let small = wait(do_picture(b, part(0), 1)).unwrap().unwrap();
     assert_eq!((small.width, small.height, small.rgba.len()), (1, 1, 4));
-    assert_eq!(wait(do_picture(b, part(1), 100)).unwrap(), None, "a film");
+    assert!(
+        wait(do_picture(b, part(1), 100)).unwrap().is_none(),
+        "a film"
+    );
     // Asked for, but nobody can give it: there are no pixels, and no error.
     let paste = choose_picture(a, chat.clone(), "Paste.bmp".into(), wide()).unwrap();
     let sent = do_send_post(
@@ -257,7 +265,7 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
     }
     close_session(a).unwrap();
     assert!(wait(do_want_file(b, key, None)).unwrap());
-    assert_eq!(wait(do_picture(b, paste.file, 100)).unwrap(), None);
+    assert!(wait(do_picture(b, paste.file, 100)).unwrap().is_none());
     close_session(b).unwrap();
 }
 

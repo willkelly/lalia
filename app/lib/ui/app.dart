@@ -219,13 +219,17 @@ class LaliaApp extends StatelessWidget {
   final bool passOn;
 
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'Lalia',
-    debugShowCheckedModeBanner: false,
-    theme: look.theme(),
-    themeAnimationDuration: Duration.zero,
-    builder: around,
-    home: Shell(
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: store.theme,
+    builder: (context, theme, home) => MaterialApp(
+      title: 'Lalia',
+      debugShowCheckedModeBanner: false,
+      theme: (theme?.look ?? look).theme(),
+      themeAnimationDuration: Duration.zero,
+      builder: around,
+      home: home,
+    ),
+    child: Shell(
       key: _shellOf(store),
       store: store,
       passOn: passOn,
@@ -1234,14 +1238,16 @@ class ShellState extends State<Shell> {
   );
 
   Widget _content() => Scaffold(
-    bottomNavigationBar: switch (state.trial) {
+    bottomNavigationBar: switch (state.appearanceTrial) {
       final trial? => ExcludeFocus(
         excluding: _covered,
         child: IgnorePointer(
           ignoring: _covered,
           child: ExcludeSemantics(
             excluding: _covered,
-            child: TrialBar(store, trial, key: ObjectKey(trial)),
+            child: LaliaColours(
+              child: TrialBar(store, trial, key: ObjectKey(trial)),
+            ),
           ),
         ),
       ),
@@ -1315,6 +1321,12 @@ class ShellState extends State<Shell> {
               ],
           ],
         );
+        final dialog = DialogLayer(
+          store: store,
+          notifications: _notifications,
+          alerts: _session,
+          onOpenSetup: widget.onOpenSetup == null ? null : _openSetup,
+        );
         final workspace = Stack(
           children: [
             // What a dialog or the drawer covers is not offered to
@@ -1367,12 +1379,9 @@ class ShellState extends State<Shell> {
               ),
             ],
             if (state.dialog != null && !friends)
-              DialogLayer(
-                store: store,
-                notifications: _notifications,
-                alerts: _session,
-                onOpenSetup: widget.onOpenSetup == null ? null : _openSetup,
-              ),
+              state.dialog is AppearanceDialog
+                  ? LaliaColours(child: dialog)
+                  : dialog,
           ],
         );
         return Column(

@@ -2,7 +2,7 @@
 use iroh_blobs::api::{self, RequestError, TempTag};
 use lalia_core::{Chosen, Original, OwnPath, PlaceData};
 use lalia_pictures::{
-    MAX_BYTES, Pixels, Place, ending, named_like_a_place, pasted, shape, without_place,
+    Frame, MAX_BYTES, Motion, Place, ending, named_like_a_place, pasted, shape, without_place,
 };
 use lalia_proto::files::SMALL;
 use tokio::sync::OwnedRwLockReadGuard;
@@ -535,7 +535,12 @@ impl Node {
     /// The pixels of a file that this device has, at most `side` wide and
     /// high. None if it is no picture that we show. An error if this device
     /// has it only in chats that it may no longer read.
-    pub async fn picture(&self, hash: BlobHash, size: u64, side: u32) -> Result<Option<Pixels>> {
+    pub async fn picture(
+        &self,
+        hash: BlobHash,
+        size: u64,
+        side: u32,
+    ) -> Result<Option<(Frame, Option<Motion>)>> {
         // Ask the table: the driver reads a new row only after it was made.
         let mut uses = self.input(move |s| s.store.uses_of_file(hash)).await?;
         uses.retain(|r| r.file.size == size);
@@ -564,7 +569,7 @@ impl Node {
         };
         let pixels = self
             .tasks
-            .blocking(move || lalia_pictures::decode(&bytes, side))
+            .blocking(move || lalia_pictures::picture(bytes, side))
             .await?;
         if pixels.is_some() {
             // Files that nobody has looked at for longest are given up first.

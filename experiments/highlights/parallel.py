@@ -153,17 +153,16 @@ pub static ENDED: std::sync::OnceLock<std::sync::mpsc::Sender<()>> = std::sync::
             }
             """ + wait + "}"))
     output = folder / "liblalia_api.rlib"
+    # The temporary app sits beside the worker, in a separate Cargo workspace.
+    installed = installation.library(messages, "lalia_api")
     command = ["rustc", "--edition=2024", "--crate-name=lalia_api", "--crate-type=rlib",
-               src / "lib.rs", "-o", output, "-L", folder.parent / "deps"]
+               src / "lib.rs", "-o", output, "-L", installed.parent / "deps"]
     for feature in ("default", "libfido2", "desktop-extensions", "installed-extensions"):
         command.extend(["--cfg", f'feature="{feature}"'])
     for name in ("chrono", "flutter_rust_bridge", "hex", "lalia_node", "lalia_pictures",
                  "lalia_release", "lalia_screen", "minicbor", "ring", "tempfile", "tokio",
                  "tracing", "lalia_highlight_desktop"):
-        archive, = (file for row in messages if row["reason"] == "compiler-artifact"
-                    and row["target"]["name"] == name
-                    for file in row["filenames"] if file.endswith(".rlib"))
-        command.extend(["--extern", f"{name}={archive}"])
+        command.extend(["--extern", f"{name}={installation.library(messages, name)}"])
     env = os.environ.copy()
     if commands:
         env["LALIA_LIST_TRIAL"] = (folder / "trial").read_text()

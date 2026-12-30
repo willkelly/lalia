@@ -478,6 +478,17 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     let chat = session.default_chat_id_hex;
     let send = |name: &str| do_send_post(sid, chat.clone(), name.into(), name.into(), None, vec![]);
     let item = send("saved").unwrap().item.unwrap();
+    // Two single-pixel frames, black and white, repeating. Leave the
+    // decoder open across the end of the node.
+    let gif = b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff\
+        ,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0\
+        ,\0\0\0\0\x01\0\x01\0\0\x02\x02\x4c\x01\0;";
+    let chosen = choose_picture(sid, chat.clone(), "moving.gif".into(), gif.to_vec()).unwrap();
+    let first = wait(do_picture(sid, chosen.file, 1)).unwrap().unwrap();
+    assert_eq!(first.rgba, [0, 0, 0, 255]);
+    let motion = first.motion.unwrap();
+    assert_eq!(motion.next().unwrap().rgba, [255; 4]);
+    do_remove_draft_file(sid, chosen.number).unwrap();
     // Nobody may change the first channel of a network.
     let channel = do_create_channel(sid, "made".into(), "made".into());
     let channel = channel.unwrap().answer.item.unwrap();
@@ -551,6 +562,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     }
     refuse_voice(sid, join);
     refuse_app_sound(sid, 1);
+    assert!(motion.next().is_none());
     let hex = "11".repeat(32);
     let request = JoinRequest {
         member_id_hex: hex.clone(),
@@ -861,6 +873,10 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     assert!(matches!(
         extension_window::extension_library(sid, 1),
         Err(extension_window::ExtensionFailureDto::Unavailable)
+    ));
+    assert!(matches!(
+        extension_window::extension_notice(sid, 1),
+        Ok(None)
     ));
     let copy = extension_window::ExtensionCopyDto {
         name: "friends".into(),

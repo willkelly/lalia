@@ -175,10 +175,19 @@ class PictureCore implements PictureStore {
 }
 
 /// A plain picture of one colour.
-Picture plainPicture(int width, int height, {int red = 40}) => (
-  width: width,
-  height: height,
-  rgba: Uint8List.fromList([
-    for (var i = 0; i < width * height; i++) ...[red, 120, 90, 255],
-  ]),
+Picture plainPicture(
+  int width,
+  int height, {
+  int red = 40,
+  PictureMotion? motion,
+}) => (
+  frame: (
+    width: width,
+    height: height,
+    delay: const Duration(milliseconds: 100),
+    rgba: Uint8List.fromList([
+      for (var i = 0; i < width * height; i++) ...[red, 120, 90, 255],
+    ]),
+  ),
+  motion: motion,
 );

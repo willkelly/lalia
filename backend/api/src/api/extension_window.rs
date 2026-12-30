@@ -18,6 +18,16 @@ pub enum ExtensionFailureDto {
     Newer,
 }
 
+/// Local diagnostics only. The step is a fixed operation name. Never
+/// include a system error string, identifier, path or extension content.
+#[derive(Debug)]
+pub struct ExtensionNoticeDto {
+    pub step: Option<String>,
+    pub code: Option<i32>,
+    pub record: bool,
+    pub cleanup: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionCopyDto {
     pub name: String,
@@ -670,6 +680,20 @@ pub fn install_extension(
     {
         let _ = (session_id, panel, decision, choices);
         Err(ExtensionFailureDto::Unavailable)
+    }
+}
+
+/// Does not change the current review or attempt setup or cleanup.
+pub fn extension_notice(
+    session_id: u64,
+    panel: u64,
+) -> Result<Option<ExtensionNoticeDto>, ExtensionFailureDto> {
+    #[cfg(all(windows, feature = "installed-extensions"))]
+    return host::notice(session_id, panel);
+    #[cfg(not(all(windows, feature = "installed-extensions")))]
+    {
+        let _ = (session_id, panel);
+        Ok(None)
     }
 }
 

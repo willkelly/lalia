@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 972621660;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2093637473;
 
 // Section: executor
 
@@ -48,6 +48,55 @@ flutter_rust_bridge::frb_generated_default_handler!();
 
 // Section: wire_funcs
 
+fn wire__crate__api__MovingPicture_next_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "MovingPicture_next",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = Ok::<_, ()>(crate::api::MovingPicture::next(&*api_that_guard))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__extension_window__activate_extension_calendar_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -3848,6 +3897,45 @@ fn wire__crate__api__extension_window__extension_library_impl(
         },
     )
 }
+fn wire__crate__api__extension_window__extension_notice_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "extension_notice",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_session_id = <u64>::sse_decode(&mut deserializer);
+            let api_panel = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::api::extension_window::ExtensionFailureDto>(
+                    (move || {
+                        let output_ok = crate::api::extension_window::extension_notice(
+                            api_session_id,
+                            api_panel,
+                        )?;
+                        std::result::Result::Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__extension_window__extension_settings_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -5637,13 +5725,39 @@ fn wire__crate__api__wait_for_profile_impl(
     )
 }
 
+// Section: related_funcs
+
+flutter_rust_bridge::frb_generated_moi_arc_impl_value!(
+    flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>
+);
+
 // Section: dart2rust
+
+impl SseDecode for MovingPicture {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <RustOpaqueMoi<
+            flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>,
+        >>::sse_decode(deserializer);
+        return flutter_rust_bridge::for_generated::rust_auto_opaque_decode_owned(inner);
+    }
+}
 
 impl SseDecode for ApiError {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut inner = <String>::sse_decode(deserializer);
         return crate::api::message_error(inner);
+    }
+}
+
+impl SseDecode
+    for RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <usize>::sse_decode(deserializer);
+        return decode_rust_opaque_moi(inner);
     }
 }
 
@@ -6514,6 +6628,22 @@ impl SseDecode for crate::api::extension_window::ExtensionListDto {
             more: var_more,
             back: var_back,
             notice: var_notice,
+        };
+    }
+}
+
+impl SseDecode for crate::api::extension_window::ExtensionNoticeDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_step = <Option<String>>::sse_decode(deserializer);
+        let mut var_code = <Option<i32>>::sse_decode(deserializer);
+        let mut var_record = <bool>::sse_decode(deserializer);
+        let mut var_cleanup = <bool>::sse_decode(deserializer);
+        return crate::api::extension_window::ExtensionNoticeDto {
+            step: var_step,
+            code: var_code,
+            record: var_record,
+            cleanup: var_cleanup,
         };
     }
 }
@@ -8452,6 +8582,17 @@ impl SseDecode for Option<String> {
     }
 }
 
+impl SseDecode for Option<MovingPicture> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<MovingPicture>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::AlertLevelDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -8671,6 +8812,19 @@ impl SseDecode for Option<crate::api::extension_window::ExtensionListDto> {
         if (<bool>::sse_decode(deserializer)) {
             return Some(
                 <crate::api::extension_window::ExtensionListDto>::sse_decode(deserializer),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<crate::api::extension_window::ExtensionNoticeDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::extension_window::ExtensionNoticeDto>::sse_decode(deserializer),
             );
         } else {
             return None;
@@ -8899,6 +9053,17 @@ impl SseDecode for Option<crate::api::folders::FoldersDto> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::folders::FoldersDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<i32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<i32>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -9418,10 +9583,14 @@ impl SseDecode for crate::api::PictureDto {
         let mut var_width = <u32>::sse_decode(deserializer);
         let mut var_height = <u32>::sse_decode(deserializer);
         let mut var_rgba = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_delayMs = <u32>::sse_decode(deserializer);
+        let mut var_motion = <Option<MovingPicture>>::sse_decode(deserializer);
         return crate::api::PictureDto {
             width: var_width,
             height: var_height,
             rgba: var_rgba,
+            delay_ms: var_delayMs,
+            motion: var_motion,
         };
     }
 }
@@ -10040,6 +10209,13 @@ impl SseDecode for () {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {}
 }
 
+impl SseDecode for usize {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        deserializer.cursor.read_u64::<NativeEndian>().unwrap() as _
+    }
+}
+
 impl SseDecode for crate::api::voice::VoiceFrameDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -10293,253 +10469,260 @@ fn pde_ffi_dispatcher_primary_impl(
 ) {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        1 => wire__crate__api__extension_window__activate_extension_calendar_impl(
+        1 => wire__crate__api__MovingPicture_next_impl(port, ptr, rust_vec_len, data_len),
+        2 => wire__crate__api__extension_window__activate_extension_calendar_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        2 => wire__crate__api__extension_window__activate_extension_control_impl(
+        3 => wire__crate__api__extension_window__activate_extension_control_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        3 => wire__crate__api__admit_member_device_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__ask_network_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__body_dto_default_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__extension_window__change_extension_impl(
+        4 => wire__crate__api__admit_member_device_impl(port, ptr, rust_vec_len, data_len),
+        5 => wire__crate__api__ask_network_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__body_dto_default_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__extension_window__change_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        7 => wire__crate__api__extension_window__close_extension_impl(
+        8 => wire__crate__api__extension_window__close_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        8 => wire__crate__api__close_session_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__extension_window__confirm_extension_impl(
+        9 => wire__crate__api__close_session_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__extension_window__confirm_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        10 => wire__crate__api__create_profile_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__files__do_add_draft_file_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__files__do_add_draft_picture_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__do_archive_channel_impl(port, ptr, rust_vec_len, data_len),
-        14 => wire__crate__api__folders__do_cancel_choice_impl(port, ptr, rust_vec_len, data_len),
-        15 => wire__crate__api__files__do_cancel_file_impl(port, ptr, rust_vec_len, data_len),
-        17 => {
+        11 => wire__crate__api__create_profile_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__files__do_add_draft_file_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__files__do_add_draft_picture_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__do_archive_channel_impl(port, ptr, rust_vec_len, data_len),
+        15 => wire__crate__api__folders__do_cancel_choice_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__files__do_cancel_file_impl(port, ptr, rust_vec_len, data_len),
+        18 => {
             wire__crate__api__folders__do_check_folder_picks_impl(port, ptr, rust_vec_len, data_len)
         }
-        18 => wire__crate__api__folders__do_choose_folder_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__do_close_poll_impl(port, ptr, rust_vec_len, data_len),
-        22 => wire__crate__api__do_confirm_reader_impl(port, ptr, rust_vec_len, data_len),
-        23 => wire__crate__api__do_create_channel_impl(port, ptr, rust_vec_len, data_len),
-        24 => wire__crate__api__do_create_dm_impl(port, ptr, rust_vec_len, data_len),
-        25 => wire__crate__api__do_edit_note_impl(port, ptr, rust_vec_len, data_len),
-        26 => wire__crate__api__do_edit_post_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__do_enroll_fido2_reader_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__files__do_file_name_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__files__do_file_room_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__files__do_film_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__files__do_film_gone_impl(port, ptr, rust_vec_len, data_len),
-        32 => wire__crate__api__files__do_film_load_impl(port, ptr, rust_vec_len, data_len),
-        33 => wire__crate__api__folders__do_folder_room_impl(port, ptr, rust_vec_len, data_len),
-        34 => wire__crate__api__folders__do_follow_folder_impl(port, ptr, rust_vec_len, data_len),
-        35 => {
+        19 => wire__crate__api__folders__do_choose_folder_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__do_close_poll_impl(port, ptr, rust_vec_len, data_len),
+        23 => wire__crate__api__do_confirm_reader_impl(port, ptr, rust_vec_len, data_len),
+        24 => wire__crate__api__do_create_channel_impl(port, ptr, rust_vec_len, data_len),
+        25 => wire__crate__api__do_create_dm_impl(port, ptr, rust_vec_len, data_len),
+        26 => wire__crate__api__do_edit_note_impl(port, ptr, rust_vec_len, data_len),
+        27 => wire__crate__api__do_edit_post_impl(port, ptr, rust_vec_len, data_len),
+        28 => wire__crate__api__do_enroll_fido2_reader_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__files__do_file_name_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__files__do_file_room_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__files__do_film_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__files__do_film_gone_impl(port, ptr, rust_vec_len, data_len),
+        33 => wire__crate__api__files__do_film_load_impl(port, ptr, rust_vec_len, data_len),
+        34 => wire__crate__api__folders__do_folder_room_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__folders__do_follow_folder_impl(port, ptr, rust_vec_len, data_len),
+        36 => {
             wire__crate__api__folders__do_get_folder_files_impl(port, ptr, rust_vec_len, data_len)
         }
-        36 => wire__crate__api__folders__do_get_when_ready_impl(port, ptr, rust_vec_len, data_len),
-        40 => wire__crate__api__do_leave_dm_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__do_load_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__do_load_drafts_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__do_load_note_drafts_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__folders__do_look_again_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__files__do_look_before_send_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__search__do_mark_edits_seen_impl(port, ptr, rust_vec_len, data_len),
-        48 => {
+        37 => wire__crate__api__folders__do_get_when_ready_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__do_leave_dm_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__do_load_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__do_load_drafts_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__do_load_note_drafts_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__folders__do_look_again_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__files__do_look_before_send_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__search__do_mark_edits_seen_impl(port, ptr, rust_vec_len, data_len),
+        49 => {
             wire__crate__api__folders__do_mark_folders_seen_impl(port, ptr, rust_vec_len, data_len)
         }
-        49 => wire__crate__api__do_mark_read_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__do_new_note_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__files__do_next_draft_file_impl(port, ptr, rust_vec_len, data_len),
-        53 => {
+        50 => wire__crate__api__do_mark_read_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__do_new_note_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__files__do_next_draft_file_impl(port, ptr, rust_vec_len, data_len),
+        54 => {
             wire__crate__api__folders__do_pick_folder_files_impl(port, ptr, rust_vec_len, data_len)
         }
-        54 => wire__crate__api__files__do_picture_impl(port, ptr, rust_vec_len, data_len),
-        56 => wire__crate__api__files__do_posted_bytes_impl(port, ptr, rust_vec_len, data_len),
-        60 => wire__crate__api__do_recover_dms_impl(port, ptr, rust_vec_len, data_len),
-        61 => wire__crate__api__files__do_remove_draft_file_impl(port, ptr, rust_vec_len, data_len),
-        62 => wire__crate__api__do_rename_channel_impl(port, ptr, rust_vec_len, data_len),
-        64 => wire__crate__api__do_save_app_settings_impl(port, ptr, rust_vec_len, data_len),
-        65 => wire__crate__api__do_save_drafts_impl(port, ptr, rust_vec_len, data_len),
-        66 => wire__crate__api__do_save_note_drafts_impl(port, ptr, rust_vec_len, data_len),
-        67 => wire__crate__api__do_send_poll_impl(port, ptr, rust_vec_len, data_len),
-        68 => wire__crate__api__do_send_post_impl(port, ptr, rust_vec_len, data_len),
-        69 => wire__crate__api__do_set_alert_impl(port, ptr, rust_vec_len, data_len),
-        71 => wire__crate__api__do_set_dim_impl(port, ptr, rust_vec_len, data_len),
-        72 => wire__crate__api__search__do_set_discord_me_impl(port, ptr, rust_vec_len, data_len),
-        73 => wire__crate__api__files__do_set_file_limit_impl(port, ptr, rust_vec_len, data_len),
-        74 => wire__crate__api__do_set_note_deleted_impl(port, ptr, rust_vec_len, data_len),
-        75 => wire__crate__api__do_set_reaction_impl(port, ptr, rust_vec_len, data_len),
-        77 => wire__crate__api__folders__do_share_folder_impl(port, ptr, rust_vec_len, data_len),
-        80 => {
+        55 => wire__crate__api__files__do_picture_impl(port, ptr, rust_vec_len, data_len),
+        57 => wire__crate__api__files__do_posted_bytes_impl(port, ptr, rust_vec_len, data_len),
+        61 => wire__crate__api__do_recover_dms_impl(port, ptr, rust_vec_len, data_len),
+        62 => wire__crate__api__files__do_remove_draft_file_impl(port, ptr, rust_vec_len, data_len),
+        63 => wire__crate__api__do_rename_channel_impl(port, ptr, rust_vec_len, data_len),
+        65 => wire__crate__api__do_save_app_settings_impl(port, ptr, rust_vec_len, data_len),
+        66 => wire__crate__api__do_save_drafts_impl(port, ptr, rust_vec_len, data_len),
+        67 => wire__crate__api__do_save_note_drafts_impl(port, ptr, rust_vec_len, data_len),
+        68 => wire__crate__api__do_send_poll_impl(port, ptr, rust_vec_len, data_len),
+        69 => wire__crate__api__do_send_post_impl(port, ptr, rust_vec_len, data_len),
+        70 => wire__crate__api__do_set_alert_impl(port, ptr, rust_vec_len, data_len),
+        72 => wire__crate__api__do_set_dim_impl(port, ptr, rust_vec_len, data_len),
+        73 => wire__crate__api__search__do_set_discord_me_impl(port, ptr, rust_vec_len, data_len),
+        74 => wire__crate__api__files__do_set_file_limit_impl(port, ptr, rust_vec_len, data_len),
+        75 => wire__crate__api__do_set_note_deleted_impl(port, ptr, rust_vec_len, data_len),
+        76 => wire__crate__api__do_set_reaction_impl(port, ptr, rust_vec_len, data_len),
+        78 => wire__crate__api__folders__do_share_folder_impl(port, ptr, rust_vec_len, data_len),
+        81 => {
             wire__crate__api__folders__do_show_folder_views_impl(port, ptr, rust_vec_len, data_len)
         }
-        82 => wire__crate__api__folders__do_start_folders_impl(port, ptr, rust_vec_len, data_len),
-        83 => wire__crate__api__folders__do_stop_folder_impl(port, ptr, rust_vec_len, data_len),
-        84 => wire__crate__api__folders__do_stop_follow_impl(port, ptr, rust_vec_len, data_len),
-        87 => {
+        83 => wire__crate__api__folders__do_start_folders_impl(port, ptr, rust_vec_len, data_len),
+        84 => wire__crate__api__folders__do_stop_folder_impl(port, ptr, rust_vec_len, data_len),
+        85 => wire__crate__api__folders__do_stop_follow_impl(port, ptr, rust_vec_len, data_len),
+        88 => {
             wire__crate__api__subtitles__do_subtitle_files_impl(port, ptr, rust_vec_len, data_len)
         }
-        89 => {
+        90 => {
             wire__crate__api__subtitles__do_subtitle_state_impl(port, ptr, rust_vec_len, data_len)
         }
-        92 => wire__crate__api__files__do_use_original_impl(port, ptr, rust_vec_len, data_len),
-        93 => wire__crate__api__do_vote_impl(port, ptr, rust_vec_len, data_len),
-        94 => wire__crate__api__folders__do_wait_for_file_impl(port, ptr, rust_vec_len, data_len),
-        95 => wire__crate__api__files__do_want_file_impl(port, ptr, rust_vec_len, data_len),
-        97 => wire__crate__api__do_withdraw_post_impl(port, ptr, rust_vec_len, data_len),
-        100 => wire__crate__api__export_join_impl(port, ptr, rust_vec_len, data_len),
-        101 => wire__crate__api__extension_window__extension_library_impl(
+        93 => wire__crate__api__files__do_use_original_impl(port, ptr, rust_vec_len, data_len),
+        94 => wire__crate__api__do_vote_impl(port, ptr, rust_vec_len, data_len),
+        95 => wire__crate__api__folders__do_wait_for_file_impl(port, ptr, rust_vec_len, data_len),
+        96 => wire__crate__api__files__do_want_file_impl(port, ptr, rust_vec_len, data_len),
+        98 => wire__crate__api__do_withdraw_post_impl(port, ptr, rust_vec_len, data_len),
+        101 => wire__crate__api__export_join_impl(port, ptr, rust_vec_len, data_len),
+        102 => wire__crate__api__extension_window__extension_library_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        102 => wire__crate__api__extension_window__extension_settings_impl(
+        103 => wire__crate__api__extension_window__extension_notice_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        103 => wire__crate__api__extension_window__extension_status_impl(
+        104 => wire__crate__api__extension_window__extension_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        104 => wire__crate__api__extension_window__extensions_available_impl(
+        105 => wire__crate__api__extension_window__extension_status_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        107 => wire__crate__api__folders__folders_can_dto_default_impl(
+        106 => wire__crate__api__extension_window__extensions_available_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        108 => {
+        109 => wire__crate__api__folders__folders_can_dto_default_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        110 => {
             wire__crate__api__folders__folders_dto_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        109 => wire__crate__api__go_on_without_database_impl(port, ptr, rust_vec_len, data_len),
-        111 => wire__crate__api__extension_window__inspect_extension_impl(
+        111 => wire__crate__api__go_on_without_database_impl(port, ptr, rust_vec_len, data_len),
+        113 => wire__crate__api__extension_window__inspect_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        112 => wire__crate__api__extension_window__install_extension_impl(
+        114 => wire__crate__api__extension_window__install_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        113 => {
+        115 => {
             wire__crate__api__folders__is_in_shared_folder_impl(port, ptr, rust_vec_len, data_len)
         }
-        116 => {
+        118 => {
             wire__crate__api__folders__left_out_dto_default_impl(port, ptr, rust_vec_len, data_len)
         }
-        117 => wire__crate__api__search__list_mentions_impl(port, ptr, rust_vec_len, data_len),
-        120 => wire__crate__api__search__mention_count_impl(port, ptr, rust_vec_len, data_len),
-        121 => wire__crate__api__next_frame_impl(port, ptr, rust_vec_len, data_len),
-        122 => wire__crate__api__voice__next_voice_impl(port, ptr, rust_vec_len, data_len),
-        123 => wire__crate__api__extension_window__open_extension_impl(
+        119 => wire__crate__api__search__list_mentions_impl(port, ptr, rust_vec_len, data_len),
+        122 => wire__crate__api__search__mention_count_impl(port, ptr, rust_vec_len, data_len),
+        123 => wire__crate__api__next_frame_impl(port, ptr, rust_vec_len, data_len),
+        124 => wire__crate__api__voice__next_voice_impl(port, ptr, rust_vec_len, data_len),
+        125 => wire__crate__api__extension_window__open_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        124 => wire__crate__api__open_joined_session_impl(port, ptr, rust_vec_len, data_len),
-        125 => wire__crate__api__open_local_session_impl(port, ptr, rust_vec_len, data_len),
-        126 => wire__crate__api__open_signed_in_session_impl(port, ptr, rust_vec_len, data_len),
-        127 => wire__crate__api__prepare_join_impl(port, ptr, rust_vec_len, data_len),
-        128 => wire__crate__api__prepare_sign_in_impl(port, ptr, rust_vec_len, data_len),
-        131 => wire__crate__api__extension_window__resume_extension_impl(
+        126 => wire__crate__api__open_joined_session_impl(port, ptr, rust_vec_len, data_len),
+        127 => wire__crate__api__open_local_session_impl(port, ptr, rust_vec_len, data_len),
+        128 => wire__crate__api__open_signed_in_session_impl(port, ptr, rust_vec_len, data_len),
+        129 => wire__crate__api__prepare_join_impl(port, ptr, rust_vec_len, data_len),
+        130 => wire__crate__api__prepare_sign_in_impl(port, ptr, rust_vec_len, data_len),
+        133 => wire__crate__api__extension_window__resume_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        132 => wire__crate__api__extension_window__review_damaged_extension_impl(
+        134 => wire__crate__api__extension_window__review_damaged_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        133 => wire__crate__api__extension_window__review_extension_removal_impl(
+        135 => wire__crate__api__extension_window__review_extension_removal_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        134 => wire__crate__api__extension_window__review_extension_settings_impl(
+        136 => wire__crate__api__extension_window__review_extension_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        135 => wire__crate__api__search__search_messages_impl(port, ptr, rust_vec_len, data_len),
-        136 => wire__crate__api__extension_window__select_damaged_extension_impl(
+        137 => wire__crate__api__search__search_messages_impl(port, ptr, rust_vec_len, data_len),
+        138 => wire__crate__api__extension_window__select_damaged_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        137 => wire__crate__api__extension_window__select_extension_destination_impl(
+        139 => wire__crate__api__extension_window__select_extension_destination_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        138 => wire__crate__api__extension_window__select_extension_settings_impl(
+        140 => wire__crate__api__extension_window__select_extension_settings_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        139 => wire__crate__api__extension_window__show_extension_pane_impl(
+        141 => wire__crate__api__extension_window__show_extension_pane_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        140 => wire__crate__api__show_windows_impl(port, ptr, rust_vec_len, data_len),
-        141 => wire__crate__api__show_writer_names_impl(port, ptr, rust_vec_len, data_len),
-        143 => wire__crate__api__start_session_impl(port, ptr, rust_vec_len, data_len),
-        144 => wire__crate__api__stop_session_impl(port, ptr, rust_vec_len, data_len),
-        146 => wire__crate__api__extension_window__submit_extension_command_impl(
+        142 => wire__crate__api__show_windows_impl(port, ptr, rust_vec_len, data_len),
+        143 => wire__crate__api__show_writer_names_impl(port, ptr, rust_vec_len, data_len),
+        145 => wire__crate__api__start_session_impl(port, ptr, rust_vec_len, data_len),
+        146 => wire__crate__api__stop_session_impl(port, ptr, rust_vec_len, data_len),
+        148 => wire__crate__api__extension_window__submit_extension_command_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        147 => wire__crate__api__extension_window__switch_extension_impl(
+        149 => wire__crate__api__extension_window__switch_extension_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        148 => wire__crate__api__take_roster_impl(port, ptr, rust_vec_len, data_len),
-        149 => wire__crate__api__wait_for_profile_impl(port, ptr, rust_vec_len, data_len),
+        150 => wire__crate__api__take_roster_impl(port, ptr, rust_vec_len, data_len),
+        151 => wire__crate__api__wait_for_profile_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -10552,48 +10735,63 @@ fn pde_ffi_dispatcher_sync_impl(
 ) -> flutter_rust_bridge::for_generated::WireSyncRust2DartSse {
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
-        16 => wire__crate__api__folders__do_cancel_wait_impl(ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__subtitles__do_choose_subtitle_impl(ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__voice__do_choose_way_impl(ptr, rust_vec_len, data_len),
-        37 => wire__crate__api__voice__do_hush_impl(ptr, rust_vec_len, data_len),
-        38 => wire__crate__api__voice__do_join_film_impl(ptr, rust_vec_len, data_len),
-        39 => wire__crate__api__voice__do_join_voice_impl(ptr, rust_vec_len, data_len),
-        41 => wire__crate__api__voice__do_leave_voice_impl(ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__voice__do_mute_mic_impl(ptr, rust_vec_len, data_len),
-        55 => wire__crate__api__voice__do_place_person_impl(ptr, rust_vec_len, data_len),
-        57 => wire__crate__api__files__do_prepare_film_impl(ptr, rust_vec_len, data_len),
-        58 => wire__crate__api__subtitles__do_prepare_subtitles_impl(ptr, rust_vec_len, data_len),
-        59 => wire__crate__api__voice__do_press_film_impl(ptr, rust_vec_len, data_len),
-        63 => wire__crate__api__voice__do_reset_places_impl(ptr, rust_vec_len, data_len),
-        70 => wire__crate__api__voice__do_set_app_volume_impl(ptr, rust_vec_len, data_len),
-        76 => wire__crate__api__voice__do_set_voice_volume_impl(ptr, rust_vec_len, data_len),
-        78 => wire__crate__api__voice__do_share_screen_impl(ptr, rust_vec_len, data_len),
-        79 => wire__crate__api__voice__do_share_sound_impl(ptr, rust_vec_len, data_len),
-        81 => wire__crate__api__voice__do_sign_film_impl(ptr, rust_vec_len, data_len),
-        85 => wire__crate__api__voice__do_stop_share_impl(ptr, rust_vec_len, data_len),
-        86 => wire__crate__api__voice__do_stop_watching_impl(ptr, rust_vec_len, data_len),
-        88 => wire__crate__api__subtitles__do_subtitle_pictures_impl(ptr, rust_vec_len, data_len),
-        90 => wire__crate__api__subtitles__do_subtitle_streams_impl(ptr, rust_vec_len, data_len),
-        91 => wire__crate__api__voice__do_talk_impl(ptr, rust_vec_len, data_len),
-        96 => wire__crate__api__voice__do_watch_impl(ptr, rust_vec_len, data_len),
-        98 => wire__crate__api__files__drop_film_impl(ptr, rust_vec_len, data_len),
-        99 => wire__crate__api__subtitles__drop_subtitles_impl(ptr, rust_vec_len, data_len),
-        105 => wire__crate__api__voice__film_clock_us_impl(ptr, rust_vec_len, data_len),
-        106 => wire__crate__api__folders__folder_film_key_impl(ptr, rust_vec_len, data_len),
-        110 => wire__crate__api__handshake_ping_impl(ptr, rust_vec_len, data_len),
-        114 => wire__crate__api__is_newer_profile_impl(ptr, rust_vec_len, data_len),
-        115 => wire__crate__api__is_profile_in_use_impl(ptr, rust_vec_len, data_len),
-        118 => wire__crate__api__log_line_impl(ptr, rust_vec_len, data_len),
-        119 => wire__crate__api__search__match_loaded_impl(ptr, rust_vec_len, data_len),
-        129 => wire__crate__api__voice__refuse_app_sound_impl(ptr, rust_vec_len, data_len),
-        130 => wire__crate__api__voice__refuse_voice_impl(ptr, rust_vec_len, data_len),
-        142 => wire__crate__api__start_log_impl(ptr, rust_vec_len, data_len),
-        145 => wire__crate__api__voice__stream_feed_impl(ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__folders__do_cancel_wait_impl(ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__subtitles__do_choose_subtitle_impl(ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__voice__do_choose_way_impl(ptr, rust_vec_len, data_len),
+        38 => wire__crate__api__voice__do_hush_impl(ptr, rust_vec_len, data_len),
+        39 => wire__crate__api__voice__do_join_film_impl(ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__voice__do_join_voice_impl(ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__voice__do_leave_voice_impl(ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__voice__do_mute_mic_impl(ptr, rust_vec_len, data_len),
+        56 => wire__crate__api__voice__do_place_person_impl(ptr, rust_vec_len, data_len),
+        58 => wire__crate__api__files__do_prepare_film_impl(ptr, rust_vec_len, data_len),
+        59 => wire__crate__api__subtitles__do_prepare_subtitles_impl(ptr, rust_vec_len, data_len),
+        60 => wire__crate__api__voice__do_press_film_impl(ptr, rust_vec_len, data_len),
+        64 => wire__crate__api__voice__do_reset_places_impl(ptr, rust_vec_len, data_len),
+        71 => wire__crate__api__voice__do_set_app_volume_impl(ptr, rust_vec_len, data_len),
+        77 => wire__crate__api__voice__do_set_voice_volume_impl(ptr, rust_vec_len, data_len),
+        79 => wire__crate__api__voice__do_share_screen_impl(ptr, rust_vec_len, data_len),
+        80 => wire__crate__api__voice__do_share_sound_impl(ptr, rust_vec_len, data_len),
+        82 => wire__crate__api__voice__do_sign_film_impl(ptr, rust_vec_len, data_len),
+        86 => wire__crate__api__voice__do_stop_share_impl(ptr, rust_vec_len, data_len),
+        87 => wire__crate__api__voice__do_stop_watching_impl(ptr, rust_vec_len, data_len),
+        89 => wire__crate__api__subtitles__do_subtitle_pictures_impl(ptr, rust_vec_len, data_len),
+        91 => wire__crate__api__subtitles__do_subtitle_streams_impl(ptr, rust_vec_len, data_len),
+        92 => wire__crate__api__voice__do_talk_impl(ptr, rust_vec_len, data_len),
+        97 => wire__crate__api__voice__do_watch_impl(ptr, rust_vec_len, data_len),
+        99 => wire__crate__api__files__drop_film_impl(ptr, rust_vec_len, data_len),
+        100 => wire__crate__api__subtitles__drop_subtitles_impl(ptr, rust_vec_len, data_len),
+        107 => wire__crate__api__voice__film_clock_us_impl(ptr, rust_vec_len, data_len),
+        108 => wire__crate__api__folders__folder_film_key_impl(ptr, rust_vec_len, data_len),
+        112 => wire__crate__api__handshake_ping_impl(ptr, rust_vec_len, data_len),
+        116 => wire__crate__api__is_newer_profile_impl(ptr, rust_vec_len, data_len),
+        117 => wire__crate__api__is_profile_in_use_impl(ptr, rust_vec_len, data_len),
+        120 => wire__crate__api__log_line_impl(ptr, rust_vec_len, data_len),
+        121 => wire__crate__api__search__match_loaded_impl(ptr, rust_vec_len, data_len),
+        131 => wire__crate__api__voice__refuse_app_sound_impl(ptr, rust_vec_len, data_len),
+        132 => wire__crate__api__voice__refuse_voice_impl(ptr, rust_vec_len, data_len),
+        144 => wire__crate__api__start_log_impl(ptr, rust_vec_len, data_len),
+        147 => wire__crate__api__voice__stream_feed_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
 
 // Section: rust2dart
+
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for FrbWrapper<MovingPicture> {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        flutter_rust_bridge::for_generated::rust_auto_opaque_encode::<_, MoiArc<_>>(self.0)
+            .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for FrbWrapper<MovingPicture> {}
+
+impl flutter_rust_bridge::IntoIntoDart<FrbWrapper<MovingPicture>> for MovingPicture {
+    fn into_into_dart(self) -> FrbWrapper<MovingPicture> {
+        self.into()
+    }
+}
 
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for FrbWrapper<ApiError> {
@@ -11608,6 +11806,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionLi
     for crate::api::extension_window::ExtensionListDto
 {
     fn into_into_dart(self) -> crate::api::extension_window::ExtensionListDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionNoticeDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.step.into_into_dart().into_dart(),
+            self.code.into_into_dart().into_dart(),
+            self.record.into_into_dart().into_dart(),
+            self.cleanup.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::extension_window::ExtensionNoticeDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::extension_window::ExtensionNoticeDto>
+    for crate::api::extension_window::ExtensionNoticeDto
+{
+    fn into_into_dart(self) -> crate::api::extension_window::ExtensionNoticeDto {
         self
     }
 }
@@ -13241,6 +13462,8 @@ impl flutter_rust_bridge::IntoDart for crate::api::PictureDto {
             self.width.into_into_dart().into_dart(),
             self.height.into_into_dart().into_dart(),
             self.rgba.into_into_dart().into_dart(),
+            self.delay_ms.into_into_dart().into_dart(),
+            self.motion.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -14312,10 +14535,28 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::WriterNameDto> for crate::api
     }
 }
 
+impl SseEncode for MovingPicture {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>>>::sse_encode(flutter_rust_bridge::for_generated::rust_auto_opaque_encode::<_, MoiArc<_>>(self), serializer);
+    }
+}
+
 impl SseEncode for ApiError {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(crate::api::error_message(self), serializer);
+    }
+}
+
+impl SseEncode
+    for RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        let (ptr, size) = self.sse_encode_raw();
+        <usize>::sse_encode(ptr, serializer);
+        <i32>::sse_encode(size, serializer);
     }
 }
 
@@ -14958,6 +15199,16 @@ impl SseEncode for crate::api::extension_window::ExtensionListDto {
         <bool>::sse_encode(self.more, serializer);
         <bool>::sse_encode(self.back, serializer);
         <Option<String>>::sse_encode(self.notice, serializer);
+    }
+}
+
+impl SseEncode for crate::api::extension_window::ExtensionNoticeDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.step, serializer);
+        <Option<i32>>::sse_encode(self.code, serializer);
+        <bool>::sse_encode(self.record, serializer);
+        <bool>::sse_encode(self.cleanup, serializer);
     }
 }
 
@@ -16476,6 +16727,16 @@ impl SseEncode for Option<String> {
     }
 }
 
+impl SseEncode for Option<MovingPicture> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <MovingPicture>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::AlertLevelDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -16652,6 +16913,16 @@ impl SseEncode for Option<crate::api::extension_window::ExtensionListDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::extension_window::ExtensionListDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<crate::api::extension_window::ExtensionNoticeDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::extension_window::ExtensionNoticeDto>::sse_encode(value, serializer);
         }
     }
 }
@@ -16842,6 +17113,16 @@ impl SseEncode for Option<crate::api::folders::FoldersDto> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::folders::FoldersDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<i32> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <i32>::sse_encode(value, serializer);
         }
     }
 }
@@ -17279,6 +17560,8 @@ impl SseEncode for crate::api::PictureDto {
         <u32>::sse_encode(self.width, serializer);
         <u32>::sse_encode(self.height, serializer);
         <Vec<u8>>::sse_encode(self.rgba, serializer);
+        <u32>::sse_encode(self.delay_ms, serializer);
+        <Option<MovingPicture>>::sse_encode(self.motion, serializer);
     }
 }
 
@@ -17790,6 +18073,16 @@ impl SseEncode for () {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {}
 }
 
+impl SseEncode for usize {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        serializer
+            .cursor
+            .write_u64::<NativeEndian>(self as _)
+            .unwrap();
+    }
+}
+
 impl SseEncode for crate::api::voice::VoiceFrameDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -18023,6 +18316,20 @@ mod io {
     // Section: boilerplate
 
     flutter_rust_bridge::frb_generated_boilerplate_io!();
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn frbgen_lalia_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMovingPicture(
+        ptr: *const std::ffi::c_void,
+    ) {
+        MoiArc::<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>>::increment_strong_count(ptr as _);
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn frbgen_lalia_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMovingPicture(
+        ptr: *const std::ffi::c_void,
+    ) {
+        MoiArc::<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>>::decrement_strong_count(ptr as _);
+    }
 }
 #[cfg(not(target_family = "wasm"))]
 pub use io::*;
@@ -18048,6 +18355,20 @@ mod web {
     // Section: boilerplate
 
     flutter_rust_bridge::frb_generated_boilerplate_web!();
+
+    #[wasm_bindgen]
+    pub fn rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMovingPicture(
+        ptr: *const std::ffi::c_void,
+    ) {
+        MoiArc::<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>>::increment_strong_count(ptr as _);
+    }
+
+    #[wasm_bindgen]
+    pub fn rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMovingPicture(
+        ptr: *const std::ffi::c_void,
+    ) {
+        MoiArc::<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MovingPicture>>::decrement_strong_count(ptr as _);
+    }
 }
 #[cfg(target_family = "wasm")]
 pub use web::*;

@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/scheduler.dart';
 
-import '../core/core.dart' show Picture, PictureStore;
+import '../core/core.dart'
+    show Picture, PictureFrame, PictureMotion, PictureStore;
 import '../core/protocol.dart' show FileUse, FileUseState, NamedFile, Row;
 import 'ident.dart';
 import 'message_file.dart';
@@ -13,6 +16,8 @@ import 'pane.dart' show buttonSize, iconScale, lineHeight, lineScale, logStrut;
 import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
+
+part 'picture_pixels.dart';
 
 BoxDecoration _frame(BuildContext context) => BoxDecoration(
   border: Border.fromBorderSide(BorderSide(color: Look.of(context).line)),
@@ -51,6 +56,7 @@ class PicturePixels extends StatefulWidget {
     required this.file,
     required this.state,
     required this.side,
+    this.large = false,
   });
 
   final Store store;
@@ -61,86 +67,10 @@ class PicturePixels extends StatefulWidget {
 
   /// The longest side, in pixels of the screen.
   final int side;
+  final bool large;
 
   @override
   State<PicturePixels> createState() => _PicturePixelsState();
-}
-
-class _PicturePixelsState extends State<PicturePixels> {
-  ui.Image? _image;
-
-  /// The latest question. The answer to an earlier one is thrown away.
-  Object? _asked;
-
-  @override
-  void initState() {
-    super.initState();
-    _ask();
-  }
-
-  @override
-  void didUpdateWidget(PicturePixels old) {
-    super.didUpdateWidget(old);
-    if (old.file.hash != widget.file.hash) {
-      _image?.dispose();
-      _image = null;
-      _ask();
-    } else if (old.side != widget.side ||
-        old.state != widget.state && _image == null) {
-      _ask();
-    }
-  }
-
-  Future<void> _ask() async {
-    final asked = _asked = Object();
-    final Store(:core, :dispatch) = widget.store;
-    final file = widget.file;
-    if (core is! PictureStore || !_here(widget.state)) return;
-    final Picture? picture;
-    try {
-      picture = await core.picture(file, side: widget.side);
-    } on Exception {
-      return; // Unreadable now. The next state asks again.
-    }
-    if (!mounted || _asked != asked) return;
-    if (picture == null) {
-      dispatch(NotAPicture(file.hash));
-      return;
-    }
-    final buffer = await ui.ImmutableBuffer.fromUint8List(picture.rgba);
-    final pixels = ui.ImageDescriptor.raw(
-      buffer,
-      width: picture.width,
-      height: picture.height,
-      pixelFormat: ui.PixelFormat.rgba8888,
-    );
-    final codec = await pixels.instantiateCodec();
-    final image = (await codec.getNextFrame()).image;
-    codec.dispose();
-    pixels.dispose();
-    buffer.dispose();
-    if (!mounted || _asked != asked) {
-      image.dispose();
-      return;
-    }
-    setState(() {
-      _image?.dispose();
-      _image = image;
-    });
-  }
-
-  @override
-  void dispose() {
-    _image?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => RawImage(
-    image: _image,
-    fit: BoxFit.contain,
-    filterQuality: FilterQuality.medium,
-  );
 }
 
 /// A picture of a message. Its box has its final size from the first frame,
@@ -363,6 +293,7 @@ class PictureView extends StatelessWidget {
                               label: named.name,
                               child: PicturePixels(
                                 store: store,
+                                large: true,
                                 file: named,
                                 state: use?.state,
                                 // In steps, or a window that is being resized

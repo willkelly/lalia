@@ -2026,7 +2026,25 @@ class FrbCore
       side: side,
     );
     if (found == null) return null;
-    return (width: found.width, height: found.height, rgba: found.rgba);
+    PictureFrame frame(PictureDto p) => (
+      width: p.width,
+      height: p.height,
+      rgba: p.rgba,
+      delay: Duration(milliseconds: p.delayMs),
+    );
+    final motion = found.motion;
+    return (
+      frame: frame(found),
+      motion: motion == null
+          ? null
+          : (
+              next: () async {
+                final next = await motion.next();
+                return next == null ? null : frame(next);
+              },
+              dispose: motion.dispose,
+            ),
+    );
   }
 
   @override
