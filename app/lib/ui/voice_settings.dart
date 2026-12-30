@@ -247,7 +247,7 @@ class _VoiceSettingsState extends State<VoiceSettings> {
                   placeWords(person.place),
                   if (person.ownPlace) 'Own place',
                 ].join(' · '),
-                style: const TextStyle(fontSize: 14, color: Lalia.textDim),
+                style: TextStyle(fontSize: 14, color: Look.of(context).textDim),
               ),
               if (person.ownPlace)
                 OutlinedButton(

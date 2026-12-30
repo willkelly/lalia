@@ -47,8 +47,8 @@ class AccountEntry extends StatelessWidget {
                   width: 6 * scale,
                   height: 6 * scale,
                   margin: EdgeInsets.only(left: 2 * scale, bottom: 8 * scale),
-                  decoration: const BoxDecoration(
-                    color: Lalia.warning,
+                  decoration: BoxDecoration(
+                    color: Look.of(context).warning,
                     shape: BoxShape.circle,
                   ),
                 ),
@@ -218,6 +218,7 @@ class _AccountScreenState extends State<AccountScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final account = store.account.account;
     final view = AccountView(store.account);
     if (_code.text != view.code) _code.text = view.code;
@@ -233,7 +234,7 @@ class _AccountScreenState extends State<AccountScreen> {
     final offered = view.offered;
     final error = view.error;
     final busy = view.busy;
-    const soft = TextStyle(fontSize: 13, color: Lalia.soft);
+    final soft = TextStyle(fontSize: 13, color: look.soft);
     return SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -243,7 +244,7 @@ class _AccountScreenState extends State<AccountScreen> {
             header: true,
             child: Text(
               view.title,
-              style: const TextStyle(fontSize: 15, color: Lalia.chrome),
+              style: TextStyle(fontSize: 15, color: look.chrome),
             ),
           ),
           const SizedBox(height: 6),
@@ -252,7 +253,7 @@ class _AccountScreenState extends State<AccountScreen> {
           for (final fact in view.facts)
             Text(
               fact,
-              style: Lalia.mono.copyWith(fontSize: 12, color: Lalia.dim),
+              style: Lalia.mono.copyWith(fontSize: 12, color: look.dim),
             ),
           if (error != null) ...[
             const SizedBox(height: 12),
@@ -264,7 +265,7 @@ class _AccountScreenState extends State<AccountScreen> {
               child: Container(
                 padding: const EdgeInsets.fromLTRB(10, 4, 4, 4),
                 decoration: BoxDecoration(
-                  border: Border.all(color: Lalia.problem),
+                  border: Border.all(color: look.problem),
                   borderRadius: BorderRadius.circular(Lalia.radius),
                 ),
                 // The button beside the words where both fit, and under
@@ -275,10 +276,7 @@ class _AccountScreenState extends State<AccountScreen> {
                   children: [
                     Text(
                       error,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: Lalia.problem,
-                      ),
+                      style: TextStyle(fontSize: 13, color: look.problem),
                     ),
                     Semantics(
                       identifier: _identifiers[AccountAction.dismiss],
@@ -351,7 +349,7 @@ class _AccountScreenState extends State<AccountScreen> {
                     fontFeatures: Lalia.privateFonts ? Lalia.capitals : null,
                     fontSize: 11,
                     letterSpacing: 1.1,
-                    color: Lalia.soft,
+                    color: look.soft,
                   ),
                 ),
                 Semantics(
@@ -368,7 +366,7 @@ class _AccountScreenState extends State<AccountScreen> {
                     ),
                   ),
                 ),
-                const Text('Code $simulatedCode', style: soft),
+                Text('Code $simulatedCode', style: soft),
                 Semantics(
                   identifier: 'sim:account-error',
                   container: true,
@@ -382,8 +380,8 @@ class _AccountScreenState extends State<AccountScreen> {
                             in _faults.entries)
                           PopupMenuItem(value: command, child: Text(label)),
                       ],
-                      child: const Padding(
-                        padding: EdgeInsets.all(8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(8),
                         child: Text('Fail next request…', style: soft),
                       ),
                     ),

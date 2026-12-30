@@ -78,7 +78,7 @@ class OlderReaders extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (names.isEmpty) return const SizedBox.shrink();
-    const style = TextStyle(color: Lalia.dim);
+    final style = TextStyle(color: Look.of(context).dim);
     final people = _people(names);
     if (names.length <= 2) {
       return Text('$people can’t see this yet', style: style);

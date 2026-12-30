@@ -134,6 +134,7 @@ class _ImagePostState extends State<_ImagePost> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final image = store.state.imageFor(file);
     if (image == null && _ready) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -175,12 +176,12 @@ class _ImagePostState extends State<_ImagePost> {
               ),
             m.Row(
               children: [
-                const Hint(
+                Hint(
                   'On this device',
                   child: Glyph(
                     Icons.check_circle_outline,
                     size: 16,
-                    color: Lalia.dim,
+                    color: look.dim,
                   ),
                 ),
                 const SizedBox(width: 6),
@@ -189,7 +190,7 @@ class _ImagePostState extends State<_ImagePost> {
                     file.filename,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 12, color: Lalia.dim),
+                    style: TextStyle(fontSize: 12, color: look.dim),
                   ),
                 ),
                 if (image != null)

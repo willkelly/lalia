@@ -36,9 +36,9 @@ bool _continues(Row previous, Row row) {
   return true;
 }
 
-final _stampStyle = Lalia.mono.copyWith(
+TextStyle _stampStyle(BuildContext context) => Lalia.mono.copyWith(
   fontSize: 14,
-  color: Lalia.text.withValues(alpha: 0.50),
+  color: Look.of(context).text.withValues(alpha: 0.50),
   fontFeatures: Lalia.clockFeatures,
 );
 
@@ -69,9 +69,13 @@ class _ExtensionMarkState extends State<_ExtensionMark> {
           label,
           tooltipKey: tooltip,
           excludeFromSemantics: true,
-          child: const FittedBox(
+          child: FittedBox(
             fit: BoxFit.scaleDown,
-            child: Glyph(Icons.star_rounded, size: 18, color: Lalia.amber),
+            child: Glyph(
+              Icons.star_rounded,
+              size: 18,
+              color: Look.of(context).amber,
+            ),
           ),
         ),
       ),
@@ -82,19 +86,21 @@ class _ExtensionMarkState extends State<_ExtensionMark> {
 // No member lookup, menu, link parser or file card. Both brackets stay
 // outside the name's ellipsis and bidi context, even in a narrow pane.
 Widget _discordLine(
+  BuildContext context,
   Row row,
   DiscordImport discord,
   TextStyle chat,
   _LogEntry entry,
   String time,
 ) {
-  const detail = TextStyle(fontSize: 13, color: Lalia.soft);
+  final look = Look.of(context);
+  final detail = look.detail;
   final name = outsideLabel(discord.authorName, 'Unknown');
   final source = '\u2068${_bounded(name, 80)}\u2069 on Discord, via bridge';
   final nick = Lalia.mono.copyWith(
     fontSize: _logFontSize,
     fontWeight: FontWeight.w700,
-    color: discord.authorId == null ? Lalia.soft : nickColor(row.author),
+    color: discord.authorId == null ? look.soft : look.nickColor(row.author),
   );
   return Semantics(
     identifier: ident('msg', row.chat, row.id),
@@ -107,7 +113,7 @@ Widget _discordLine(
           spacing: Lalia.gap,
           children: [
             if (time.isNotEmpty)
-              Text(time, strutStyle: logStrut, style: _stampStyle),
+              Text(time, strutStyle: logStrut, style: _stampStyle(context)),
             if (!discord.damaged)
               Semantics(
                 label: source,
@@ -138,16 +144,12 @@ Widget _discordLine(
                 ),
               ),
             if (discord.edited)
-              const Text(
-                'Edited on Discord',
-                strutStyle: logStrut,
-                style: detail,
-              ),
+              Text('Edited on Discord', strutStyle: logStrut, style: detail),
             if (row.disputed)
-              const Text(
+              Text(
                 'Disputed Discord import',
                 strutStyle: logStrut,
-                style: TextStyle(fontSize: 13, color: Lalia.amber),
+                style: TextStyle(fontSize: 13, color: look.amber),
               ),
             if (row.text.isNotEmpty)
               ClipRect(
@@ -158,10 +160,7 @@ Widget _discordLine(
                   style:
                       discord.deleted || discord.unavailable || discord.damaged
                       ? detail
-                      : chat.copyWith(
-                          fontSize: _logFontSize,
-                          color: Lalia.text,
-                        ),
+                      : chat.copyWith(fontSize: _logFontSize, color: look.text),
                 ),
               ),
           ],
@@ -250,7 +249,7 @@ class _MessageLineState extends State<MessageLine> {
           textDirection: TextDirection.ltr,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 12, color: Lalia.dim),
+          style: TextStyle(fontSize: 12, color: Look.of(context).dim),
         ),
       ),
     );
@@ -258,10 +257,11 @@ class _MessageLineState extends State<MessageLine> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final time = clock(row.ts, store.calendarOffset);
     widget._entry.fadingNick = false;
     if (row.discord case final discord?) {
-      return _discordLine(row, discord, _chat, widget._entry, time);
+      return _discordLine(context, row, discord, _chat, widget._entry, time);
     }
     final s = store.state;
     final scale = lineScale(context);
@@ -332,7 +332,7 @@ class _MessageLineState extends State<MessageLine> {
     final nickStyle = Lalia.mono.copyWith(
       fontSize: _logFontSize,
       fontWeight: FontWeight.w700,
-      color: Lalia.nick(
+      color: look.nick(
         account ?? row.outside?.key ?? row.author,
         local:
             row.outgoing ||
@@ -368,7 +368,7 @@ class _MessageLineState extends State<MessageLine> {
                   child: Text(
                     code,
                     strutStyle: logStrut,
-                    style: Lalia.mono.copyWith(fontSize: 12, color: Lalia.dim),
+                    style: Lalia.mono.copyWith(fontSize: 12, color: look.dim),
                   ),
                 ),
                 nick,
@@ -433,7 +433,11 @@ class _MessageLineState extends State<MessageLine> {
                   padding: EdgeInsets.only(top: lineHeight * scale / 2),
                   child: child,
                 );
-          final stamp = Text(time, strutStyle: logStrut, style: _stampStyle);
+          final stamp = Text(
+            time,
+            strutStyle: logStrut,
+            style: _stampStyle(context),
+          );
           final menu = _menu(
             s,
             authorId,
@@ -443,11 +447,7 @@ class _MessageLineState extends State<MessageLine> {
                 : SizedBox(
                     width: menuWidth,
                     height: lineHeight * scale,
-                    child: const Glyph(
-                      Icons.more_horiz,
-                      size: 16,
-                      color: Lalia.soft,
-                    ),
+                    child: Glyph(Icons.more_horiz, size: 16, color: look.soft),
                   ),
           );
           final line = m.Row(
@@ -477,10 +477,10 @@ class _MessageLineState extends State<MessageLine> {
                     if (row.namesMe &&
                         !names.any((n) => n.mine) &&
                         (bare || !widget._parts.any(_mySign)))
-                      const ExcludeSemantics(
+                      ExcludeSemantics(
                         child: Text(
                           'Mentioned you',
-                          style: TextStyle(fontSize: 13, color: Lalia.accent),
+                          style: TextStyle(fontSize: 13, color: look.accent),
                         ),
                       ),
                     if (network && row.disputed)
@@ -490,10 +490,7 @@ class _MessageLineState extends State<MessageLine> {
                         'signed two posts for the same place in the chat. '
                         'This can happen after restoring a backup.',
                         strutStyle: logStrut,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Lalia.amber,
-                        ),
+                        style: TextStyle(fontSize: 12, color: look.amber),
                       ),
                     if (excerpt != null)
                       Semantics(
@@ -511,10 +508,7 @@ class _MessageLineState extends State<MessageLine> {
                             overflow: quoted == null
                                 ? null
                                 : TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: Lalia.soft,
-                            ),
+                            style: TextStyle(fontSize: 13, color: look.soft),
                           ),
                         ),
                       ),
@@ -548,7 +542,7 @@ class _MessageLineState extends State<MessageLine> {
                       Text(
                         note,
                         strutStyle: logStrut,
-                        style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                        style: TextStyle(fontSize: 13, color: look.soft),
                       ),
                     if (row.poll case final poll?)
                       _PollChoices(store: store, row: row, poll: poll),
@@ -560,7 +554,7 @@ class _MessageLineState extends State<MessageLine> {
                             ? 'Unsupported message. Update Lalia.'
                             : 'Part of this message needs a newer Lalia.',
                         strutStyle: logStrut,
-                        style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                        style: TextStyle(fontSize: 13, color: look.soft),
                       ),
                     if (bare &&
                         (label != null ||
@@ -579,9 +573,9 @@ class _MessageLineState extends State<MessageLine> {
             onExit: (_) => _hovered.value = false,
             child: ColoredBox(
               color: called
-                  ? Lalia.accentTint
+                  ? look.accentTint
                   : edited
-                  ? Lalia.quote
+                  ? look.quote
                   : Colors.transparent,
               child: line,
             ),
@@ -607,7 +601,7 @@ class _MessageLineState extends State<MessageLine> {
           SizedBox(
             width: 12 * iconScale(context),
             child: active
-                ? const Glyph(Icons.more_vert, size: 12, color: Lalia.soft)
+                ? Glyph(Icons.more_vert, size: 12, color: Look.of(context).soft)
                 : null,
           ),
         ],
@@ -615,11 +609,13 @@ class _MessageLineState extends State<MessageLine> {
     },
   );
 
-  static const _openSpoiler = TextStyle(backgroundColor: Lalia.panelRaised);
+  TextStyle get _openSpoiler =>
+      TextStyle(backgroundColor: Look.of(context).panelRaised);
 
   /// The button of the spoiler that begins at [start]. It is there in both
   /// states, so that the keyboard stays on it.
   WidgetSpan _spoiler(int start) {
+    final look = Look.of(context);
     final open = store.state.spoilerOpen(row, start);
     return WidgetSpan(
       alignment: PlaceholderAlignment.baseline,
@@ -639,8 +635,8 @@ class _MessageLineState extends State<MessageLine> {
                   maxLines: 1,
                   style: _chat.copyWith(
                     fontSize: _logFontSize,
-                    color: Lalia.soft,
-                    backgroundColor: Lalia.panelRaised,
+                    color: look.soft,
+                    backgroundColor: look.panelRaised,
                   ),
                 ),
               ),
@@ -663,6 +659,7 @@ class _MessageLineState extends State<MessageLine> {
     bool body = true,
     List<MentionRange> names = const [],
   }) {
+    final look = Look.of(context);
     final spans = <InlineSpan>[];
     final insets = body ? widget._parts : const <_Inset>[];
     final open = [
@@ -684,7 +681,7 @@ class _MessageLineState extends State<MessageLine> {
           TextSpan(
             text: match.textInside(row.text),
             style: TextStyle(
-              color: Lalia.accent,
+              color: Look.of(context).accent,
               fontWeight: mine ? FontWeight.bold : null,
             ).merge(style),
           ),
@@ -737,11 +734,11 @@ class _MessageLineState extends State<MessageLine> {
                   color:
                       inset.writer != null &&
                           store.state.core.writerNames[inset.writer] != null
-                      ? Lalia.accent
-                      : Lalia.text,
+                      ? look.accent
+                      : look.text,
                   backgroundColor:
                       open.any((s) => start >= s.start && start < s.end)
-                      ? Lalia.panelRaised
+                      ? look.panelRaised
                       : null,
                 ),
               ),
@@ -805,7 +802,7 @@ class _MessageLineState extends State<MessageLine> {
                     overflow: TextOverflow.ellipsis,
                     style: _chat.copyWith(
                       fontSize: _logFontSize,
-                      color: opens ? Lalia.aqua : Lalia.dim,
+                      color: opens ? look.aqua : look.dim,
                       decoration: opens ? TextDecoration.underline : null,
                     ),
                   ),
@@ -824,12 +821,12 @@ class _MessageLineState extends State<MessageLine> {
           child: MediaQuery.withNoTextScaling(
             // A blank instead would break it into two lines, one of them over
             // the text above.
-            child: const Padding(
+            child: Padding(
               padding: EdgeInsets.only(left: 4),
               child: Text(
                 '(edited)',
                 maxLines: 1,
-                style: TextStyle(fontSize: 12, color: Lalia.dim),
+                style: TextStyle(fontSize: 12, color: look.dim),
               ),
             ),
           ),
@@ -859,7 +856,7 @@ class _MessageLineState extends State<MessageLine> {
       TextSpan(children: spans),
       key: body ? widget._entry.body : null,
       strutStyle: logStrut,
-      style: _chat.copyWith(fontSize: _logFontSize, color: Lalia.text),
+      style: _chat.copyWith(fontSize: _logFontSize, color: look.text),
     );
     if (label == null && !row.late && !pending) return text;
     return Wrap(
@@ -868,18 +865,18 @@ class _MessageLineState extends State<MessageLine> {
       children: [
         if (spans.isNotEmpty) text,
         if (pending)
-          const Text(
+          Text(
             'Reaction pending',
             strutStyle: logStrut,
-            style: TextStyle(fontSize: 12, color: Lalia.amber),
+            style: TextStyle(fontSize: 12, color: look.amber),
           ),
         if (row.late)
-          const Hint(
+          Hint(
             'This message arrived after newer messages were already on screen.',
             child: Text(
               'Arrived late',
               strutStyle: logStrut,
-              style: TextStyle(fontSize: 12, color: Lalia.amber),
+              style: TextStyle(fontSize: 12, color: look.amber),
             ),
           ),
         if (label != null)
@@ -891,7 +888,7 @@ class _MessageLineState extends State<MessageLine> {
               strutStyle: logStrut,
               style: TextStyle(
                 fontSize: 12,
-                color: unsent ? Lalia.problem : Lalia.dim,
+                color: unsent ? look.problem : look.dim,
               ),
             ),
           ),
@@ -931,8 +928,8 @@ class _MessageLineState extends State<MessageLine> {
       padding: const EdgeInsets.symmetric(horizontal: 7),
       decoration: r.mine
           ? BoxDecoration(
-              color: Lalia.chipOn,
-              border: Border.all(color: Lalia.aqua),
+              color: Look.of(context).chipOn,
+              border: Border.all(color: Look.of(context).aqua),
               borderRadius: BorderRadius.circular(9),
             )
           : null,
@@ -954,7 +951,9 @@ class _MessageLineState extends State<MessageLine> {
             style: Lalia.tabular.copyWith(
               fontSize: 14,
               fontWeight: FontWeight.w600,
-              color: r.mine ? Lalia.chipOnText : Lalia.soft,
+              color: r.mine
+                  ? Look.of(context).chipOnText
+                  : Look.of(context).soft,
             ),
           ),
         ],
@@ -968,6 +967,7 @@ class _MessageLineState extends State<MessageLine> {
     required String time,
     required Widget child,
   }) {
+    final look = Look.of(context);
     final MessageLine(:store, :row) = widget;
     final react = s.canReact(row);
     final reply = s.canReply(row);
@@ -1072,18 +1072,15 @@ class _MessageLineState extends State<MessageLine> {
                 child: Text(
                   'Courier expiry: ${eventTime(until)}\nWaiting for direct confirmation.',
                   style: Lalia.privateFonts
-                      ? Lalia.time.copyWith(color: Lalia.dim)
-                      : const TextStyle(color: Lalia.dim),
+                      ? Lalia.time.copyWith(color: look.dim)
+                      : TextStyle(color: look.dim),
                 ),
               ),
             if (row.confirmed)
               if (deliveryLabel(row) case final confirmation?)
                 PopupMenuItem<String>(
                   enabled: false,
-                  child: Text(
-                    confirmation,
-                    style: const TextStyle(color: Lalia.dim),
-                  ),
+                  child: Text(confirmation, style: TextStyle(color: look.dim)),
                 ),
           ],
         ),
@@ -1163,10 +1160,10 @@ class _PaletteState extends State<_Palette> {
               child: Center(
                 child: Text(
                   emoji,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 17,
                     height: 1,
-                    color: Lalia.chrome,
+                    color: Look.of(context).chrome,
                   ),
                 ),
               ),

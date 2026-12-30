@@ -1048,6 +1048,8 @@ class _World {
       },
       'focus': _focus,
       'escape': () async {
+        // Escape goes to the window in front. Come back to this one first.
+        if (!screen.focused) await _focus();
         final closes = screen.held == null && screen.panel != Panel.closed;
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         screen.held == null ? screen.close() : screen.letGo();
@@ -2042,10 +2044,11 @@ void main() {
   testWidgets('a finger that holds the talk button leaves the bar alone', (
     tester,
   ) async {
+    await tester.runAsync(loadFontsForPictures);
     final core = StagedVoice();
-    final app = await pumpApp(tester, core: core, size: const Size(370, 720));
+    // A low window forces the bar to scroll with either set of fonts.
+    final app = await pumpApp(tester, core: core, size: const Size(370, 360));
     core.out.add(network(_chats));
-    // These words fill more than the bar may take, so it scrolls.
     app.dispatch(
       VoiceTold(
         viewOf((
@@ -2087,6 +2090,51 @@ void main() {
     await finger.up();
     await tester.pumpAndSettle();
   }, variant: onLinux);
+
+  testWidgets(
+    'coming back to Places keeps the keyboard there until Escape',
+    (tester) async {
+      final core = StagedVoice();
+      final app = await pumpApp(tester, core: core);
+      core.out.add(network(_chats));
+      final mira = Person('Mira', member: _mira);
+      app.dispatch(_audio(1, Mic.off, way: Way.speak, there: [mira]));
+      await tester.pumpAndSettle();
+      bool typing() => tester
+          .widget<TextField>(composer(_general))
+          .focusNode!
+          .hasPrimaryFocus;
+      expect(typing(), isTrue);
+      await tester.tap(byHint('Voice settings'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Places'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Places'));
+      await tester.pumpAndSettle();
+      final spot = byId(ident('voice-spot', _mira));
+      await tester.ensureVisible(spot);
+      await tester.pumpAndSettle();
+      await tester.tap(spot);
+      await tester.pumpAndSettle();
+
+      final window = tester.binding.handleAppLifecycleStateChanged;
+      window(AppLifecycleState.inactive);
+      await tester.pumpAndSettle();
+      window(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(spot, findsOneWidget, reason: 'Places stays open');
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      final move = core.done.whereType<PlacePerson>().single;
+      expect((move.member, move.degrees), (_mira, 5));
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(VoicePlaces), findsNothing);
+      expect(typing(), isTrue, reason: 'one can type again');
+    },
+    variant: onLinux,
+  );
 
   testWidgets('a click beside a dialog closes it while I talk', (tester) async {
     final core = StagedVoice();
@@ -2194,17 +2242,17 @@ void main() {
       host.platformBrightnessTestValue = brightness;
       tester.view.physicalSize = Size(width.toDouble(), 480);
       for (final (state, words, color) in [
-        (VoiceOutgoingDto.alone, 'Nobody else here', Lalia.text),
-        (VoiceOutgoingDto.noConnection, 'No connection', Lalia.warning),
-        (VoiceOutgoingDto.stopped, 'Sound stopped', Lalia.warning),
-        (VoiceOutgoingDto.sending, 'Sending', Lalia.accent),
+        (VoiceOutgoingDto.alone, 'Nobody else here', Look.standard.text),
+        (VoiceOutgoingDto.noConnection, 'No connection', Look.standard.warning),
+        (VoiceOutgoingDto.stopped, 'Sound stopped', Look.standard.warning),
+        (VoiceOutgoingDto.sending, 'Sending', Look.standard.accent),
       ]) {
         core.told.add(inVoice(_general, outgoing: state));
         await tester.pumpAndSettle();
         final line = find.textContaining(words);
         expect(tester.widget<Text>(line).style?.color, color);
         expect(byId('voice:leave').hitTestable(), findsOneWidget);
-        if (color == Lalia.warning) {
+        if (color == Look.standard.warning) {
           await tester.runAsync(
             () => picture(tester, 'mic-${state.name}-$width'),
           );

@@ -957,7 +957,7 @@ void main() {
       expect(tester.getSize(byId(_msg)).height, lineHeight);
       for (final part in ['[', 'Sam', ']']) {
         final text = tester.widget<Text>(textIn(_msg, part));
-        expect(text.style!.color, nickColor('discord:42'));
+        expect(text.style!.color, Look.standard.nickColor('discord:42'));
       }
       expect(find.textContaining(_source), findsNothing);
       expect(_readOnlyLabels(tester), contains('\u2068Sam\u2069 $_source'));

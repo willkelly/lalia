@@ -1,4 +1,5 @@
 """Run the same local trial on Linux, Windows and macOS after cargo fetch."""
+from collections import Counter
 import hashlib
 import json
 import os
@@ -8,9 +9,48 @@ import subprocess
 import sys
 import tempfile
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import clippy_new
+
+
+def check_clippy():
+    """The workspace check leaves the three extension features off."""
+    # Each build sees only part of the workspace list. Only the full
+    # check can tell whether a known finding has gone away.
+    known = Counter()
+    for line in clippy_new.KNOWN.read_text().splitlines():
+        count, lint, path = line.split()
+        if path.startswith("backend/api/"):
+            known[lint, path] = int(count)
+    for feature in ("installed-extensions", "desktop-extensions", "highlight-trial"):
+        # The installed launcher cannot link the API's test dependencies.
+        target = "--lib" if feature == "installed-extensions" else "--tests"
+        run = subprocess.run(
+            ["cargo", "clippy", "--offline", "--locked", "-p", "lalia-api", "--no-deps",
+             target, "--message-format=json", "--features", feature],
+            cwd=ROOT, stdout=subprocess.PIPE, text=True)
+        lines = run.stdout.splitlines()
+        if run.returncode:
+            print("\n".join(clippy_new.errors(lines)))
+            sys.exit(f"Clippy failed to check {feature}")
+        found = clippy_new.findings(lines)
+        if extra := found - known:
+            for line in lines:
+                message = json.loads(line).get("message") if line.startswith("{") else None
+                if isinstance(message, dict) and any(
+                    ((message["code"] or {}).get("code", "rustc"), span["file_name"]) in extra
+                    for span in message["spans"] if span["is_primary"]
+                ):
+                    print(message["rendered"])
+            sys.exit(f"New Clippy findings for {feature}:\n{clippy_new.text(extra)}")
+        print("CONTROL clippy", feature, sum(found.values()), flush=True)
+
 
 def main():
-    root = Path(__file__).resolve().parents[2]
+    if sys.platform == "linux":
+        check_clippy()
+    root = ROOT
     manifest = root / "experiments/highlights/Cargo.toml"
     locked = ["--offline", "--locked"]
     worker = ["--manifest-path", manifest, *locked]

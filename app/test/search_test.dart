@@ -11,7 +11,7 @@ import 'package:lalia/core/outside.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/search.dart';
 import 'package:lalia/ui/model.dart';
-import 'package:lalia/ui/theme.dart' show Lalia;
+import 'package:lalia/ui/theme.dart' show Look;
 
 import 'support/app.dart';
 
@@ -285,9 +285,9 @@ void main() {
       final named = <String>[];
       tester.widget<Text>(find.text(line)).textSpan!.visitChildren((s) {
         if (s.style?.fontWeight == FontWeight.w600) {
-          expect(s.style?.color, Lalia.accent);
+          expect(s.style?.color, Look.standard.accent);
           marked.add(s.toPlainText());
-        } else if (s.style?.color == Lalia.accent) {
+        } else if (s.style?.color == Look.standard.accent) {
           expect(s.style?.fontWeight, isNull);
           named.add(s.toPlainText());
         }

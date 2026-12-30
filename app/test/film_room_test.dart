@@ -2139,7 +2139,7 @@ void main() {
   });
 
   testWidgets('only a requested room takes the keys', (tester) async {
-    await loadFontsForPictures();
+    await tester.runAsync(loadFontsForPictures);
     final runner = FilmRunner();
     final core = _Core(runner.wrong);
     final store = await pumpApp(tester, core: core, player: runner);
@@ -2198,7 +2198,7 @@ void main() {
     'changing sound follows the room without pressing for all',
     (tester) async {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await loadFontsForPictures();
+      await tester.runAsync(loadFontsForPictures);
       var run = 0;
       await checkProperty(testCases: 16, (tc) async {
         final h = await _join(
@@ -2324,7 +2324,7 @@ void main() {
     'a fourth miss while starting again at half speed warns and plays on',
     (tester) async {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await loadFontsForPictures();
+      await tester.runAsync(loadFontsForPictures);
       await checkProperty(testCases: 1, (tc) async {
         final history = await _join(
           tester,
@@ -2351,7 +2351,7 @@ void main() {
     'the film of a room follows the others',
     (tester) async {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await loadFontsForPictures();
+      await tester.runAsync(loadFontsForPictures);
       final reached = <String>{};
       var run = 0;
       await checkProperty(testCases: 200, (tc) async {
@@ -2441,7 +2441,7 @@ void main() {
     'the buttons of my own film fit at every width',
     (tester) async {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await loadFontsForPictures();
+      await tester.runAsync(loadFontsForPictures);
       var run = 0;
       final lines = <bool>{};
       await checkProperty(testCases: 6, (tc) async {

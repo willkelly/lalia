@@ -38,6 +38,7 @@ class _TalkSettingState extends State<TalkSetting> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final store = widget.store;
     final talk = store.talk;
     return ListenableBuilder(
@@ -77,7 +78,7 @@ class _TalkSettingState extends State<TalkSetting> {
             if (talk.setupProblem case final reason?)
               Semantics(
                 liveRegion: true,
-                child: Text(reason, style: const TextStyle(color: Lalia.amber)),
+                child: Text(reason, style: TextStyle(color: look.amber)),
               ),
             if (talk.saving)
               const Text('Saving…')
@@ -136,7 +137,7 @@ class _TalkSettingState extends State<TalkSetting> {
               Text(
                 '$key can open your microphone in other apps too, for up to '
                 'two minutes. They no longer get $key.',
-                style: const TextStyle(fontSize: 13, color: Lalia.textDim),
+                style: TextStyle(fontSize: 13, color: look.textDim),
               ),
               if (_menu == AppMenuState.absent)
                 const Text('This also adds Lalia to your app menu.'),

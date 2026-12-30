@@ -144,7 +144,7 @@ class _SideColumnState extends State<SideColumn> {
         canRequestFocus: false,
         child: folded
             ? Material(
-                color: Lalia.side,
+                color: Look.of(context).side,
                 borderRadius: Lalia.tileCorners,
                 child: button,
               )
@@ -181,7 +181,7 @@ class _Side extends StatelessWidget {
     container: true,
     explicitChildNodes: true,
     child: Material(
-      color: Lalia.side,
+      color: Look.of(context).side,
       clipBehavior: Clip.antiAlias,
       borderRadius: Lalia.tileCorners,
       child: Padding(

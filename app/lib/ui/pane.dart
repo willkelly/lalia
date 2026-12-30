@@ -243,7 +243,7 @@ class DragLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Material(
-    color: Lalia.selected,
+    color: Look.of(context).selected,
     borderRadius: BorderRadius.circular(6),
     child: Center(
       widthFactor: 1,
@@ -261,12 +261,12 @@ String clock(int? ts, [CalendarOffset offset = deviceOffset]) {
   return shortClock(t);
 }
 
-Widget _dateDivider(String label) => Padding(
+Widget _dateDivider(BuildContext context, String label) => Padding(
   padding: const EdgeInsets.symmetric(vertical: 6),
   child: m.Row(
     mainAxisAlignment: MainAxisAlignment.center,
     children: [
-      const Expanded(child: Divider(height: 1, color: Lalia.divider)),
+      Expanded(child: Divider(height: 1, color: Look.of(context).divider)),
       Flexible(
         flex: 6,
         fit: FlexFit.loose,
@@ -278,14 +278,14 @@ Widget _dateDivider(String label) => Padding(
             style: Lalia.caseFor(
               (Lalia.privateFonts ? Lalia.tabular : Lalia.sans).copyWith(
                 fontSize: 12,
-                color: Lalia.soft,
+                color: Look.of(context).soft,
               ),
               label,
             ),
           ),
         ),
       ),
-      const Expanded(child: Divider(height: 1, color: Lalia.divider)),
+      Expanded(child: Divider(height: 1, color: Look.of(context).divider)),
     ],
   ),
 );
@@ -328,6 +328,7 @@ class PaneView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final id = chat;
     final active = s.activeChat == id;
@@ -357,12 +358,12 @@ class PaneView extends StatelessWidget {
         excludeFromSemantics: true,
         onTap: () => store.dispatch(FocusItem(id)),
         child: Container(
-          color: active ? Lalia.bg : Lalia.inactivePane,
+          color: active ? look.bg : look.inactivePane,
           // Keep the wrapper mounted when focus moves. A new parent would
           // disconnect the text box from an input method.
           foregroundDecoration: BoxDecoration(
             border: active && s.items.length > 1
-                ? const Border(left: BorderSide(color: Lalia.accent, width: 3))
+                ? Border(left: BorderSide(color: look.accent, width: 3))
                 : null,
           ),
           child: AtLeast(
@@ -398,7 +399,7 @@ class PaneView extends StatelessWidget {
                               : null)
                       case final words?)
                     ColoredBox(
-                      color: Lalia.panelRaised,
+                      color: look.panelRaised,
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 16,
@@ -477,7 +478,7 @@ class PaneView extends StatelessWidget {
                   if (!s.conv(id).atEnd)
                     SizedBox(
                       height: min(36 * scale, (box.maxHeight - header) / 3),
-                      child: _toLatest(s, id),
+                      child: _toLatest(context, s, id),
                     ),
                 ],
               ],
@@ -526,6 +527,7 @@ class PaneView extends StatelessWidget {
   // The peer publishes schedules separately from posts. Show the same
   // next event the agenda opens on, without inventing a transcript row.
   Widget _nextEvent(BuildContext context, String chat) {
+    final look = Look.of(context);
     final agenda = CalendarAgenda(chat, store.calendarTime);
     final rows = agenda.events(store.state.core);
     final first = agenda.firstLive(rows);
@@ -546,7 +548,7 @@ class PaneView extends StatelessWidget {
       use24Hour: MediaQuery.alwaysUse24HourFormatOf(context),
     );
     return ColoredBox(
-      color: Lalia.panelRaised,
+      color: look.panelRaised,
       child: m.Row(
         children: [
           Expanded(
@@ -563,11 +565,7 @@ class PaneView extends StatelessWidget {
                 ),
                 child: m.Row(
                   children: [
-                    const Glyph(
-                      Icons.event_outlined,
-                      size: 18,
-                      color: Lalia.accent,
-                    ),
+                    Glyph(Icons.event_outlined, size: 18, color: look.accent),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Column(
@@ -583,10 +581,7 @@ class PaneView extends StatelessWidget {
                             time,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: Lalia.soft,
-                            ),
+                            style: TextStyle(fontSize: 13, color: look.soft),
                           ),
                         ],
                       ),
@@ -598,7 +593,7 @@ class PaneView extends StatelessWidget {
           ),
           Hint.button(
             'Dismiss event reminder',
-            const Glyph(Icons.close, size: 16, color: Lalia.soft),
+            Glyph(Icons.close, size: 16, color: look.soft),
             () => store.dispatch(DismissEvent(row)),
           ),
         ],
@@ -615,6 +610,7 @@ class PaneView extends StatelessWidget {
     double height,
     bool touch,
   ) {
+    final look = Look.of(context);
     final chat = s.chat(id);
     final name = chat?.name ?? s.name(id) ?? id;
     final labelName = s.labelName(id, name);
@@ -756,7 +752,7 @@ class PaneView extends StatelessWidget {
         : encryptedChannel
         ? 'Encrypted channel'
         : 'Channel';
-    const detail = TextStyle(fontSize: 13, color: Lalia.dim);
+    final detail = TextStyle(fontSize: 13, color: look.dim);
     // Count Lalia members in public chats, never Discord participants.
     final members =
         (id == generalChannel.id ||
@@ -779,8 +775,8 @@ class PaneView extends StatelessWidget {
         ? presence?.label.toLowerCase() ?? ''
         : '$members $member${members == 1 ? '' : 's'}';
     final hintStyle = peerOnline
-        ? TextStyle(fontSize: titleSize, color: Lalia.online)
-        : const TextStyle(fontSize: 15, color: Lalia.chrome);
+        ? TextStyle(fontSize: titleSize, color: look.online)
+        : TextStyle(fontSize: 15, color: look.chrome);
     // Keep the whole count or status together. When space runs out the
     // name also speaks the details that no longer fit beside it.
     Widget title(double room, bool showKind, bool showHint) => m.Row(
@@ -801,7 +797,7 @@ class PaneView extends StatelessWidget {
               // A network header can be only one scaled log line high.
               height: 1.25,
               fontWeight: FontWeight.w700,
-              color: Lalia.chrome,
+              color: Look.of(context).chrome,
             ),
           ),
         ),
@@ -822,7 +818,7 @@ class PaneView extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!active) Marker(state: s, chat: id, filled: true),
-                if (active && s.silenced(id)) silencedMark,
+                if (active && s.silenced(id)) silencedMark(context),
                 if (stack.length > 1 && !folded)
                   Semantics(
                     label: '${at.item + 1} of ${stack.length} in stack',
@@ -838,8 +834,10 @@ class PaneView extends StatelessWidget {
                               height: 3,
                               decoration: BoxDecoration(
                                 color: i == at.item
-                                    ? (active ? Lalia.accent : Lalia.soft)
-                                    : Lalia.dialogLine,
+                                    ? (active
+                                          ? Look.of(context).accent
+                                          : Look.of(context).soft)
+                                    : Look.of(context).dialogLine,
                                 borderRadius: BorderRadius.circular(2),
                               ),
                             ),
@@ -855,7 +853,7 @@ class PaneView extends StatelessWidget {
                       semanticsLabel:
                           '${at.item + 1} of ${stack.length} in stack',
                       maxLines: 1,
-                      style: detail.copyWith(color: Lalia.chrome),
+                      style: detail.copyWith(color: Look.of(context).chrome),
                     ),
                   ),
               ],
@@ -877,9 +875,7 @@ class PaneView extends StatelessWidget {
           ),
       ],
     );
-    final rule = active && s.visibleItems.length > 1
-        ? Lalia.accent
-        : Lalia.line;
+    final rule = active && s.visibleItems.length > 1 ? look.accent : look.line;
     return Container(
       height: height,
       padding: EdgeInsets.symmetric(horizontal: compact ? 6 : 16),
@@ -893,20 +889,20 @@ class PaneView extends StatelessWidget {
               'Conversations',
               Icons.menu,
               const DrawerChanged(true),
-            ).button(target),
+            ).button(context, target),
           if (s.mentionReturn?.chat == id)
             action(
               'Back to Mentions',
               Icons.arrow_back,
               const OpenMentions(),
-            ).button(target),
+            ).button(context, target),
           if (!compact && s.numbers[id] != null) ...[
             Text(
               two(s.numbers[id]),
               style: Lalia.tabular.copyWith(
                 fontSize: 17,
                 fontWeight: FontWeight.w700,
-                color: Lalia.chrome,
+                color: look.chrome,
               ),
             ),
             const ExcludeSemantics(
@@ -1032,18 +1028,15 @@ class PaneView extends StatelessWidget {
                           ),
                         ),
                       ),
-                    for (final a in actions.take(count)) a.button(target),
+                    for (final a in actions.take(count))
+                      a.button(context, target),
                     if (overflow)
                       Semantics(
                         identifier: ident('pane-actions', id),
                         container: true,
                         child: Hint.menu(
                           'More actions for $labelName',
-                          const Glyph(
-                            Icons.more_vert,
-                            size: 18,
-                            color: Lalia.soft,
-                          ),
+                          Glyph(Icons.more_vert, size: 18, color: look.soft),
                           (icon) => PopupMenuButton<void>(
                             tooltip: '',
                             itemBuilder: (_) => [
@@ -1065,7 +1058,7 @@ class PaneView extends StatelessWidget {
                                   isLabelVisible: actions
                                       .skip(count)
                                       .any((a) => a.badge),
-                                  backgroundColor: Lalia.amber,
+                                  backgroundColor: look.amber,
                                   child: icon,
                                 ),
                               ),
@@ -1074,7 +1067,7 @@ class PaneView extends StatelessWidget {
                           customChild: true,
                         ),
                       ),
-                    if (trailingClose) close.button(target),
+                    if (trailingClose) close.button(context, target),
                   ],
                 );
               },
@@ -1107,7 +1100,8 @@ class PaneView extends StatelessWidget {
 
   /// The way to the newest line, in a strip of its own: over the list it would
   /// take presses meant for the lines. The strip comes and goes in one frame.
-  Widget _toLatest(UiState s, String id) {
+  Widget _toLatest(BuildContext context, UiState s, String id) {
+    final look = Look.of(context);
     final unread = s.badgeCount(id);
     final label = unread == 0
         ? 'Jump to latest'
@@ -1121,9 +1115,9 @@ class PaneView extends StatelessWidget {
         container: true,
         child: ActionChip(
           materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          label: Text(label, style: const TextStyle(color: Lalia.pillText)),
-          backgroundColor: Lalia.pill,
-          side: const BorderSide(color: Lalia.pillLine),
+          label: Text(label, style: TextStyle(color: look.pillText)),
+          backgroundColor: look.pill,
+          side: BorderSide(color: look.pillLine),
           shape: const StadiumBorder(),
           onPressed: () => store.dispatch(JumpToLatest(id)),
         ),
@@ -1132,11 +1126,12 @@ class PaneView extends StatelessWidget {
   }
 }
 
-Color _destinationColor(bool incoming, bool dm) => incoming
-    ? Lalia.soft
+Color _destinationColor(BuildContext context, bool incoming, bool dm) =>
+    incoming
+    ? Look.of(context).soft
     : dm
-    ? Lalia.dmNumber
-    : Lalia.accent;
+    ? Look.of(context).dmNumber
+    : Look.of(context).accent;
 
 /// A new name for the channel, at the place of its title.
 class _TitleField extends StatefulWidget {
@@ -1182,6 +1177,7 @@ class _TitleFieldState extends State<_TitleField> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final store = widget.store, title = widget.title;
     final pending = title.sent != null;
     void save() => store.dispatch(const SaveTitle());
@@ -1194,7 +1190,7 @@ class _TitleFieldState extends State<_TitleField> {
           padding: EdgeInsets.zero,
         );
     return ColoredBox(
-      color: Lalia.panelRaised,
+      color: look.panelRaised,
       child: m.Row(
         children: [
           const SizedBox(width: 16),
@@ -1205,11 +1201,11 @@ class _TitleFieldState extends State<_TitleField> {
                 focusNode: widget.focus,
                 controller: _text,
                 readOnly: pending,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 19,
                   height: 1.25,
                   fontWeight: FontWeight.w700,
-                  color: Lalia.chrome,
+                  color: look.chrome,
                 ),
                 decoration: const InputDecoration.collapsed(
                   hintText: 'Name of the channel',
@@ -1268,6 +1264,7 @@ class _FindBarState extends State<_FindBar> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final store = widget.store;
     final s = store.state;
     final chat = widget.chat;
@@ -1305,7 +1302,7 @@ class _FindBarState extends State<_FindBar> {
           padding: EdgeInsets.zero,
         );
     return ColoredBox(
-      color: Lalia.panelRaised,
+      color: look.panelRaised,
       child: m.Row(
         children: [
           if (!showLabel && further != null)
@@ -1365,7 +1362,7 @@ class _FindBarState extends State<_FindBar> {
                     : '${index + 1} of ${hits.length}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, color: Lalia.soft),
+                style: TextStyle(fontSize: 12, color: look.soft),
               ),
             ),
           if (showLabel && further != null)
@@ -1416,7 +1413,7 @@ class _SafeAudience extends StatelessWidget {
             alignment: Alignment.centerLeft,
             child: Text(
               label,
-              style: const TextStyle(fontSize: 13, color: Lalia.amber),
+              style: TextStyle(fontSize: 13, color: Look.of(context).amber),
             ),
           ),
         ),
@@ -1445,17 +1442,20 @@ class _HeaderAction {
       ? child
       : Semantics(identifier: identifier, container: true, child: child);
 
-  Widget button(double size) => _identified(
+  Widget button(BuildContext context, double size) => _identified(
     Hint.button(
       label,
       badge
-          ? Badge(backgroundColor: Lalia.amber, child: Glyph(icon, size: 18))
+          ? Badge(
+              backgroundColor: Look.of(context).amber,
+              child: Glyph(icon, size: 18),
+            )
           : Glyph(icon, size: 18),
       press,
       key: ValueKey('action:$label'),
       padding: EdgeInsets.zero,
       constraints: BoxConstraints.tight(Size.square(size)),
-      color: Lalia.soft,
+      color: Look.of(context).soft,
     ),
   );
 
@@ -1548,7 +1548,11 @@ class _StackDividerState extends State<StackDivider> {
             child: Container(
               height: StackDivider.height * lineScale(context),
               alignment: Alignment.center,
-              child: Container(height: 2, width: 32, color: Lalia.divider),
+              child: Container(
+                height: 2,
+                width: 32,
+                color: Look.of(context).divider,
+              ),
             ),
           ),
         ),

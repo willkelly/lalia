@@ -199,7 +199,7 @@ class TrialBar extends StatelessWidget {
       copy: file.bytes,
     );
     return Material(
-      color: Lalia.dialog,
+      color: Look.of(context).dialog,
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * .4,

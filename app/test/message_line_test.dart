@@ -191,10 +191,10 @@ void main() {
         if (label == clock(1)) {
           final ink = style.color!;
           expect(ink.a, .50);
-          for (final pane in const [
-            Lalia.activePane,
-            Lalia.inactivePane,
-            Lalia.panelRaised,
+          for (final pane in [
+            Look.standard.activePane,
+            Look.standard.inactivePane,
+            Look.standard.panelRaised,
           ]) {
             final painted = Color.alphaBlend(ink, pane);
             final contrast =
@@ -1145,7 +1145,7 @@ void main() {
       expect(unpainted(tester, nick), isFalse);
       expect(
         tester.widget<Text>(nick).style!.color,
-        own ? Lalia.accent : nickColor(theirs),
+        own ? Look.standard.accent : Look.standard.nickColor(theirs),
       );
       expect(byHint(e.key), findsNothing);
       expect(byHint(store.state.memberName(e.key)), findsWidgets);

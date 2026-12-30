@@ -321,6 +321,7 @@ mixin _Calendar on _PaneState {
     ExtensionDrawingDto drawing,
     ExtensionCalendarDto page,
   ) {
+    final look = Look.of(context);
     final save = widget.run.choices.dated?.save == true;
     final month = monthOf(
       DateTime.utc(page.year, page.month).millisecondsSinceEpoch,
@@ -396,9 +397,9 @@ mixin _Calendar on _PaneState {
           Text(_when(event.value, widget.pane.store.calendarOffset)),
           Text(_title(event), style: Theme.of(context).textTheme.titleSmall),
           if (event.damaged)
-            const Text(
+            Text(
               "One version of this event can't be read here.",
-              style: TextStyle(color: Lalia.dim),
+              style: TextStyle(color: look.dim),
             ),
           for (final (index, value) in event.value.fields.indexed)
             if (index != 0 && value.isNotEmpty)
@@ -407,7 +408,7 @@ mixin _Calendar on _PaneState {
               ),
           Text(
             'By ${event.author.replaceAll(labelControls, '�')}',
-            style: const TextStyle(color: Lalia.dim),
+            style: TextStyle(color: look.dim),
           ),
           if (save)
             ..._eventActions(
@@ -426,12 +427,12 @@ mixin _Calendar on _PaneState {
                 : page.moreUnreadable
                 ? "More than ${page.unreadable.length} events can't be read here."
                 : "${page.unreadable.length} events can't be read here.",
-            style: const TextStyle(color: Lalia.dim),
+            style: TextStyle(color: look.dim),
           ),
           for (final item in page.unreadable) ...[
             Text(
               'By ${item.author.replaceAll(labelControls, '�')}',
-              style: const TextStyle(color: Lalia.dim),
+              style: TextStyle(color: look.dim),
             ),
             if (save)
               ..._eventActions(

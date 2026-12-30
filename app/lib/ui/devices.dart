@@ -40,15 +40,17 @@ class DevicesBar extends StatelessWidget {
     final state = devices?.state.value;
     final listed = store.state.dialog is NetworkSetupDialog;
     if (store.state.core.networkReadOnly ?? state?.gone case final reason?) {
-      return noticeBar([
+      return noticeBar(context, [
         Text(reason),
         FilledButton(onPressed: scope.signIn, child: const Text(signInAgain)),
       ]);
     }
     if (devices == null || state == null || listed) return const SizedBox();
-    if (state.job case final job?) return noticeBar([_Job(devices, job)]);
+    if (state.job case final job?) {
+      return noticeBar(context, [_Job(devices, job)]);
+    }
     if (store.state.noLongerAdmin) {
-      return noticeBar([
+      return noticeBar(context, [
         const Text('You are no longer an admin.'),
         TextButton(
           onPressed: () =>
@@ -63,7 +65,7 @@ class DevicesBar extends StatelessWidget {
     if (notice == null && waiting == null) {
       final line = state.channelNotice(core.firstSync);
       if (line == null) return const SizedBox();
-      return noticeBar([
+      return noticeBar(context, [
         Text(line),
         TextButton(
           onPressed: devices.channelsLater,
@@ -74,7 +76,7 @@ class DevicesBar extends StatelessWidget {
     final asks = state.questions
         .where((d) => !state.later.contains(d.id))
         .firstOrNull;
-    return noticeBar([
+    return noticeBar(context, [
       Text(notice ?? waiting!),
       if (asks != null) ...[
         const Text(
@@ -94,10 +96,10 @@ class DevicesBar extends StatelessWidget {
 }
 
 /// A line above the chats.
-Widget noticeBar(List<Widget> children) => SizedBox(
+Widget noticeBar(BuildContext context, List<Widget> children) => SizedBox(
   width: double.infinity,
   child: Material(
-    color: Lalia.panelRaised,
+    color: Look.of(context).panelRaised,
     child: SafeArea(
       bottom: false,
       child: Padding(
@@ -159,7 +161,7 @@ class PersonActs extends StatelessWidget {
           if (its != null)
             Text(
               '${its.code} · ${its.confirmed ? 'Confirmed' : 'Not confirmed'}',
-              style: const TextStyle(color: Lalia.textDim),
+              style: TextStyle(color: Look.of(context).textDim),
             ),
           for (final act in acts) _button(devices, act, about),
         ],
@@ -239,7 +241,7 @@ class DeviceList extends StatelessWidget {
                 NetworkDevice(:final approvedBy?) =>
                   'Confirmed by ${codes[approvedBy] ?? 'a removed device'}',
                 _ => 'Confirmed: your first device',
-              }, style: const TextStyle(color: Lalia.textDim)),
+              }, style: TextStyle(color: Look.of(context).textDim)),
               if (free)
                 Wrap(
                   spacing: Lalia.pad,

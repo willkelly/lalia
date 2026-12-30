@@ -209,6 +209,7 @@ class _MentionsState extends State<Mentions> {
   );
 
   Widget _message(chat.Row row, GlobalKey key, {required bool first}) {
+    final look = Look.of(context);
     final store = widget.store;
     final state = store.state;
     final pieces = store.excerpt(row);
@@ -224,7 +225,7 @@ class _MentionsState extends State<Mentions> {
       padding: const EdgeInsets.only(bottom: 6),
       child: Material(
         key: key,
-        color: Lalia.accentTint,
+        color: look.accentTint,
         borderRadius: BorderRadius.circular(Lalia.radius),
         child: Semantics(
           identifier: ident('mention-message', row.chat, row.eventId ?? row.id),
@@ -248,15 +249,12 @@ class _MentionsState extends State<Mentions> {
                       children: [
                         Text(
                           reason,
-                          style: const TextStyle(
-                            color: Lalia.accent,
+                          style: TextStyle(
+                            color: look.accent,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        Text(
-                          when,
-                          style: const TextStyle(color: Lalia.textDim),
-                        ),
+                        Text(when, style: TextStyle(color: look.textDim)),
                       ],
                     ),
                     Text(who, maxLines: 2, overflow: TextOverflow.ellipsis),
@@ -268,7 +266,7 @@ class _MentionsState extends State<Mentions> {
                               TextSpan(
                                 text: p.text,
                                 style: TextStyle(
-                                  color: p.named ? Lalia.accent : null,
+                                  color: p.named ? look.accent : null,
                                   fontWeight: p.mine ? FontWeight.bold : null,
                                 ),
                               ),

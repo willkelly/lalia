@@ -14,8 +14,9 @@ The handwritten components here also serve as compatibility fixtures.
 
 From the repository root use Rust 1.98.1, Python 3.11+ and on Linux the
 libraries in `manifest.scm`. Windows needs Visual Studio with C++; macOS
-needs Xcode. Use `python` for `python3` on Windows. The script selects
-bundled SQLite and leaves out libfido2 on Windows and macOS.
+needs Xcode. Use `python` for `python3` on Windows. The core bundles
+SQLite on all three systems: Ubuntu 24.04's SQLite is too old for the
+store. The script leaves out libfido2 on Windows and macOS.
 
 ```sh
 cargo fetch --locked
@@ -23,8 +24,12 @@ cargo fetch --locked --manifest-path experiments/highlights/Cargo.toml
 python3 -B experiments/highlights/check.py
 ```
 
-On Linux the script requires OpenSSH `ssh-keygen` for the disposable
-author. The script builds the worker in its own workspace. It supplies the
+On Linux the script uses OpenSSH `ssh-keygen` for the disposable author.
+It also needs Clippy to check the installed launcher, passive host and
+trial API separately against `tools/clippy-known.txt`. A new finding
+stops the run before the worker tests.
+
+The script builds the worker in its own workspace. It supplies the
 absolute worker path to the API tests via `LALIA_HIGHLIGHT_WORKER`. The tests run
 the two `highlight.wit` components `friends.wat` (highlight the substring
 `film`) and `quiet.wat` (suppress direct mentions) on a disposable network.

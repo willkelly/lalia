@@ -110,7 +110,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           key: ValueKey(run++),
-          theme: Lalia.theme(),
+          theme: Look.standard.theme(),
           home: Material(
             child: Align(
               alignment: Alignment.centerLeft,
@@ -181,7 +181,7 @@ void main() {
           final leading = rectOf(tester, shortcut);
           expect(
             tester.widget<Text>(shortcut).style!.color,
-            c.isDm ? Lalia.dmNumber : isNot(Lalia.dmNumber),
+            c.isDm ? Look.standard.dmNumber : isNot(Look.standard.dmNumber),
             reason: because,
           );
           final nameBox = rectOf(tester, textIn(id, name));
@@ -543,7 +543,7 @@ void main() {
             w is Container &&
             w.decoration ==
                 BoxDecoration(
-                  color: Lalia.accent,
+                  color: Look.standard.accent,
                   borderRadius: BorderRadius.circular(Lalia.radius),
                 ),
       ),

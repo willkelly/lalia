@@ -25,6 +25,7 @@ class FilesSection extends StatelessWidget {
     int fresh = 0,
     VoidCallback? onTap,
   }) {
+    final look = Look.of(context);
     final selected = key != null && key == _s.activeChat;
     return _RowBox(
       identifier: id,
@@ -60,18 +61,18 @@ class FilesSection extends StatelessWidget {
             name,
             _type(
               15,
-              Lalia.text,
+              look.text,
               weight: fresh > 0 || selected ? FontWeight.w600 : null,
             ),
           ),
         ),
         if (followed)
-          const Padding(
+          Padding(
             padding: EdgeInsets.only(left: 6),
             child: Hint(
               'You follow this folder',
               excludeFromSemantics: true,
-              child: Glyph(Icons.sync, size: 15, color: Lalia.aqua),
+              child: Glyph(Icons.sync, size: 15, color: look.aqua),
             ),
           ),
         if (fresh > 0)
@@ -91,7 +92,7 @@ class FilesSection extends StatelessWidget {
     key,
     name,
     key: key,
-    mark: Glyph(icon, size: 17, color: Lalia.soft),
+    mark: Glyph(icon, size: 17, color: Look.of(context).soft),
     fresh: fresh,
   );
 
@@ -109,13 +110,17 @@ class FilesSection extends StatelessWidget {
     );
   }
 
-  Widget _label(String text) => Padding(
+  Widget _label(BuildContext context, String text) => Padding(
     padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
-    child: Semantics(header: true, child: _Line(text, _type(13, Lalia.dim))),
+    child: Semantics(
+      header: true,
+      child: _Line(text, _type(13, Look.of(context).dim)),
+    ),
   );
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final files = _s.files, folders = files.told.shared;
     final fresh = files.told.newFiles, folded = files.isFolded;
     final friends = folders.where((folder) => !folder.mine);
@@ -155,7 +160,7 @@ class FilesSection extends StatelessWidget {
                 child: Glyph(
                   folded ? Icons.chevron_right : Icons.expand_more,
                   size: 16,
-                  color: Lalia.textDim,
+                  color: look.textDim,
                 ),
               ),
             ],
@@ -170,7 +175,7 @@ class FilesSection extends StatelessWidget {
             'On this computer',
             Icons.desktop_windows_outlined,
           ),
-          if (friends.isNotEmpty) _label('Shared by friends'),
+          if (friends.isNotEmpty) _label(context, 'Shared by friends'),
           for (final folder in friends)
             if (!gathered.contains(folder)) _folder(context, folder),
           for (final MapEntry(key: person, value: theirs) in people.entries)
@@ -187,7 +192,7 @@ class FilesSection extends StatelessWidget {
                 ),
               ),
             ),
-          if (own.isNotEmpty) _label('Shared by you'),
+          if (own.isNotEmpty) _label(context, 'Shared by you'),
           for (final folder in own) _folder(context, folder),
           if (files.can.share)
             Pressable(
@@ -208,7 +213,7 @@ class FilesSection extends StatelessWidget {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: _Line('Share a folder…', _type(14, Lalia.soft)),
+                      child: _Line('Share a folder…', _type(14, look.soft)),
                     ),
                   ],
                 ),
@@ -232,13 +237,14 @@ class PersonMark extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final size = 20 * iconScale(context);
     return Container(
       width: size,
       height: size,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: Lalia.nick(name, local: local),
+        color: look.nick(name, local: local),
         shape: BoxShape.circle,
       ),
       child: ExcludeSemantics(
@@ -249,7 +255,7 @@ class PersonMark extends StatelessWidget {
             fontSize: 11.5 * iconScale(context),
             height: 1,
             fontWeight: FontWeight.w700,
-            color: Lalia.background,
+            color: look.background,
           ),
         ),
       ),

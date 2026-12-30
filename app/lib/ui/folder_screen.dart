@@ -15,8 +15,6 @@ import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
 
-const _detail = TextStyle(color: Lalia.soft, fontSize: 13);
-const _heading = TextStyle(color: Lalia.chrome, fontWeight: FontWeight.w600);
 const _skips =
     'Skips dotfiles, hidden folders and their contents, symbolic '
     'links, special files and unsafe names.';
@@ -61,13 +59,16 @@ String _estimate(int seconds) {
   return 'About ${(seconds / 3600).round()} hr left';
 }
 
-Widget _notice(String text, {bool problem = false}) => Semantics(
-  liveRegion: true,
-  child: Text(
-    text,
-    style: _detail.copyWith(color: problem ? Lalia.amber : Lalia.accent),
-  ),
-);
+Widget _notice(BuildContext context, String text, {bool problem = false}) =>
+    Semantics(
+      liveRegion: true,
+      child: Text(
+        text,
+        style: Look.of(context).detail.copyWith(
+          color: problem ? Look.of(context).amber : Look.of(context).accent,
+        ),
+      ),
+    );
 
 class FolderScreen extends StatelessWidget {
   const FolderScreen({super.key, required this.store, required this.dialog});
@@ -102,7 +103,8 @@ class FolderScreen extends StatelessWidget {
     );
   }
 
-  Widget get breadcrumbs {
+  Widget breadcrumbs(BuildContext context) {
+    final look = Look.of(context);
     final share = dialog.target!;
     final ancestors = <FolderDialog>[];
     for (var up = dialog.parent; up != null; up = up.parent) {
@@ -120,7 +122,7 @@ class FolderScreen extends StatelessWidget {
         children: [
           _go('Shared folders', FolderPanel.home),
           for (final up in ancestors.reversed) ...[
-            const Text('/', style: _detail),
+            Text('/', style: look.detail),
             _act(
               name(up),
               FolderBrowse(
@@ -131,8 +133,11 @@ class FolderScreen extends StatelessWidget {
               ),
             ),
           ],
-          const Text('/  ', style: _detail),
-          Semantics(header: true, child: Text(name(dialog), style: _heading)),
+          Text('/  ', style: look.detail),
+          Semantics(
+            header: true,
+            child: Text(name(dialog), style: look.heading),
+          ),
         ],
       ),
     );
@@ -173,15 +178,16 @@ class FolderScreen extends StatelessWidget {
 
   Widget get _back => _go('All shared folders', FolderPanel.home);
 
-  Widget get _downloadInfo => Text(
+  Widget _downloadInfo(BuildContext context) => Text(
     [
       _isolate(view.destination ?? '~/Downloads/Lalia'),
       if (view.freeBytes case final bytes?) '${_bytes(bytes)} free',
     ].join(' · '),
-    style: _detail,
+    style: Look.of(context).detail,
   );
 
   Widget _check(
+    BuildContext context,
     String id,
     String label,
     bool value,
@@ -195,32 +201,38 @@ class FolderScreen extends StatelessWidget {
       contentPadding: EdgeInsets.zero,
       controlAffinity: ListTileControlAffinity.leading,
       title: Text(label, semanticsLabel: semanticLabel),
-      subtitle: detail == null ? null : Text(detail, style: _detail),
+      subtitle: detail == null
+          ? null
+          : Text(detail, style: Look.of(context).detail),
       value: value,
       onChanged: waiting ? null : (_) => store.dispatch(event),
     ),
   );
 
-  List<Widget> _source(FolderShare share) => [
-    Text(_owner(share.sender), style: _detail),
+  List<Widget> _source(BuildContext context, FolderShare share) => [
+    Text(_owner(share.sender), style: Look.of(context).detail),
     if (share.sender != state.core.localEndpoint && share.autoPublish)
-      _notice('Updates published without review'),
+      _notice(context, 'Updates published without review'),
   ];
 
-  Widget _summary(FolderShare share) => Column(
+  Widget _summary(BuildContext context, FolderShare share) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      Text(_isolate(share.name ?? 'Shared folder'), style: _heading),
-      ..._source(share),
+      Text(
+        _isolate(share.name ?? 'Shared folder'),
+        style: Look.of(context).heading,
+      ),
+      ..._source(context, share),
       Text(
         '${_size(share.count, share.bytes)} · ${share.online ? 'Online' : 'Offline'}',
-        style: _detail,
+        style: Look.of(context).detail,
       ),
     ],
   );
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final panel = dialog.panel;
     final problem = state.folderError ?? view.problem;
     if (panel == FolderPanel.downloads) {
@@ -234,7 +246,7 @@ class FolderScreen extends StatelessWidget {
         hint: pathHint('downloads'),
         alternative: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
-          children: [if (!dialog.fromSettings) _back, _downloadInfo],
+          children: [if (!dialog.fromSettings) _back, _downloadInfo(context)],
         ),
         about: 'Choose where to save new downloads on this device.',
         shown: 'Save to',
@@ -261,7 +273,7 @@ class FolderScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _back,
-            if (dialog.target case final share?) _summary(share),
+            if (dialog.target case final share?) _summary(context, share),
           ],
         ),
         about: choose
@@ -280,10 +292,11 @@ class FolderScreen extends StatelessWidget {
     final page = dialog.pageIn(view);
     final batch = state.folderBatch;
     final notices = [
-      if (problem != null) _notice(problem, problem: true),
-      if (waiting && batch == null) _notice('Working…'),
+      if (problem != null) _notice(context, problem, problem: true),
+      if (waiting && batch == null) _notice(context, 'Working…'),
       if (view.save case final save? when batch == null) ...[
         _notice(
+          context,
           'Downloading ${_isolate(save.name)} · ${save.done} of ${_files(save.count)}',
         ),
         LinearProgressIndicator(
@@ -293,21 +306,21 @@ class FolderScreen extends StatelessWidget {
       ],
     ];
     if (page != null) {
-      return _browse(dialog.target!, page, notices);
+      return _browse(context, dialog.target!, page, notices);
     }
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: Lalia.gap,
       children: [
-        if (panel == FolderPanel.review) const Text(_scope, style: _heading),
+        if (panel == FolderPanel.review) Text(_scope, style: look.heading),
         ...notices,
         ...switch (panel) {
-          FolderPanel.home => _home(),
-          FolderPanel.scan => [if (view.busy) ..._scanning()],
-          FolderPanel.review => _review(view.review!),
+          FolderPanel.home => _home(context),
+          FolderPanel.scan => [if (view.busy) ..._scanning(context)],
+          FolderPanel.review => _review(context, view.review!),
           FolderPanel.browse => [],
           FolderPanel.stop => [
-            _summary(dialog.target!),
+            _summary(context, dialog.target!),
             const Text('$_stop Your original files stay on this device.'),
             Wrap(
               spacing: Lalia.gap,
@@ -324,9 +337,9 @@ class FolderScreen extends StatelessWidget {
           FolderPanel.rebind => [
             Text(
               _title(dialog.target!.name!, dialog.rebind!.prefix),
-              style: _heading,
+              style: look.heading,
             ),
-            Text(_owner(dialog.rebind!.sender), style: _detail),
+            Text(_owner(dialog.rebind!.sender), style: look.detail),
             const Text(
               'The original folder was replaced or moved. Resume syncing '
               'with the folder now at this path?',
@@ -334,6 +347,7 @@ class FolderScreen extends StatelessWidget {
             Text('“${_isolate(dialog.path)}”', style: Lalia.mono),
             if (dialog.replacementEmpty == true) ...[
               _notice(
+                context,
                 'This folder is empty. Check that the correct drive is connected.',
                 problem: true,
               ),
@@ -356,12 +370,12 @@ class FolderScreen extends StatelessWidget {
             ),
           ],
           FolderPanel.save => [
-            _summary(dialog.target!),
+            _summary(context, dialog.target!),
             const Text(
               'Download all listed files and create a new directory at:',
             ),
             Text('“${_isolate(dialog.path)}”', style: Lalia.mono),
-            const Text('Nothing will be overwritten.', style: _detail),
+            Text('Nothing will be overwritten.', style: look.detail),
             Wrap(
               spacing: Lalia.gap,
               children: [
@@ -407,10 +421,10 @@ class FolderScreen extends StatelessWidget {
                 const Divider(),
                 Semantics(
                   header: true,
-                  child: const Text('Individual downloads', style: _heading),
+                  child: Text('Individual downloads', style: look.heading),
                 ),
               ],
-              Text(_owner(file.sender), style: _detail),
+              Text(_owner(file.sender), style: look.detail),
               FileCard(store: store, file: file, listed: true),
             ],
           );
@@ -431,11 +445,12 @@ class FolderScreen extends StatelessWidget {
     );
   }
 
-  List<Widget> _scanning() {
+  List<Widget> _scanning(BuildContext context) {
+    final look = Look.of(context);
     final scan = view.scan;
     final cancel = _act('Cancel scan', const FolderCancel());
     if (scan == null) {
-      return [_notice('Scanning this device for changes…'), cancel];
+      return [_notice(context, 'Scanning this device for changes…'), cancel];
     }
     final preparing = scan.phase == FolderScanPhase.measure;
     final phase = switch (scan.phase) {
@@ -463,11 +478,11 @@ class FolderScreen extends StatelessWidget {
             child: Text(
               preparing ? '$phase · ${(100 * scan.fraction).floor()}%' : phase,
               semanticsLabel: phase,
-              style: _heading,
+              style: look.heading,
             ),
           ),
           if (scan.seconds case final seconds? when preparing)
-            Text(_estimate(seconds), style: _detail),
+            Text(_estimate(seconds), style: look.detail),
         ],
       ),
       LinearProgressIndicator(
@@ -489,14 +504,15 @@ class FolderScreen extends StatelessWidget {
         child: Text(
           _isolate(short),
           semanticsLabel: _isolate(location),
-          style: _detail,
+          style: look.detail,
         ),
       ),
       cancel,
     ];
   }
 
-  List<Widget> _home() {
+  List<Widget> _home(BuildContext context) {
+    final look = Look.of(context);
     final mine = state.myFolder;
     final others = state.liveFolders.where(
       (share) => share.sender != state.core.localEndpoint,
@@ -504,14 +520,15 @@ class FolderScreen extends StatelessWidget {
     return [
       if (others.isNotEmpty)
         for (final share in others) ...[
-          _folderRow(share),
-          if (share.autoPublish) _notice('Updates published without review'),
+          _folderRow(context, share),
+          if (share.autoPublish)
+            _notice(context, 'Updates published without review'),
           const Divider(height: 1),
         ],
       if (others.isEmpty && mine == null)
-        const Text('No other folders available now.', style: _detail),
+        Text('No other folders available now.', style: look.detail),
       if (view.busy)
-        ..._scanning()
+        ..._scanning(context)
       else if (view.review case final review?)
         Wrap(
           spacing: Lalia.gap,
@@ -519,17 +536,19 @@ class FolderScreen extends StatelessWidget {
           children: [
             _go('Review changes', FolderPanel.review, primary: true),
             _notice(
+              context,
               '${review.added} added · ${review.changed} changed · ${review.removed} removed',
             ),
           ],
         ),
       if (mine != null) ...[
-        _folderRow(mine),
-        Text(_connected, style: _detail),
-        const Text(_audience, style: _detail),
+        _folderRow(context, mine),
+        Text(_connected, style: look.detail),
+        Text(_audience, style: look.detail),
         if (view.supportsSync &&
             (view.autoPublish || !view.busy && view.review == null))
           _check(
+            context,
             'folder-auto-publish',
             _auto,
             view.autoPublish,
@@ -551,29 +570,27 @@ class FolderScreen extends StatelessWidget {
       ],
       if (view.supportsSync && view.follows.isNotEmpty) ...[
         const Divider(),
-        Semantics(
-          header: true,
-          child: const Text('Following', style: _heading),
-        ),
+        Semantics(header: true, child: Text('Following', style: look.heading)),
         if (view.canRestoreFolder ||
             view.follows.any((f) => f.removedFolders.isNotEmpty))
-          const Text(
+          Text(
             'Removing a file or subfolder only affects this device. '
             'Removed subfolders skip new files too.',
-            style: _detail,
+            style: look.detail,
           )
         else if (view.follows.any((f) => f.removed != null))
-          const Text(
+          Text(
             'Removing a file here only affects this device. It stays removed '
             'until you get it again. Other files keep syncing.',
-            style: _detail,
+            style: look.detail,
           ),
-        for (final follow in view.follows) ..._subscription(follow),
+        for (final follow in view.follows) ..._subscription(context, follow),
       ],
     ];
   }
 
-  List<Widget> _subscription(FolderSubscription follow) {
+  List<Widget> _subscription(BuildContext context, FolderSubscription follow) {
+    final look = Look.of(context);
     final sender = follow.sender;
     final name = follow.name;
     final prefix = follow.prefix;
@@ -591,14 +608,14 @@ class FolderScreen extends StatelessWidget {
         control(id, label, FolderAct(dialog, view, action));
 
     return [
-      Text(title, style: _heading),
-      Text(owner, style: _detail),
-      Text(_isolate(follow.path), style: _detail),
+      Text(title, style: look.heading),
+      Text(owner, style: look.detail),
+      Text(_isolate(follow.path), style: look.detail),
       Wrap(
         spacing: Lalia.gap,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          _syncStatus(follow),
+          _syncStatus(context, follow),
           if (state.retrySource(follow) case final share?) ...[
             button(
               'folder-retry',
@@ -628,13 +645,13 @@ class FolderScreen extends StatelessWidget {
       if (follow.removedCount > 0) ...[
         Semantics(
           header: true,
-          child: const Text('Removed here', style: _heading),
+          child: Text('Removed here', style: look.heading),
         ),
         if (follow.removedFolders.isNotEmpty)
-          const Text(
+          Text(
             'Restoring one or all files won’t resume folder sync. Getting a '
             'folder again restores its available files and syncs new files too.',
-            style: _detail,
+            style: look.detail,
           ),
         if (source != null && follow.canRestoreAll)
           button(
@@ -644,6 +661,7 @@ class FolderScreen extends StatelessWidget {
           ),
         if (follow.removedCount > removedPageSize)
           _pager(
+            context,
             dialog.removedOffset(follow),
             follow.removedCount,
             removedPageSize,
@@ -701,7 +719,7 @@ class FolderScreen extends StatelessWidget {
               else
                 Text(
                   file.available ? 'Available' : 'Unavailable',
-                  style: _detail,
+                  style: look.detail,
                 ),
             ],
           ),
@@ -709,7 +727,12 @@ class FolderScreen extends StatelessWidget {
     ];
   }
 
-  Widget _folderRow(FolderShare share, [FolderEntry? entry]) {
+  Widget _folderRow(
+    BuildContext context,
+    FolderShare share, [
+    FolderEntry? entry,
+  ]) {
+    final look = Look.of(context);
     final prefix = entry?.path ?? '';
     final name = _isolate(
       entry == null ? share.name ?? 'Shared folder' : prefix.split('/').last,
@@ -737,19 +760,15 @@ class FolderScreen extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: Row(
                   children: [
-                    const Glyph(
-                      Icons.folder_outlined,
-                      color: Lalia.accent,
-                      size: 19,
-                    ),
+                    Glyph(Icons.folder_outlined, color: look.accent, size: 19),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Wrap(
                         spacing: 12,
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Text(name, style: _heading),
-                          Text(details, style: _detail),
+                          Text(name, style: look.heading),
+                          Text(details, style: look.detail),
                         ],
                       ),
                     ),
@@ -767,7 +786,12 @@ class FolderScreen extends StatelessWidget {
     );
   }
 
-  Widget _pages(FolderSlice page, FolderAction Function(int) request) => _pager(
+  Widget _pages(
+    BuildContext context,
+    FolderSlice page,
+    FolderAction Function(int) request,
+  ) => _pager(
+    context,
     page.offset,
     page.total,
     folderPageSize,
@@ -775,6 +799,7 @@ class FolderScreen extends StatelessWidget {
   );
 
   Widget _pager(
+    BuildContext context,
     int start,
     int total,
     int size,
@@ -788,77 +813,87 @@ class FolderScreen extends StatelessWidget {
       children: [
         if (start > size) _button('First', request(0)),
         if (start > 0) _button('Previous', request(start - size)),
-        _notice(total == 0 ? 'No entries' : '${start + 1}–$end of $total'),
+        _notice(
+          context,
+          total == 0 ? 'No entries' : '${start + 1}–$end of $total',
+        ),
         if (end < total) _button('Next', request(end)),
         if (end < last) _button('Last', request(last)),
       ],
     );
   }
 
-  List<Widget> _review(FolderReview review) => [
-    _back,
-    Text(_isolate(review.name), style: _heading),
-    Text('${_size(review.count, review.bytes)} · ${review.skipped} skipped'),
-    const Text(_skips, style: _detail),
-    Text(_connected, style: _heading),
-    const Text('$_audience $_stop', style: _detail),
-    const Text(
-      'This device remembers the approved folder and rescans on startup.',
-      style: _detail,
-    ),
-    if (view.supportsSync)
-      _check(
-        'folder-review-auto-publish',
-        _auto,
-        dialog.autoPublish,
-        FolderReviewChoice(dialog, !dialog.autoPublish),
-        detail: _autoDetail,
+  List<Widget> _review(BuildContext context, FolderReview review) {
+    final look = Look.of(context);
+    return [
+      _back,
+      Text(_isolate(review.name), style: look.heading),
+      Text('${_size(review.count, review.bytes)} · ${review.skipped} skipped'),
+      Text(_skips, style: look.detail),
+      Text(_connected, style: look.heading),
+      Text('$_audience $_stop', style: look.detail),
+      Text(
+        'This device remembers the approved folder and rescans on startup.',
+        style: look.detail,
       ),
-    const Divider(),
-    Text(
-      '${review.added} added · ${review.changed} changed · ${review.removed} removed · '
-      '${review.count - review.added - review.changed} unchanged',
-      style: _heading,
-    ),
-    _pages(review, (offset) => FolderReviewPage(review.id, offset)),
-    for (final entry in review.entries)
+      if (view.supportsSync)
+        _check(
+          context,
+          'folder-review-auto-publish',
+          _auto,
+          dialog.autoPublish,
+          FolderReviewChoice(dialog, !dialog.autoPublish),
+          detail: _autoDetail,
+        ),
+      const Divider(),
+      Text(
+        '${review.added} added · ${review.changed} changed · ${review.removed} removed · '
+        '${review.count - review.added - review.changed} unchanged',
+        style: look.heading,
+      ),
+      _pages(context, review, (offset) => FolderReviewPage(review.id, offset)),
+      for (final entry in review.entries)
+        Wrap(
+          spacing: Lalia.gap,
+          children: [
+            Text(
+              '${entry.change.name} · ${_bytes(entry.size)}',
+              style: look.detail.copyWith(
+                color: switch (entry.change) {
+                  FolderChange.added => look.accent,
+                  FolderChange.changed => look.amber,
+                  FolderChange.removed => look.danger,
+                  FolderChange.unchanged => look.soft,
+                },
+              ),
+            ),
+            Text(
+              _isolate(entry.path),
+              style: Lalia.mono.copyWith(fontSize: 13),
+            ),
+          ],
+        ),
+      const Divider(),
+      if (review.total > folderPageSize)
+        Text('Approval covers all pages.', style: look.detail),
       Wrap(
         spacing: Lalia.gap,
         children: [
-          Text(
-            '${entry.change.name} · ${_bytes(entry.size)}',
-            style: _detail.copyWith(
-              color: switch (entry.change) {
-                FolderChange.added => Lalia.accent,
-                FolderChange.changed => Lalia.amber,
-                FolderChange.removed => Lalia.danger,
-                FolderChange.unchanged => Lalia.soft,
-              },
-            ),
+          _act('Cancel review', const FolderCancel()),
+          _act(
+            state.myFolder == null
+                ? 'Share folder with network'
+                : 'Share reviewed changes',
+            FolderConfirm(review.id, autoPublish: dialog.autoPublish),
+            primary: true,
           ),
-          Text(_isolate(entry.path), style: Lalia.mono.copyWith(fontSize: 13)),
         ],
       ),
-    const Divider(),
-    if (review.total > folderPageSize)
-      const Text('Approval covers all pages.', style: _detail),
-    Wrap(
-      spacing: Lalia.gap,
-      children: [
-        _act('Cancel review', const FolderCancel()),
-        _act(
-          state.myFolder == null
-              ? 'Share folder with network'
-              : 'Share reviewed changes',
-          FolderConfirm(review.id, autoPublish: dialog.autoPublish),
-          primary: true,
-        ),
-      ],
-    ),
-  ];
+    ];
+  }
 
-  Widget _syncStatus(FolderSubscription follow) =>
-      _notice(switch (follow.status) {
+  Widget _syncStatus(BuildContext context, FolderSubscription follow) =>
+      _notice(context, switch (follow.status) {
         FolderSync.waiting => 'Waiting for source',
         FolderSync.syncing => 'Syncing…',
         FolderSync.current => 'Up to date',
@@ -896,7 +931,12 @@ class FolderScreen extends StatelessWidget {
     );
   }
 
-  Widget _browse(FolderShare share, FolderPage page, List<Widget> notices) {
+  Widget _browse(
+    BuildContext context,
+    FolderShare share,
+    FolderPage page,
+    List<Widget> notices,
+  ) {
     final remote = share.sender != state.core.localEndpoint;
     final size = dialog.directory?.size ?? share.bytes;
     final count = dialog.directory?.count ?? share.count;
@@ -930,7 +970,7 @@ class FolderScreen extends StatelessWidget {
           children: [
             Text(
               '${_owner(share.sender)} · ${_size(count, size)}',
-              style: _detail,
+              style: Look.of(context).detail,
             ),
             if (remote && view.save == null)
               Wrap(
@@ -961,15 +1001,15 @@ class FolderScreen extends StatelessWidget {
           ],
         ),
         if (remote && share.autoPublish)
-          _notice('Updates published without review'),
+          _notice(context, 'Updates published without review'),
         if (view.freeBytes case final bytes? when remote && bytes < size)
-          _notice('Only ${_bytes(bytes)} free', problem: true),
+          _notice(context, 'Only ${_bytes(bytes)} free', problem: true),
         if (page.total > page.entries.length)
-          _pages(page, (offset) => browse(page.prefix, offset)),
+          _pages(context, page, (offset) => browse(page.prefix, offset)),
       ],
       row: (entry) => entry.directory
-          ? _folderRow(share, entry)
-          : _file(share, entry, page.prefix),
+          ? _folderRow(context, share, entry)
+          : _file(context, share, entry, page.prefix),
       footer: [
         if (page.offset + page.entries.length < page.total)
           _act('Next page', browse(page.prefix, page.offset + folderPageSize)),
@@ -977,7 +1017,13 @@ class FolderScreen extends StatelessWidget {
     );
   }
 
-  Widget _file(FolderShare share, FolderEntry entry, String prefix) {
+  Widget _file(
+    BuildContext context,
+    FolderShare share,
+    FolderEntry entry,
+    String prefix,
+  ) {
+    final look = Look.of(context);
     final path = entry.path;
     final name = prefix.isEmpty ? path : path.substring(prefix.length + 1);
     if (share.sender == state.core.localEndpoint) {
@@ -992,7 +1038,7 @@ class FolderScreen extends StatelessWidget {
       return file == null
           ? Text(
               '${_isolate(name)} · ${_bytes(entry.size)} · Unavailable',
-              style: _detail,
+              style: look.detail,
             )
           : FileCard(
               store: store,
@@ -1012,15 +1058,15 @@ class FolderScreen extends StatelessWidget {
     }
     return Row(
       children: [
-        Glyph(fileSymbol(name), size: 18, color: Lalia.soft),
+        Glyph(fileSymbol(name), size: 18, color: look.soft),
         const SizedBox(width: 8),
         Expanded(
           child: Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 12,
             children: [
-              Text(_isolate(name), style: _heading),
-              Text(_bytes(entry.size), style: _detail),
+              Text(_isolate(name), style: look.heading),
+              Text(_bytes(entry.size), style: look.detail),
             ],
           ),
         ),

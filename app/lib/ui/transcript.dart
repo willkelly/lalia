@@ -871,21 +871,29 @@ mixin _TranscriptSelection on State<Log> {
   Widget _highlight(_LogEntry entry, int index, {required MessageLine child}) =>
       CustomPaint(
         key: entry.key,
-        foregroundPainter: _Highlight(_range, entry, index, child._parts),
+        foregroundPainter: _Highlight(
+          _range,
+          entry,
+          index,
+          child._parts,
+          Look.of(context).accent.withValues(alpha: .22),
+        ),
         child: child,
       );
 }
 
 class _Highlight extends CustomPainter {
-  _Highlight(this.range, this.entry, this.index, this.insets)
+  _Highlight(this.range, this.entry, this.index, this.insets, this.color)
     : super(repaint: range);
   final ValueNotifier<_Span?> range;
   final _LogEntry entry;
   final int index;
   final List<_Inset> insets;
+  final Color color;
 
   @override
   bool shouldRepaint(_Highlight old) =>
+      old.color != color ||
       old.index != index ||
       old.range != range ||
       !listEquals(old.insets, insets);
@@ -894,7 +902,7 @@ class _Highlight extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final span = range.value;
     if (span == null || index < span.first || index > span.last) return;
-    final paint = Paint()..color = Lalia.accent.withValues(alpha: .22);
+    final paint = Paint()..color = color;
     final selection = span.part(index);
     if (selection == null) {
       canvas.drawRect(Offset.zero & size, paint);

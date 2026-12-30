@@ -8,9 +8,6 @@ import 'model.dart';
 import 'store.dart';
 import 'theme.dart';
 
-const _soft = TextStyle(fontSize: 13, color: Lalia.soft);
-const _amber = TextStyle(fontSize: 14, color: Lalia.amber);
-
 /// The direction of a name must not turn the words around it.
 String _isolate(String text) => '\u2068$text\u2069';
 
@@ -74,7 +71,10 @@ class _Ask extends StatelessWidget {
       children: [
         ...words,
         if (problem case final problem?)
-          Semantics(liveRegion: true, child: Text(problem, style: _amber)),
+          Semantics(
+            liveRegion: true,
+            child: Text(problem, style: Look.of(context).warningStyle),
+          ),
         Wrap(
           alignment: WrapAlignment.end,
           spacing: 10,
@@ -93,6 +93,7 @@ class FollowAsk extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state, d = dialog;
     final folder = s.files.folder(d.at.share);
     final last = folder ?? s.files.last[d.at.share];
@@ -126,13 +127,13 @@ class FollowAsk extends StatelessWidget {
           ),
           Text(_isolate(follow.target)),
           if (follow.targetGone)
-            const Text(
+            Text(
               'This place is not there now, so nothing comes.',
-              style: _amber,
+              style: look.warningStyle,
             ),
-          const Text(
+          Text(
             'If you stop, everything you already have stays.',
-            style: _soft,
+            style: look.detail,
           ),
         ],
         problem: d.problem,
@@ -162,18 +163,23 @@ class FollowAsk extends StatelessWidget {
         Text(
           'When $owner puts something in, it comes to this computer by itself.',
         ),
-        _option('Everything, and what comes later', now, later: false),
-        _option('Only what comes later', 'Nothing is copied now', later: true),
+        _option(context, 'Everything, and what comes later', now, later: false),
+        _option(
+          context,
+          'Only what comes later',
+          'Nothing is copied now',
+          later: true,
+        ),
         if (d.room case final room?)
           Text(
             'Room on this computer: ${byteSize(room)}'
             '${tooMuch ? '. This is not enough for everything.' : ''}',
-            style: tooMuch ? _amber : _soft,
+            style: tooMuch ? look.warningStyle : look.detail,
           ),
         Text(
           'If $owner deletes a file, your copy stays. If the disk is nearly '
           'full, Lalia waits and tells you.',
-          style: _soft,
+          style: look.detail,
         ),
       ],
       problem: d.problem,
@@ -188,7 +194,13 @@ class FollowAsk extends StatelessWidget {
     );
   }
 
-  Widget _option(String title, String words, {required bool later}) {
+  Widget _option(
+    BuildContext context,
+    String title,
+    String words, {
+    required bool later,
+  }) {
+    final look = Look.of(context);
     final on = dialog.onlyLater == later;
     return Semantics(
       container: true,
@@ -202,8 +214,8 @@ class FollowAsk extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           decoration: BoxDecoration(
-            color: on ? Lalia.accent.withValues(alpha: .08) : null,
-            border: Border.all(color: on ? Lalia.accent : Lalia.divider),
+            color: on ? look.accent.withValues(alpha: .08) : null,
+            border: Border.all(color: on ? look.accent : look.divider),
             borderRadius: BorderRadius.circular(12),
           ),
           child: Row(
@@ -213,7 +225,7 @@ class FollowAsk extends StatelessWidget {
                 child: Icon(
                   on ? Icons.radio_button_checked : Icons.radio_button_off,
                   size: 20,
-                  color: on ? Lalia.accent : Lalia.dim,
+                  color: on ? look.accent : look.dim,
                 ),
               ),
               Expanded(
@@ -221,7 +233,7 @@ class FollowAsk extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(title),
-                    Text(words, style: _soft),
+                    Text(words, style: look.detail),
                   ],
                 ),
               ),
@@ -270,6 +282,7 @@ class ShareFolderAsk extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state, d = dialog;
     final chosen = s.files.told.chosen;
     if (chosen == null) {
@@ -317,21 +330,25 @@ class ShareFolderAsk extends StatelessWidget {
                         '${fileCount(chosen.files.toInt(), 'file')} so far',
             ),
           ),
-          const Text('Nobody else sees anything yet.', style: _soft),
+          Text('Nobody else sees anything yet.', style: look.detail),
         ],
         problem: d.problem,
         buttons: [stop],
       ),
       ChosenStateDto.refused => _Ask(
         words: [
-          Text(chosen.reason ?? 'This folder cannot be shared.', style: _amber),
+          Text(
+            chosen.reason ?? 'This folder cannot be shared.',
+            style: look.warningStyle,
+          ),
         ],
         problem: d.problem,
         buttons: [stop, another],
       ),
       ChosenStateDto.reviewed => _Ask(
         words: [
-          for (final warning in chosen.warnings) Text(warning, style: _amber),
+          for (final warning in chosen.warnings)
+            Text(warning, style: look.warningStyle),
           Text.rich(
             TextSpan(
               children: [
@@ -352,13 +369,13 @@ class ShareFolderAsk extends StatelessWidget {
             'also people who join later. What you add to this folder is '
             'shared too.',
           ),
-          const Text(
+          Text(
             'Files are given as they are. Photos may contain the place where '
             'they were taken.',
-            style: _soft,
+            style: look.detail,
           ),
           if (leftOutText(chosen.leftOut) case final out?)
-            Text(out, style: _soft),
+            Text(out, style: look.detail),
         ],
         problem: d.problem,
         buttons: [

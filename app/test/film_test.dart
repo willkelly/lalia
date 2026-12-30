@@ -1143,7 +1143,7 @@ void main() {
   testWidgets(
     'changing sound keeps the picture and follows the newest wish',
     (tester) async {
-      await loadFontsForPictures();
+      await tester.runAsync(loadFontsForPictures);
       var run = 0;
       await checkProperty(testCases: 32, (tc) async {
         final core = StagedVoice(), runner = FilmRunner();
@@ -1463,7 +1463,7 @@ void main() {
   );
 
   testWidgets('only the last of three quick film clicks plays', (tester) async {
-    await loadFontsForPictures();
+    await tester.runAsync(loadFontsForPictures);
     final core = _Posted(), runner = FilmRunner();
     final store = await pumpApp(
       tester,
@@ -1563,7 +1563,7 @@ void main() {
   );
 
   testWidgets('Play and picture clicks focus the film', (tester) async {
-    await loadFontsForPictures();
+    await tester.runAsync(loadFontsForPictures);
     final core = _Posted(), runner = FilmRunner();
     final store = await pumpApp(tester, core: core, player: runner);
     core.showUse(null);
@@ -1624,7 +1624,7 @@ void main() {
   }, variant: filmPlatforms);
 
   Future<void> playPostedFilm(WidgetTester tester) async {
-    await loadFontsForPictures();
+    await tester.runAsync(loadFontsForPictures);
     final core = _Posted(), runner = FilmRunner();
     final store = await pumpApp(tester, core: core, player: runner);
     core.showUse(null);
@@ -1707,7 +1707,7 @@ void main() {
     'a film follows my wishes and tells the truth',
     (tester) async {
       addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-      await loadFontsForPictures();
+      await tester.runAsync(loadFontsForPictures);
       final reached = <(FilmPhase, _Event)>{};
       var run = 0;
       Future<void> histories(int count, [List<String>? way]) => checkProperty(

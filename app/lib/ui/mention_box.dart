@@ -346,7 +346,7 @@ class _MentionBoxState extends State<_MentionBox> {
           height: rows * height,
           child: TextFieldTapRegion(
             child: Material(
-              color: Lalia.dialog,
+              color: Look.of(context).dialog,
               elevation: 6,
               borderRadius: Lalia.tileCorners,
               clipBehavior: Clip.antiAlias,
@@ -365,6 +365,7 @@ class _MentionBoxState extends State<_MentionBox> {
   }
 
   Widget _option(MentionChoices shown, int index, double width) {
+    final look = Look.of(context);
     final choice = shown.names[index];
     final selected = index == _selected;
     final count = switch (choice.count) {
@@ -376,7 +377,7 @@ class _MentionBoxState extends State<_MentionBox> {
     final label = '$name$count, ${index + 1} of ${shown.names.length}';
     final style = TextStyle(
       fontSize: _logFontSize,
-      color: selected ? Lalia.aqua : Lalia.text,
+      color: selected ? look.aqua : look.text,
     );
     void choose() => _accept(shown, index);
     return Semantics(
@@ -396,7 +397,7 @@ class _MentionBoxState extends State<_MentionBox> {
         child: GestureDetector(
           onTap: choose,
           child: Container(
-            color: selected ? Lalia.selected : Lalia.dialog,
+            color: selected ? look.selected : look.dialog,
             alignment: AlignmentDirectional.centerStart,
             padding: const EdgeInsets.symmetric(horizontal: Lalia.pad),
             child: m.Row(

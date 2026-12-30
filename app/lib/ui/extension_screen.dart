@@ -47,6 +47,7 @@ class ExtensionScreen extends StatelessWidget {
   final ExtensionDialog dialog;
 
   List<Widget> _choices(
+    BuildContext context,
     ExtensionChoices c,
     bool hasPane,
     Map<String, String> channels,
@@ -72,7 +73,7 @@ class ExtensionScreen extends StatelessWidget {
         const Text(
           'Only this extension can use these permissions on this device. It can’t read messages, see private chats or save shared changes.',
         ),
-        if (network != null) ..._field('Network', network),
+        if (network != null) ..._field(context, 'Network', network),
         if (request.people)
           right(
             'Read people’s names in this network',
@@ -330,11 +331,11 @@ class ExtensionScreen extends StatelessWidget {
               'scroll back. It skips your own messages and spoilers.',
             ),
           if (installed == null)
-            ..._details('New copy', copy)
+            ..._details(context, 'New copy', copy)
           else
             _comparison(copy, installed),
           if (poster != null)
-            ..._field('Posting device', _quoted(poster.device)),
+            ..._field(context, 'Posting device', _quoted(poster.device)),
           const Text(
             'Compare the publisher key and SHA-256 with the author '
             'over a trusted channel. The sender may have forwarded the file.',
@@ -344,7 +345,7 @@ class ExtensionScreen extends StatelessWidget {
         summary = 'Remove ${_quoted(copy.name)} from this device?';
         note = stays;
         confirm = 'Remove';
-        details.addAll(_details('Installed copy', copy));
+        details.addAll(_details(context, 'Installed copy', copy));
       case DamagedExtension(:final name, :final reason):
         final why = switch (reason) {
           .invalid => 'The file didn’t pass verification.',
@@ -412,7 +413,7 @@ class ExtensionScreen extends StatelessWidget {
         } else {
           note = 'You can review removal here.';
         }
-        details.addAll(_details('Installed copy', copy));
+        details.addAll(_details(context, 'Installed copy', copy));
       case AbsentExtension(:final name):
         summary = name == null
             ? 'No extensions are installed on this device.'
@@ -457,7 +458,7 @@ class ExtensionScreen extends StatelessWidget {
             if (note != null)
               Text(
                 note,
-                style: const TextStyle(color: Lalia.soft, fontSize: 13),
+                style: TextStyle(color: Look.of(context).soft, fontSize: 13),
               ),
           ]),
         ),
@@ -476,10 +477,10 @@ class ExtensionScreen extends StatelessWidget {
             ),
         if (choices != null) ...[
           if (page is IncomingExtension) ...[
-            ..._field('Publisher key', page.copy.publisher),
+            ..._field(context, 'Publisher key', page.copy.publisher),
             if (saved != null) ..._changes(saved, choices, channels),
           ],
-          ..._choices(choices, pane != null, channels),
+          ..._choices(context, choices, pane != null, channels),
         ],
         Wrap(
           spacing: Lalia.gap,
@@ -626,24 +627,25 @@ Widget _comparison(ExtensionCopy incoming, ExtensionCopy installed) =>
             ])
               SizedBox(
                 width: wide ? (size.maxWidth - Lalia.gap) / 2 : size.maxWidth,
-                child: _column(_details(label, copy)),
+                child: _column(_details(context, label, copy)),
               ),
           ],
         );
       },
     );
 
-List<Widget> _details(String title, ExtensionCopy copy) => [
-  Text(
-    '$title · ${_quoted(copy.name)}',
-    style: const TextStyle(color: Lalia.accent),
-  ),
-  Text('Component size: ${copy.bytes} bytes'),
-  ..._field('Publisher key', copy.publisher),
-  ..._field('Package SHA-256', copy.digest),
-];
+List<Widget> _details(BuildContext context, String title, ExtensionCopy copy) =>
+    [
+      Text(
+        '$title · ${_quoted(copy.name)}',
+        style: TextStyle(color: Look.of(context).accent),
+      ),
+      Text('Component size: ${copy.bytes} bytes'),
+      ..._field(context, 'Publisher key', copy.publisher),
+      ..._field(context, 'Package SHA-256', copy.digest),
+    ];
 
-List<Widget> _field(String label, String value) => [
-  Text(label, style: const TextStyle(color: Lalia.soft)),
+List<Widget> _field(BuildContext context, String label, String value) => [
+  Text(label, style: TextStyle(color: Look.of(context).soft)),
   SelectableText(value, style: Lalia.code, textDirection: TextDirection.ltr),
 ];

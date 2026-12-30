@@ -436,7 +436,9 @@ class _FilmViewState extends State<FilmView> {
                   ? null
                   : Border.all(
                       width: 2,
-                      color: _picture.hasFocus ? Lalia.accent : Colors.black,
+                      color: _picture.hasFocus
+                          ? Look.of(context).accent
+                          : Colors.black,
                     ),
             ),
             child: child,
@@ -543,7 +545,9 @@ class _FilmViewState extends State<FilmView> {
                             ),
                             key: const ValueKey('film-pointed'),
                             textAlign: TextAlign.center,
-                            style: Lalia.time.copyWith(color: Lalia.text),
+                            style: Lalia.time.copyWith(
+                              color: Look.of(context).text,
+                            ),
                           ),
                         ),
                       ),
@@ -582,14 +586,14 @@ class _FilmViewState extends State<FilmView> {
           ? iconButtonSize(context, 36)
           : BoxConstraints.tight(const Size(64, 40) * iconScale(context)),
       padding: EdgeInsets.zero,
-      color: marked ? Lalia.accent : null,
+      color: marked ? Look.of(context).accent : null,
       // The two signs of one button belong together.
       style: who == null
           ? null
           : IconButton.styleFrom(
-              backgroundColor: Lalia.panelRaised,
-              shape: const RoundedRectangleBorder(
-                side: BorderSide(color: Lalia.line),
+              backgroundColor: Look.of(context).panelRaised,
+              shape: RoundedRectangleBorder(
+                side: BorderSide(color: Look.of(context).line),
                 borderRadius: BorderRadius.all(Radius.circular(Lalia.radius)),
               ),
             ),
@@ -635,13 +639,16 @@ class _FilmViewState extends State<FilmView> {
 
   /// What the room has to say.
   List<Widget> _roomWords(RoomFilm room) {
-    Widget words(String id, String text, [Color color = Lalia.soft]) =>
-        Semantics(
-          identifier: id,
-          container: true,
-          liveRegion: true,
-          child: Text(text, style: TextStyle(color: color)),
-        );
+    final look = Look.of(context);
+    Widget words(String id, String text, [Color? color]) => Semantics(
+      identifier: id,
+      container: true,
+      liveRegion: true,
+      child: Text(
+        text,
+        style: TextStyle(color: color ?? Look.of(context).soft),
+      ),
+    );
     final apart = room.roomMs - room.positionMs;
     return [
       if (room.joining) words('film-joining', 'Joining the film'),
@@ -653,7 +660,7 @@ class _FilmViewState extends State<FilmView> {
         words(
           'film-newer',
           'Somebody here has a newer Lalia. Update yours to follow them.',
-          Lalia.warning,
+          look.warning,
         )
       else if (room.pausedForMe)
         // It changes all the time, so it is not spoken.
@@ -662,7 +669,7 @@ class _FilmViewState extends State<FilmView> {
               ? 'Paused for you'
               : 'Paused for you. The others are ${time(apart.abs())} '
                     '${apart > 0 ? 'ahead' : 'behind'}',
-          style: const TextStyle(color: Lalia.warning),
+          style: TextStyle(color: look.warning),
         ),
       if (room.catchingUp && !room.waits && room.wait != FilmWaitsDto.clock)
         words('film-catching', 'Catching up…'),
@@ -686,6 +693,7 @@ class _FilmViewState extends State<FilmView> {
 
   /// What there is to say while the picture is there.
   List<Widget> _words(PlayerSurface surface) {
+    final look = Look.of(context);
     final room = this.room;
     return [
       if (room != null) ..._roomWords(room),
@@ -696,7 +704,7 @@ class _FilmViewState extends State<FilmView> {
               !(room?.pausedForMe ?? false) &&
               room?.said == null ||
           film.phase == FilmPhase.end)
-        Text(_status, style: const TextStyle(color: Lalia.soft)),
+        Text(_status, style: TextStyle(color: look.soft)),
       if (film.tooMuch case final speed?)
         Text(
           room == null
@@ -704,21 +712,18 @@ class _FilmViewState extends State<FilmView> {
               : speed == 1000
               ? 'This computer can’t keep up with the film.'
               : 'This computer cannot follow at ${rateLabel(speed)}',
-          style: const TextStyle(color: Lalia.soft),
+          style: TextStyle(color: look.soft),
         ),
       if (surface.audio == 'silent')
-        const Text(
-          'No sound on this device',
-          style: TextStyle(color: Lalia.soft),
-        ),
+        Text('No sound on this device', style: TextStyle(color: look.soft)),
       if (film.soundProblem case final reason?)
-        Text(reason, style: const TextStyle(color: Lalia.soft)),
+        Text(reason, style: TextStyle(color: look.soft)),
       if (film.subtitles.manualFailure)
-        Text(film.subtitles.failure, style: const TextStyle(color: Lalia.soft)),
+        Text(film.subtitles.failure, style: TextStyle(color: look.soft)),
       if (surface.sound == null && surface.tracks.isNotEmpty)
         Text(
           refusedSound(surface.tracks.first.format),
-          style: const TextStyle(color: Lalia.soft),
+          style: TextStyle(color: look.soft),
         ),
     ];
   }
@@ -740,7 +745,7 @@ class _FilmViewState extends State<FilmView> {
   Widget _time(PlayerSurface surface) => SteadyText(
     _timeOf(_dragged?.round() ?? film.positionMs, surface.durationMs),
     all: [_timeOf(surface.durationMs, surface.durationMs)],
-    style: Lalia.time.copyWith(color: Lalia.text),
+    style: Lalia.time.copyWith(color: Look.of(context).text),
   );
 
   /// My own film, in whose room I can watch it with others.
@@ -815,7 +820,7 @@ class _FilmViewState extends State<FilmView> {
                   child: Text(
                     shown,
                     style: reason != null && words.failed
-                        ? const TextStyle(color: Lalia.soft)
+                        ? TextStyle(color: Look.of(context).soft)
                         : null,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -983,6 +988,7 @@ class _FilmViewState extends State<FilmView> {
   /// at last the way from my own film to the others too. With a [slider] in
   /// the same line there is less room.
   List<Widget> _others(double width, {bool slider = false}) {
+    final look = Look.of(context);
     final store = widget.store, s = store.state;
     final scale = lineScale(context);
     final of = _posted;
@@ -1004,7 +1010,7 @@ class _FilmViewState extends State<FilmView> {
                 who,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                style: TextStyle(fontSize: 13, color: look.soft),
               ),
             ),
           ),
@@ -1055,7 +1061,7 @@ class _FilmViewState extends State<FilmView> {
                     Text(s.joinFilmLabel(of)),
                     Text(
                       costs,
-                      style: const TextStyle(fontSize: 12, color: Lalia.soft),
+                      style: TextStyle(fontSize: 12, color: look.soft),
                     ),
                   ],
                 ),
@@ -1153,7 +1159,7 @@ class _FilmViewState extends State<FilmView> {
           ],
         ],
       ),
-      style: const TextStyle(color: Lalia.text),
+      style: TextStyle(color: Look.of(context).text),
     ),
   );
 
@@ -1171,8 +1177,8 @@ class _FilmViewState extends State<FilmView> {
             _status,
             style: TextStyle(
               color: film.phase == FilmPhase.cannotPlay
-                  ? Lalia.warning
-                  : Lalia.soft,
+                  ? Look.of(context).warning
+                  : Look.of(context).soft,
             ),
           ),
         ),
@@ -1191,7 +1197,7 @@ class _FilmViewState extends State<FilmView> {
           _pauses(room),
           Text(
             time(room.roomMs),
-            style: Lalia.time.copyWith(color: Lalia.text),
+            style: Lalia.time.copyWith(color: Look.of(context).text),
           ),
           ..._roomWords(room),
           ..._wayOut(),
@@ -1219,7 +1225,7 @@ class _FilmViewState extends State<FilmView> {
                       [p.name, ?filmSignWords(p)].join(': '),
                   ].join(' · '),
             softWrap: false,
-            style: const TextStyle(color: Lalia.soft, fontSize: 13),
+            style: TextStyle(color: Look.of(context).soft, fontSize: 13),
           ),
         ),
       ),
@@ -1441,8 +1447,8 @@ class _FilmViewState extends State<FilmView> {
                         style: TextStyle(
                           fontSize: 12,
                           color: film.phase == FilmPhase.cannotPlay
-                              ? Lalia.warning
-                              : Lalia.soft,
+                              ? Look.of(context).warning
+                              : Look.of(context).soft,
                         ),
                       ),
                     ],

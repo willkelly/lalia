@@ -68,6 +68,7 @@ class HostConfirm extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final view = store.hostShown;
     final network = store.state.core.networkId != null;
     final confirm = network ? 'Host watch party' : 'Watch together';
@@ -89,11 +90,11 @@ class HostConfirm extends StatelessWidget {
             children: [
               TextSpan(
                 text: '$label ',
-                style: const TextStyle(color: Lalia.soft),
+                style: TextStyle(color: Look.of(context).soft),
               ),
               TextSpan(
                 text: value,
-                style: const TextStyle(color: Lalia.text),
+                style: TextStyle(color: Look.of(context).text),
               ),
             ],
           ),
@@ -140,8 +141,8 @@ class HostConfirm extends StatelessWidget {
                   note,
                   style: TextStyle(
                     color: view == null || view.failed
-                        ? Lalia.warning
-                        : Lalia.soft,
+                        ? look.warning
+                        : look.soft,
                   ),
                 ),
               ),
@@ -152,7 +153,7 @@ class HostConfirm extends StatelessWidget {
                   ? 'Network members can see the invitation. Others choose whether to join. $access'
                   : 'This offers the other person an invitation. They need their own '
                         'copy to watch. Hosting sends no file.',
-              style: const TextStyle(fontSize: 13, color: Lalia.soft),
+              style: TextStyle(fontSize: 13, color: look.soft),
             ),
           const SizedBox(height: 8),
           Wrap(

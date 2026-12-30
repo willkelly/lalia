@@ -49,7 +49,7 @@ class ComposerBar extends StatelessWidget {
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       strutStyle: logStrut,
-      style: const TextStyle(fontSize: 13, color: Lalia.soft),
+      style: TextStyle(fontSize: 13, color: Look.of(context).soft),
     );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -79,7 +79,7 @@ class ComposerBar extends StatelessWidget {
   }
 
   /// The message waits for this answer: a file is never left out unsaid.
-  Widget _undecided(UiState s, int id, AddingFile file) {
+  Widget _undecided(BuildContext context, UiState s, int id, AddingFile file) {
     final name = splitPath(file.path).$2;
     Widget button(String label, {required bool send}) => TextButton(
       onPressed: s.coreStopped == null
@@ -95,7 +95,7 @@ class ComposerBar extends StatelessWidget {
           Text(
             'Cannot remove place and camera data from $name',
             strutStyle: logStrut,
-            style: const TextStyle(fontSize: 13, color: Lalia.amber),
+            style: TextStyle(fontSize: 13, color: Look.of(context).amber),
           ),
           button('Send the original', send: true),
           button('Leave out', send: false),
@@ -105,7 +105,12 @@ class ComposerBar extends StatelessWidget {
   }
 
   /// The person says what the new text is; nothing is sent by itself.
-  Widget _alreadySent(UiState s, String chat, String sent) {
+  Widget _alreadySent(
+    BuildContext context,
+    UiState s,
+    String chat,
+    String sent,
+  ) {
     final row = s.messageRow(chat, sent);
     return Semantics(
       identifier: ident('already-sent', chat),
@@ -124,7 +129,7 @@ class ComposerBar extends StatelessWidget {
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               strutStyle: logStrut,
-              style: const TextStyle(fontSize: 13, color: Lalia.amber),
+              style: TextStyle(fontSize: 13, color: Look.of(context).amber),
             ),
             Wrap(
               children: [
@@ -251,6 +256,7 @@ class ComposerBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final scale = lineScale(context);
     final edit = s.conv(chat).editing;
@@ -295,9 +301,10 @@ class ComposerBar extends StatelessWidget {
                     if (s.fileWork(chat) != null)
                       FileWork(store: store, chat: chat),
                     if (s.canTransferIn(chat) && s.attachNotice != null)
-                      _notice('file-offer-notice', s.attachNotice!),
+                      _notice(context, 'file-offer-notice', s.attachNotice!),
                     if (s.chat(chat)?.needsNewer ?? false)
                       _notice(
+                        context,
                         ident('needs-newer', chat),
                         'This ${s.isDirect(chat) ? 'conversation' : 'channel'} '
                         'has items that need a newer Lalia.',
@@ -307,6 +314,7 @@ class ComposerBar extends StatelessWidget {
                         s.conv(chat).box.text.isNotEmpty &&
                         !s.hasCommand(chat))
                       _notice(
+                        context,
                         ident('archived', chat),
                         'This channel is archived. Your text stays here.',
                       ),
@@ -347,8 +355,8 @@ class ComposerBar extends StatelessWidget {
                             child: Text(
                               file.text,
                               strutStyle: logStrut,
-                              style: const TextStyle(
-                                color: Lalia.problem,
+                              style: TextStyle(
+                                color: look.problem,
                                 fontSize: 13,
                               ),
                             ),
@@ -356,9 +364,9 @@ class ComposerBar extends StatelessWidget {
                         ),
                     for (final MapEntry(:key, value: file)
                         in s.undecided.entries)
-                      if (file.chat == chat) _undecided(s, key, file),
+                      if (file.chat == chat) _undecided(context, s, key, file),
                     if (s.conv(chat).sentAs case final sent? when edit == null)
-                      _alreadySent(s, chat, sent),
+                      _alreadySent(context, s, chat, sent),
                     if (edit?.error case final reason?)
                       // It can hold a message of any length.
                       ConstrainedBox(
@@ -368,7 +376,11 @@ class ComposerBar extends StatelessWidget {
                         ),
                         child: SingleChildScrollView(
                           primary: false,
-                          child: _notice(ident('edit-error', chat), reason),
+                          child: _notice(
+                            context,
+                            ident('edit-error', chat),
+                            reason,
+                          ),
                         ),
                       ),
                     if (above > 0) _above(context, s, chat),
@@ -387,8 +399,8 @@ class ComposerBar extends StatelessWidget {
                               error,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Lalia.problem,
+                              style: TextStyle(
+                                color: look.problem,
                                 fontSize: 13,
                               ),
                             ),
@@ -433,8 +445,8 @@ class ComposerBar extends StatelessWidget {
                       '${MaterialLocalizations.of(context).formatDecimal(counter)} / $networkTextLimitLabel',
                       style: TextStyle(
                         color: counter > networkTextLimit
-                            ? Lalia.problem
-                            : Lalia.soft,
+                            ? look.problem
+                            : look.soft,
                         fontSize: 12,
                       ),
                     ),
@@ -447,23 +459,25 @@ class ComposerBar extends StatelessWidget {
     );
   }
 
-  Widget _notice(String identifier, String text) => Semantics(
-    identifier: identifier,
-    liveRegion: true,
-    container: true,
-    child: Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Text(
-        text,
-        strutStyle: logStrut,
-        style: const TextStyle(fontSize: 13, color: Lalia.amber),
-      ),
-    ),
-  );
+  Widget _notice(BuildContext context, String identifier, String text) =>
+      Semantics(
+        identifier: identifier,
+        liveRegion: true,
+        container: true,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Text(
+            text,
+            strutStyle: logStrut,
+            style: TextStyle(fontSize: 13, color: Look.of(context).amber),
+          ),
+        ),
+      );
 
   Widget _readOnly(BuildContext context, String reason, double width) {
+    final look = Look.of(context);
     const full = 'Read-only', short = 'Paused';
-    const style = TextStyle(color: Lalia.amber, fontSize: 12, height: 1.25);
+    final style = TextStyle(color: look.amber, fontSize: 12, height: 1.25);
     final em = MediaQuery.textScalerOf(context).scale(12);
     final room = width - 2 * Lalia.pad - Lalia.gap - 16 * iconScale(context);
     bool fits(String label) => room >= (label.length + 0.25) * em;
@@ -480,7 +494,7 @@ class ComposerBar extends StatelessWidget {
               Text(fits(full) ? full : short, style: style),
               const SizedBox(width: Lalia.gap),
             ],
-            const Glyph(Icons.info_outline, size: 16, color: Lalia.amber),
+            Glyph(Icons.info_outline, size: 16, color: look.amber),
           ],
         ),
       ),
@@ -503,7 +517,7 @@ class ComposerBar extends StatelessWidget {
                 '${drafts.length} other ${drafts.length == 1 ? 'draft' : 'drafts'}: ${next.text}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Lalia.problem, fontSize: 13),
+                style: TextStyle(color: Look.of(context).problem, fontSize: 13),
               ),
             ),
           ),
@@ -544,6 +558,7 @@ class ComposerBar extends StatelessWidget {
     String id, {
     bool inline = false,
   }) {
+    final look = Look.of(context);
     final editing = s.conv(id).editing;
     final copy = s.conv(id).composer;
     final row = copy.legacyQuote ? null : s.replyTarget(id, copy.draft.quote);
@@ -565,9 +580,9 @@ class ComposerBar extends StatelessWidget {
           ? const EdgeInsets.fromLTRB(6, 5, 6, 0)
           : const EdgeInsets.fromLTRB(18, 5, 18, 0),
       padding: EdgeInsets.only(left: compact ? 4 : 10),
-      decoration: const BoxDecoration(
-        color: Lalia.quote,
-        border: Border(left: BorderSide(color: Lalia.aqua, width: 2)),
+      decoration: BoxDecoration(
+        color: look.quote,
+        border: Border(left: BorderSide(color: look.aqua, width: 2)),
       ),
       child: m.Row(
         children: [
@@ -587,8 +602,8 @@ class ComposerBar extends StatelessWidget {
                 style: TextStyle(
                   fontSize: compact ? 12 : 13,
                   color: network && pause != null && editing == null
-                      ? Lalia.amber
-                      : Lalia.soft,
+                      ? look.amber
+                      : look.soft,
                 ),
               ),
             ),
@@ -745,6 +760,7 @@ class Composer extends StatelessWidget {
   );
 
   Widget _attachButton(BuildContext context, String name, Size size) {
+    final look = Look.of(context);
     final state = store.state;
     final folders = state.hasFolders(chat);
     final picker = onDesktop && !state.core.simulated;
@@ -755,7 +771,7 @@ class Composer extends StatelessWidget {
       child: Glyph(
         Icons.attach_file,
         size: size.width < size.height ? 18 : 22,
-        color: Lalia.soft,
+        color: look.soft,
       ),
     );
     void file() {
@@ -788,9 +804,9 @@ class Composer extends StatelessWidget {
     return MenuAnchor(
       // MenuAnchor reflects the gap when it flips above the button.
       alignmentOffset: const Offset(0, 18),
-      style: const MenuStyle(
-        backgroundColor: WidgetStatePropertyAll(Lalia.dialog),
-        side: WidgetStatePropertyAll(BorderSide(color: Lalia.dialogLine)),
+      style: MenuStyle(
+        backgroundColor: WidgetStatePropertyAll(look.dialog),
+        side: WidgetStatePropertyAll(BorderSide(color: look.dialogLine)),
       ),
       builder: (_, controller, child) => Pressable(
         identifier: id,
@@ -937,6 +953,7 @@ class Composer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final info = s.chat(chat)!;
     final name = s.labelName(chat, info.name);
@@ -1008,7 +1025,7 @@ class Composer extends StatelessWidget {
         small &&
         (width < 320 || lineScale(context) > 1.5 || inlineQuote != null);
     final destination = abbreviated && number != null ? '$number' : info.name;
-    final destinationColor = _destinationColor(incoming, info.isDm);
+    final destinationColor = _destinationColor(context, incoming, info.isDm);
     return Container(
       padding: EdgeInsets.fromLTRB(
         showEmoji
@@ -1024,8 +1041,8 @@ class Composer extends StatelessWidget {
       ),
       constraints: BoxConstraints(minHeight: minHeight, maxHeight: maxHeight),
       decoration: BoxDecoration(
-        color: incoming ? Lalia.panel : Lalia.activeComposer,
-        border: Border.all(color: Lalia.divider),
+        color: incoming ? look.panel : look.activeComposer,
+        border: Border.all(color: look.divider),
         borderRadius: Lalia.tileCorners,
       ),
       child: m.Row(
@@ -1048,7 +1065,7 @@ class Composer extends StatelessWidget {
                 ),
                 padding: EdgeInsets.symmetric(horizontal: small ? 2 : 9),
                 decoration: BoxDecoration(
-                  color: incoming ? Lalia.panelRaised : Lalia.selected,
+                  color: incoming ? look.panelRaised : look.selected,
                   borderRadius: BorderRadius.circular(Lalia.radius),
                 ),
                 child: m.Row(
@@ -1098,9 +1115,9 @@ class Composer extends StatelessWidget {
             ),
           ],
           if (info.isDm)
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(right: 5),
-              child: Glyph(Icons.lock_outline, size: 14, color: Lalia.soft),
+              child: Glyph(Icons.lock_outline, size: 14, color: look.soft),
             ),
           Expanded(
             child: _MentionBox(
@@ -1163,7 +1180,7 @@ class Composer extends StatelessWidget {
                     key: ValueKey((s.core.identity, chat)),
                     composer: this,
                     child: TextField(
-                      cursorColor: incoming ? Lalia.dim : null,
+                      cursorColor: incoming ? look.dim : null,
                       contextMenuBuilder: _menu,
                       controller: controller,
                       focusNode: focusNode,
@@ -1190,7 +1207,7 @@ class Composer extends StatelessWidget {
                       textInputAction: TextInputAction.newline,
                       style: typingStyle.copyWith(
                         fontSize: _logFontSize,
-                        color: Lalia.text,
+                        color: look.text,
                       ),
                       decoration: InputDecoration(
                         isCollapsed: true,
@@ -1218,7 +1235,7 @@ class Composer extends StatelessWidget {
                             style: Lalia.chat(s.channelPrefs.variableWidth)
                                 .copyWith(
                                   fontSize: _logFontSize,
-                                  color: Lalia.soft,
+                                  color: look.soft,
                                 ),
                           ),
                         ),
@@ -1260,8 +1277,8 @@ class Composer extends StatelessWidget {
                 padding: EdgeInsets.zero,
                 constraints: BoxConstraints.tight(Size.square(send)),
                 style: IconButton.styleFrom(
-                  backgroundColor: Lalia.aqua,
-                  foregroundColor: Lalia.badgeText,
+                  backgroundColor: look.aqua,
+                  foregroundColor: look.badgeText,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(Lalia.radius),
                   ),
@@ -1332,7 +1349,7 @@ class _Held extends StatelessWidget {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   strutStyle: logStrut,
-                  style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                  style: TextStyle(fontSize: 13, color: Look.of(context).soft),
                 ),
                 held.reading?.mayHavePlace,
               ),

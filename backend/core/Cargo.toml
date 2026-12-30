@@ -6,8 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = []
-# Compile SQLite in, for systems without a suitable one.
+# Test with the SQLite we ship, including on hosts with an older library.
+default = ["bundled-sqlite"]
 bundled-sqlite = ["rusqlite/bundled"]
 # Convert a store of the form before (`convert`), and open all of one
 # (`check`). Never in an app.

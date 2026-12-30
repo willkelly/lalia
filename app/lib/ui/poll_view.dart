@@ -33,6 +33,7 @@ class _PollChoices extends StatelessWidget {
             children: [
               for (final (n, text) in poll.choices.indexed)
                 _choice(
+                  context,
                   n,
                   text,
                   // A version that knows only half of the poll counts nothing.
@@ -46,7 +47,7 @@ class _PollChoices extends StatelessWidget {
                 Text(
                   pollSummary(poll, tally),
                   strutStyle: logStrut,
-                  style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                  style: TextStyle(fontSize: 13, color: Look.of(context).soft),
                 ),
             ],
           ),
@@ -56,12 +57,14 @@ class _PollChoices extends StatelessWidget {
   }
 
   Widget _choice(
+    BuildContext context,
     int n,
     String text,
     Tally? tally, {
     required bool mine,
     required VoidCallback? press,
   }) {
+    final look = Look.of(context);
     final several = poll.most > 1;
     final voters = tally?.names[n] ?? const [];
     final share = voters.isEmpty ? 0.0 : voters.length / tally!.voters;
@@ -82,12 +85,12 @@ class _PollChoices extends StatelessWidget {
       radius: Lalia.radius,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          border: Border.all(color: mine ? Lalia.aqua : Lalia.divider),
+          border: Border.all(color: mine ? look.aqua : look.divider),
           borderRadius: BorderRadius.circular(Lalia.radius),
           gradient: LinearGradient(
-            colors: const [
-              Lalia.chipOn,
-              Lalia.chipOn,
+            colors: [
+              look.chipOn,
+              look.chipOn,
               Colors.transparent,
               Colors.transparent,
             ],
@@ -109,20 +112,20 @@ class _PollChoices extends StatelessWidget {
                     (false, false) => Icons.radio_button_unchecked,
                   },
                   size: 18,
-                  color: mine ? Lalia.aqua : Lalia.soft,
+                  color: mine ? look.aqua : look.soft,
                 ),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(text, style: const TextStyle(color: Lalia.text)),
+                    Text(text, style: TextStyle(color: look.text)),
                     for (final line in [
                       if (voters.isNotEmpty) voters.join(', '),
                       ?before,
                     ])
                       Text(
                         line,
-                        style: const TextStyle(fontSize: 12, color: Lalia.soft),
+                        style: TextStyle(fontSize: 12, color: look.soft),
                       ),
                   ],
                 ),
@@ -132,7 +135,7 @@ class _PollChoices extends StatelessWidget {
                   '${voters.length}',
                   style: Lalia.tabular.copyWith(
                     fontWeight: FontWeight.w600,
-                    color: Lalia.soft,
+                    color: look.soft,
                   ),
                 ),
             ],

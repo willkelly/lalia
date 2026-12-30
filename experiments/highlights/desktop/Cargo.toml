@@ -18,3 +18,4 @@ tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 win-custody = "=0.1.7"
+windows-sys = { version = "0.61.2", features = ["Win32_System_SystemInformation", "Win32_UI_Shell"] }

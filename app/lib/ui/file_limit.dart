@@ -99,7 +99,7 @@ class _FileLimitSettingState extends State<FileLimitSetting> {
         if (room != null)
           Text('Files you sent: ${_size(room.own)} (always kept)'),
         if (_error case final error?)
-          Text(error, style: const TextStyle(color: Lalia.amber)),
+          Text(error, style: TextStyle(color: Look.of(context).amber)),
       ],
     );
   }

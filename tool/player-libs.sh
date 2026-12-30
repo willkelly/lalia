@@ -106,7 +106,7 @@ meson_install gstreamer-1.28.9 -Dregistry=true -Dtools=disabled
 meson_install gst-plugins-base-1.28.9 -Dorc=enabled -Dtools=disabled \
     -D{app,videoconvertscale,audioconvert,audioresample,volume,ogg,theora,vorbis,opus}=enabled
 meson_install gst-plugins-good-1.28.9 -Dorc=enabled -D{audioparsers,autodetect,avi,isomp4,matroska,pulse,vpx}=enabled
-git -C gst-plugins-bad-1.28.9 apply "$tool/parts/bluray-dts.patch"
+git -C gst-plugins-bad-1.28.9 -c core.autocrlf=false -c core.eol=lf apply "$tool/parts/bluray-dts.patch"
 sha256sum -c - <<<"0137eed8169edc7ff2e03804d11cbf5fd872cc153308cc1ec600d5e821f30343  gst-plugins-bad-1.28.9/gst/mpegtsdemux/tsdemux.c"
 meson_install gst-plugins-bad-1.28.9 -D{mpegtsdemux,videoparsers}=enabled
 meson_install gst-libav-1.28.9

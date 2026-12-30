@@ -24,6 +24,7 @@ GUEST_TEST = Path("tests/guest.rs")
 PIPE = Path("pipe.rs")
 MARK = Path("tests/marks.rs")
 STOP = Path("tests/stopping.rs")
+PROFILE = Path("profile.rs")
 SESSION = Path("tests/session.rs")
 REVIEW = Path("review.rs")
 DESCRIPTION = Path("description.rs")
@@ -31,6 +32,65 @@ CONSENT = Path("consent.rs")
 DRAWING = Path("extensions/drawing.rs")
 
 # Name, file, unique source fragment, replacement, expected failed assertion.
+PROFILES = [
+    ("unsaved-name", PROFILE, "self.system.save(record)?;", "", "missing intent"),
+    ("occupied-name", PROFILE, "|| self.system.lookup(name)?.is_some()", "", "adopted existing name"),
+    ("copied-directory", PROFILE, "r.folder == folder",
+     "r.folder.volume_serial == folder.volume_serial", "copied intent"),
+    ("other-volume", PROFILE, "r.folder == folder", "r.folder.file_id == folder.file_id", "copied intent"),
+    ("remove-foreign", PROFILE, "matches!(found, None | Some(Access::Conflict))",
+     "found.is_none()", "changed foreign mapping"),
+    ("keep-foreign", PROFILE, "Ok(_) => next.pending.retain", "Ok(Some(_)) => (), Ok(None) => next.pending.retain",
+     "kept pending conflict"),
+    ("queue-foreign", PROFILE, "if found == Some(Access::Conflict) {", "if false {", "kept current conflict"),
+    ("ignored-damage", PROFILE, "if !self.system.verify_tree(name)?", "if false", "damaged profile admitted"),
+    ("wrong-child", PROFILE, "Ok(token) if token == name", "Ok(token)", "wrong child token"),
+    ("live-repair", PROFILE, "if !self.children.is_empty() {\n            return Err(Failure::Refused);\n        }\n        self.failed",
+     "self.failed", "removed while in use"),
+    ("forget-failure", PROFILE, "Err(Failure::Refused) => self.failed = Some(name)",
+     "Err(Failure::Refused) => ()", "admitted while draining"),
+    ("skip-repair", PROFILE, "match self.remove(name) {\n            Ok(None)",
+     "match Err(Failure::Refused) {\n            Ok(None)", "skipped successful repair"),
+    ("second-repair", PROFILE, "self.rotate(record, None)",
+     "self.remove(name)?; self.rotate(record, None)", "repeated removal"),
+    ("second-rotation", PROFILE, "let new = self.fresh(&mut record)?;",
+     "self.fresh(&mut record)?; let new = self.fresh(&mut record)?;", "rotation count"),
+    ("lost-resume-reply", PROFILE, "Err(Failure::Refused) => {\n                self.stop(ticket)?;",
+     "Err(Failure::Refused) => {", "uncertain resume left a child"),
+    ("resume-after-off", PROFILE, "pub fn off(&mut self) -> Result<()> {",
+     "pub fn off(&mut self) -> Result<()> { if self.children.values().any(|s| *s == Stage::Suspended) { return Ok(()); }",
+     "resumed after Off"),
+    ("seventeenth-child", PROFILE, "self.children.len() >= WORKER_LIMIT",
+     "self.children.len() > WORKER_LIMIT", "worker limit"),
+    ("rotate-at-eight", PROFILE, "record.current.is_some() && record.pending.len() == PENDING_LIMIT",
+     "false", "rotation at eight"),
+    ("block-at-eight", PROFILE, "let mut record = self.read()?;\n        let (name, found)",
+     "let mut record = self.read()?; if record.pending.len() == PENDING_LIMIT { return Err(Failure::Refused); }\n        let (name, found)",
+     "healthy profile blocked at eight"),
+    ("block-on-stop", PROFILE, "self.children.len() >= WORKER_LIMIT",
+     "self.children.len() >= WORKER_LIMIT || self.children.values().any(|s| *s == Stage::Stopping)",
+     "blocked by stopping child"),
+    ("early-release", PROFILE, "if !self.system.stop(ticket)? {",
+     "if !self.system.stop(ticket)? { self.children.remove(&ticket);", "worker limit"),
+    ("cancelled-ticket", PROFILE, "Err(Failure::Cancelled) => self.cancel(ticket),\n            _ =>",
+     "Err(Failure::Cancelled) => Err(Failure::Cancelled),\n            _ =>", "cancelled place leaked"),
+    ("cancelled-resume", PROFILE, "Err(Failure::Cancelled) => self.cancel(ticket),\n            Err(Failure::Refused)",
+     "Err(Failure::Cancelled) => Err(Failure::Cancelled),\n            Err(Failure::Refused)", "cancelled child leaked"),
+    ("read-error-as-missing", PROFILE, "let record = self.system.read()?;",
+     "let record = self.system.read().unwrap_or(None);", "ignored read error"),
+    ("reject-broken-record", PROFILE, "let record = self.system.read()?;",
+     "let record = self.system.read()?; if record.as_ref().is_some_and(|r| r.pending.len() > PENDING_LIMIT) { return Err(Failure::Refused); }",
+     "malformed record blocked cleanup"),
+    ("trust-removal", PROFILE, "Some(_) => Err(Failure::Refused)", "Some(_) => Ok(None)", "forgot unconfirmed removal"),
+    ("retry-pending", PROFILE, "Err(Failure::Refused) => (),\n            }",
+     "Err(Failure::Refused) => { let _ = self.remove(name); }\n            }", "repeated removal"),
+    ("repeat-cleanup", PROFILE, "self.cleaned || ", "", "second cleanup"),
+    ("forgot-uninstall", PROFILE, "if next.removing {", "if false {", "lost uninstall"),
+    ("stop-before-save", PROFILE, "record.removing = true;\n        self.system.save(&record)?;\n        self.off()?;",
+     "self.off()?; record.removing = true; self.system.save(&record)?;", "lost removal while stopping"),
+    ("reuse-retiring", PROFILE, "|| record.removing {", "{", "reused retiring profile"),
+]
+
 SESSIONS = [
     ("read-after-revoke", SESSION, "!grant.read", "false", "revoked start"),
     ("mark-after-revoke", SESSION, "!grant.mark", "false", "revoked start"),
@@ -381,6 +441,15 @@ def stopping():
     exercise(STOPS, controls, libraries, ["hegel"])
 
 
+def profiles():
+    _, libraries = artifacts("--manifest-path", HERE / "Cargo.toml", "--test", "profile")
+    test = Path("tests/profile.rs")
+    files = {PROFILE: (HERE / "desktop/src" / PROFILE).read_text(),
+             test: (HERE / test).read_text().replace("lalia_highlight_desktop::profile", "super::super::profile")}
+    controls = {PROFILE: ("control", "mod profile; mod tests { mod profile; }", files)}
+    exercise(PROFILES, controls, libraries, ["hegel"])
+
+
 def reviews():
     _, libraries = artifacts("-p", "lalia-api", "--features", "desktop-extensions", "--test", "alerts")
     files = {f: (HERE / f).read_text() for f in (DESCRIPTION, REVIEW)}
@@ -510,6 +579,7 @@ if __name__ == "__main__":
     marks()
     session()
     stopping()
+    profiles()
     reviews()
     consents()
     trial()

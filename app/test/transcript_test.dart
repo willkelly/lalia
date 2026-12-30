@@ -18,7 +18,7 @@ import 'package:lalia/ui/calendar_time.dart'
 import 'package:lalia/ui/desktop_files.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart' show Log, clock;
-import 'package:lalia/ui/theme.dart' show Lalia;
+import 'package:lalia/ui/theme.dart' show Look;
 
 import 'support/app.dart';
 import 'support/hegel.dart';
@@ -667,7 +667,7 @@ void main() {
         expect(word, findsOneWidget);
         expect(
           t.widget<Text>(word).style!.color,
-          label == name ? Lalia.accent : Lalia.text,
+          label == name ? Look.standard.accent : Look.standard.text,
         );
         expect(
           find.ancestor(of: word, matching: find.byType(InkWell)),
@@ -1166,7 +1166,9 @@ void main() {
             if (args case [final Rect rect, Paint(:final color)]
                 when method == #drawRect &&
                     color.toARGB32() ==
-                        Lalia.accent.withValues(alpha: .22).toARGB32()) {
+                        Look.standard.accent
+                            .withValues(alpha: .22)
+                            .toARGB32()) {
               painted.add(rect);
             }
             return true;

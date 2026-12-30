@@ -262,7 +262,7 @@ void main() {
       Future<void> resize(double width) async {
         await tester.pumpWidget(
           MaterialApp(
-            theme: Lalia.theme(),
+            theme: Look.standard.theme(),
             home: Center(
               child: SizedBox(
                 width: width,

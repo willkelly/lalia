@@ -134,6 +134,7 @@ mixin _Directory on _PaneState {
     ExtensionDrawingDto drawing,
     ExtensionDirectoryDto directory,
   ) sync* {
+    final look = Look.of(context);
     for (final (i, entry) in directory.entries.indexed) {
       final place = _place(entry);
       if (place == null) continue;
@@ -170,7 +171,7 @@ mixin _Directory on _PaneState {
                 style: Lalia.tabular.copyWith(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
-                  color: Lalia.nick(place.id, local: place.local),
+                  color: look.nick(place.id, local: place.local),
                 ),
               )
             : Text(
@@ -178,8 +179,8 @@ mixin _Directory on _PaneState {
                 style: Lalia.tabular.copyWith(
                   fontSize: 15,
                   color: place.archived || place.dimmed
-                      ? Lalia.textFaint
-                      : Lalia.text,
+                      ? look.textFaint
+                      : look.text,
                 ),
               ),
         subtitle: hints.isEmpty ? null : Text(hints.join(' · ')),

@@ -11,7 +11,7 @@ import 'package:lalia/ui/mention_names.dart';
 import 'package:lalia/ui/message_text.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
-import 'package:lalia/ui/theme.dart' show Lalia;
+import 'package:lalia/ui/theme.dart' show Look;
 
 import 'support/app.dart';
 import 'support/fonts.dart';
@@ -189,7 +189,7 @@ void main() {
       Finder within(Finder f) => find.descendant(of: line, matching: f);
       final tint = within(
         find.byWidgetPredicate(
-          (w) => w is ColoredBox && w.color == Lalia.accentTint,
+          (w) => w is ColoredBox && w.color == Look.standard.accentTint,
         ),
       );
       if (names || answers) {
@@ -214,7 +214,7 @@ void main() {
         for (final word in words)
           if (word.textSpan case TextSpan(:final children?))
             for (final span in children)
-              if (span.style?.color == Lalia.accent) span.toPlainText(),
+              if (span.style?.color == Look.standard.accent) span.toPlainText(),
       ], expected);
       for (final marks in [null, <({int start, int end})>[]]) {
         final pieces = store.excerpt(row, marks: marks);

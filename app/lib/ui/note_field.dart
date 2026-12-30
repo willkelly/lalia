@@ -159,7 +159,10 @@ class _NoteFieldState extends State<NoteField> {
           textAlignVertical: TextAlignVertical.top,
           keyboardType: TextInputType.multiline,
           textInputAction: TextInputAction.newline,
-          style: Lalia.document.copyWith(fontSize: 14, color: Lalia.text),
+          style: Lalia.document.copyWith(
+            fontSize: 14,
+            color: Look.of(context).text,
+          ),
           decoration: InputDecoration(
             border: InputBorder.none,
             contentPadding: const EdgeInsets.all(Lalia.pad),

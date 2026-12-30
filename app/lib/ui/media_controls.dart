@@ -335,9 +335,9 @@ class VolumeControl extends StatelessWidget {
         if (value.failed) {
           return Semantics(
             liveRegion: true,
-            child: const Text(
+            child: Text(
               'Volume control unavailable on this device',
-              style: TextStyle(color: Lalia.warning),
+              style: TextStyle(color: Look.of(context).warning),
             ),
           );
         }

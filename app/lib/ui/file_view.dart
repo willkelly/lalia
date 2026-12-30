@@ -23,11 +23,11 @@ import 'theme.dart';
 String fileIdent(String kind, FileKey file) =>
     ident(kind, file.chat, file.sender, file.id);
 
-Color _colour(FileTone tone) => switch (tone) {
-  FileTone.idle || FileTone.closed => Lalia.soft,
-  FileTone.active || FileTone.done => Lalia.aqua,
-  FileTone.waiting || FileTone.unknown => Lalia.amber,
-  FileTone.problem => Lalia.problem,
+Color _colour(BuildContext context, FileTone tone) => switch (tone) {
+  FileTone.idle || FileTone.closed => Look.of(context).soft,
+  FileTone.active || FileTone.done => Look.of(context).aqua,
+  FileTone.waiting || FileTone.unknown => Look.of(context).amber,
+  FileTone.problem => Look.of(context).problem,
 };
 
 IconData _icon(FileTone tone) => switch (tone) {
@@ -82,6 +82,7 @@ class FileCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final key = keyOf(file);
     final view = fileCard(
@@ -100,7 +101,7 @@ class FileCard extends StatelessWidget {
       postReason: s.filePost(file)?.reason,
       name: (who) => s.fileParty(file, who, me: 'this device'),
     );
-    final colour = _colour(view.tone);
+    final colour = _colour(context, view.tone);
     final progress = view.progress;
     final scale = lineScale(context);
     final line = lineHeight * scale;
@@ -170,6 +171,7 @@ class FileCard extends StatelessWidget {
       VoidCallback? press, {
       bool watch = false,
     }) {
+      final look = Look.of(context);
       final symbol = switch (id.split(':').last) {
         'download' => Icons.download_outlined,
         'open' => Icons.open_in_new,
@@ -187,7 +189,7 @@ class FileCard extends StatelessWidget {
             label: label,
             child: Hint.button(
               label,
-              Glyph(symbol, size: 18, color: watch ? Lalia.accent : null),
+              Glyph(symbol, size: 18, color: watch ? look.accent : null),
               press,
             ),
           ),
@@ -212,7 +214,7 @@ class FileCard extends StatelessWidget {
                 shape: watch
                     ? RoundedRectangleBorder(
                         side: BorderSide(
-                          color: press == null ? Lalia.line : Lalia.accent,
+                          color: press == null ? look.line : look.accent,
                         ),
                         borderRadius: BorderRadius.circular(Lalia.radius),
                       )
@@ -269,7 +271,7 @@ class FileCard extends StatelessWidget {
                     style: TextStyle(
                       fontSize: tight ? 14 : 15,
                       fontWeight: FontWeight.w600,
-                      color: Lalia.chrome,
+                      color: look.chrome,
                     ),
                   ),
                 ),
@@ -278,12 +280,12 @@ class FileCard extends StatelessWidget {
             Text(
               view.size,
               strutStyle: logStrut,
-              style: Lalia.tabular.copyWith(fontSize: 12, color: Lalia.dim),
+              style: Lalia.tabular.copyWith(fontSize: 12, color: look.dim),
             ),
             if (compact)
               Text(
                 s.fileParty(file, file.sender),
-                style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                style: TextStyle(fontSize: 13, color: look.soft),
               ),
             if (download &&
                 free != null &&
@@ -292,7 +294,7 @@ class FileCard extends StatelessWidget {
               Text(
                 'Only ${byteSize(free)} free for downloads',
                 strutStyle: logStrut,
-                style: const TextStyle(fontSize: 12, color: Lalia.amber),
+                style: TextStyle(fontSize: 12, color: look.amber),
               ),
           ],
         ),
@@ -320,7 +322,7 @@ class FileCard extends StatelessWidget {
                     value: progress,
                     minHeight: 4 * scale,
                     color: colour,
-                    backgroundColor: Lalia.line,
+                    backgroundColor: look.line,
                   ),
                 ),
               ),
@@ -408,10 +410,10 @@ class FileCard extends StatelessWidget {
           vertical: compact ? 2 : line / 2 - _margin * scale - _border,
         ),
         decoration: BoxDecoration(
-          color: compact ? null : Lalia.quote,
+          color: compact ? null : look.quote,
           border: compact
-              ? const Border(bottom: BorderSide(color: Lalia.line))
-              : Border.all(color: Lalia.line, width: _border),
+              ? Border(bottom: BorderSide(color: look.line))
+              : Border.all(color: look.line, width: _border),
           borderRadius: compact ? null : BorderRadius.circular(8),
         ),
         child: compact
@@ -457,10 +459,10 @@ class FileMissing extends StatelessWidget {
   const FileMissing({super.key});
 
   @override
-  Widget build(BuildContext context) => const Text(
+  Widget build(BuildContext context) => Text(
     'File unavailable',
     strutStyle: logStrut,
-    style: TextStyle(fontSize: 12, color: Lalia.dim),
+    style: TextStyle(fontSize: 12, color: Look.of(context).dim),
   );
 }
 
@@ -473,6 +475,7 @@ class FileList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final files = s.filesOf(chat);
     // A room may refer to a card without a post, or one whose post
@@ -492,7 +495,7 @@ class FileList extends StatelessWidget {
       name: (file) => file.filename,
       row: (file) => s.core.networkId != null && !s.core.simulated
           ? FileCard(store: store, file: file, listed: true)
-          : _entry(s, file, name),
+          : _entry(context, s, file, name),
       selectable: (file) =>
           s.downloads == null &&
           s.canDownload(file) &&
@@ -500,7 +503,7 @@ class FileList extends StatelessWidget {
       download: (chosen) => store.dispatch(DownloadFiles(chosen)),
       header: [
         if (s.downloadError case final error?)
-          Text(error, style: const TextStyle(color: Lalia.amber)),
+          Text(error, style: TextStyle(color: look.amber)),
         if (s.hasFolders(chat))
           Align(
             alignment: Alignment.centerLeft,
@@ -536,10 +539,7 @@ class FileList extends StatelessWidget {
           )
         else if (s.core.catalogError case final code?
             when s.core.networkId == null)
-          Text(
-            catalogErrorText(code),
-            style: const TextStyle(color: Lalia.amber),
-          ),
+          Text(catalogErrorText(code), style: TextStyle(color: look.amber)),
         if (notice != null)
           Semantics(
             identifier: 'file-notice',
@@ -548,7 +548,7 @@ class FileList extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: 8),
               child: Text(
                 notice,
-                style: const TextStyle(fontSize: 13, color: Lalia.amber),
+                style: TextStyle(fontSize: 13, color: look.amber),
               ),
             ),
           ),
@@ -562,7 +562,7 @@ class FileList extends StatelessWidget {
                   : s.hasFolders(chat)
                   ? 'No individual files in $name.'
                   : 'No files have been shared in $name.',
-              style: const TextStyle(color: Lalia.soft),
+              style: TextStyle(color: look.soft),
             ),
           ),
       ],
@@ -572,7 +572,7 @@ class FileList extends StatelessWidget {
   /// A file's card, with all it offers, and under it whose it is and
   /// the way to its post, or that it has none: a file without a post
   /// is still shared, and only here can it be fetched or withdrawn.
-  Widget _entry(UiState s, FileRow f, String name) {
+  Widget _entry(BuildContext context, UiState s, FileRow f, String name) {
     final key = keyOf(f);
     // A card says whether it has a post; one from a core that does not
     // say has one if a row names it.
@@ -597,7 +597,7 @@ class FileList extends StatelessWidget {
                     : f.outgoing
                     ? '${s.fileParty(f, f.sender)} · Not yet in $name'
                     : '${s.fileParty(f, f.sender)} · No post in $name',
-                style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                style: TextStyle(fontSize: 13, color: Look.of(context).soft),
               ),
             ),
             if (posted)
@@ -644,7 +644,7 @@ class FileDemo extends StatelessWidget {
       'This is a demo: $filename is a sample with no contents, so '
           'there is nothing to open. With a paired peer, a copy is '
           'saved where you choose, and that copy is opened.',
-  }, style: const TextStyle(fontSize: 13, color: Lalia.soft));
+  }, style: TextStyle(fontSize: 13, color: Look.of(context).soft));
 }
 
 /// Asks for the full path of a file on this device: what it is for in
@@ -846,6 +846,7 @@ class _PathAskState extends State<PathAsk> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final working = widget.working;
     final blocked = working != null
         ? null
@@ -856,12 +857,12 @@ class _PathAskState extends State<PathAsk> {
     final problem = widget.blocked ?? _pickerError ?? blocked;
     final ready = blocked == null && working == null;
     final (note, said, colour) = working != null
-        ? ('working', working, Lalia.aqua)
+        ? ('working', working, look.aqua)
         : problem != null
-        ? ('problem', problem, Lalia.amber)
+        ? ('problem', problem, look.amber)
         : widget.refused != null
-        ? ('refused', '${widget.refused}', Lalia.amber)
-        : ('shown', '${widget.shown} ${quotedPath(widget.path)}', Lalia.soft);
+        ? ('refused', '${widget.refused}', look.amber)
+        : ('shown', '${widget.shown} ${quotedPath(widget.path)}', look.soft);
     final stop = widget.onStop;
     // What does not fit the window at the person's text size scrolls.
     return SingleChildScrollView(
@@ -870,10 +871,7 @@ class _PathAskState extends State<PathAsk> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           ?widget.alternative,
-          Text(
-            widget.about,
-            style: const TextStyle(fontSize: 13, color: Lalia.soft),
-          ),
+          Text(widget.about, style: TextStyle(fontSize: 13, color: look.soft)),
           if (onDesktop && working == null)
             Align(
               alignment: Alignment.centerLeft,
@@ -962,6 +960,7 @@ class FileOffer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final d = s.dialog;
     final path = d is FileOfferDialog ? d.path : '';
@@ -1014,7 +1013,7 @@ class FileOffer extends StatelessWidget {
               child: Text(
                 '$audience${limit == null ? '' : ' Up to ${byteSize(limit)} per file.'}'
                 '${paths.length > 1 ? ' Files are shared one at a time. Closing skips the remaining files.' : ''}',
-                style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                style: TextStyle(fontSize: 13, color: look.soft),
               ),
             ),
             for (final path in paths)
@@ -1030,10 +1029,7 @@ class FileOffer extends StatelessWidget {
                         ),
                         Text(
                           quotedPath(path),
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: Lalia.soft,
-                          ),
+                          style: TextStyle(fontSize: 13, color: look.soft),
                         ),
                       ],
                     ),
@@ -1048,12 +1044,12 @@ class FileOffer extends StatelessWidget {
               ),
             for (final (notice, color) in [
               if (working != null)
-                (working, Lalia.aqua)
+                (working, look.aqua)
               else if (blocked != null)
-                (blocked, Lalia.amber),
+                (blocked, look.amber),
               if (d.refused case final refused?
                   when sent != null || blocked == null)
-                (refused, Lalia.amber),
+                (refused, look.amber),
             ])
               Semantics(
                 liveRegion: true,
@@ -1144,6 +1140,7 @@ class FileWork extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final pending = s.fileWork(chat);
     if (pending == null) return const SizedBox.shrink();
@@ -1170,7 +1167,7 @@ class FileWork extends StatelessWidget {
                 Text(
                   view.status,
                   strutStyle: logStrut,
-                  style: const TextStyle(fontSize: 13, color: Lalia.aqua),
+                  style: TextStyle(fontSize: 13, color: look.aqua),
                 ),
                 if (pending.seq != null)
                   Semantics(
@@ -1211,8 +1208,8 @@ class FileWork extends StatelessWidget {
                       child: LinearProgressIndicator(
                         value: progress,
                         minHeight: 4 * scale,
-                        color: Lalia.aqua,
-                        backgroundColor: Lalia.line,
+                        color: look.aqua,
+                        backgroundColor: look.line,
                       ),
                     ),
                   ),

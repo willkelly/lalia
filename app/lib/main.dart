@@ -277,7 +277,7 @@ class _LaliaStartState extends State<LaliaStart> {
               thumbVisibility: true,
               child: SingleChildScrollView(
                 controller: _noticeScroll,
-                child: _notices(),
+                child: _notices(context),
               ),
             ),
           ),
@@ -287,12 +287,12 @@ class _LaliaStartState extends State<LaliaStart> {
     ),
   );
 
-  Widget _notices() => Column(
+  Widget _notices(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       DevicesBar(store: _store!),
       if (_notice case final notice?)
-        noticeBar([
+        noticeBar(context, [
           Text(notice.text),
           if (notice.choose case final choose?)
             FilledButton(
@@ -312,7 +312,8 @@ class _LaliaStartState extends State<LaliaStart> {
 Widget _plain(Widget screen) => MaterialApp(
   title: 'Lalia',
   debugShowCheckedModeBanner: false,
-  theme: Lalia.theme(),
+  theme: Look.standard.theme(),
+  themeAnimationDuration: Duration.zero,
   home: screen,
 );
 

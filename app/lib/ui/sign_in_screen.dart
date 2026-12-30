@@ -22,7 +22,7 @@ class SignInScreen extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: 420),
             child: ValueListenableBuilder(
               valueListenable: signIn.state,
-              builder: (context, state, _) => _content(state),
+              builder: (context, state, _) => _content(context, state),
             ),
           ),
         ),
@@ -30,7 +30,7 @@ class SignInScreen extends StatelessWidget {
     ),
   );
 
-  Widget _content(SignInState state) {
+  Widget _content(BuildContext context, SignInState state) {
     final idle = state.step == SignInStep.idle;
     final actions = [
       for (final action in state.step.actions)
@@ -67,7 +67,7 @@ class SignInScreen extends StatelessWidget {
         if (state.page case final page?) ...[
           SelectableText(
             '$page',
-            style: const TextStyle(fontSize: 12, color: Lalia.textDim),
+            style: TextStyle(fontSize: 12, color: Look.of(context).textDim),
           ),
           const SizedBox(height: Lalia.pad),
         ],

@@ -1,5 +1,6 @@
 //! Only launch the worker shipped with this executable.
 use super::{Connection, Worker};
+use crate::WORKER_LIMIT;
 use rustix::fs::{self, Mode, OFlags};
 #[cfg(target_os = "linux")]
 use rustix::fs::{Access, AtFlags, MemfdFlags, SealFlags};
@@ -132,9 +133,6 @@ const BLOCKED: &str = "Linux could not prepare a sealed executable.";
 const LIMIT: u64 = 128 << 20;
 
 static CHECK: AtomicBool = AtomicBool::new(false);
-/// Across all installed sessions, from preparation through confirmed cleanup.
-/// See the four-core Linux measurement in doc/design/extension-kit.md.
-pub const WORKER_LIMIT: usize = 16;
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 static AVAILABLE: Mutex<Option<fn()>> = Mutex::new(None);
 static PENDING: Mutex<Vec<Connection>> = Mutex::new(Vec::new());

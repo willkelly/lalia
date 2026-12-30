@@ -13,8 +13,6 @@ import 'sidebar.dart' show OffButton, Pressable;
 import 'store.dart';
 import 'theme.dart';
 
-const _detail = TextStyle(fontSize: 13, color: Lalia.soft);
-
 String _recipient(UiState s, String id) {
   // A paired directory names its peer via the sole DM, not by using
   // the endpoint as a chat id. Only use a DM shared with this file peer.
@@ -39,13 +37,16 @@ String _order(String key) => switch (key) {
   _ => 'other order',
 };
 
-Widget _notice(String text, {bool problem = false}) => Semantics(
-  liveRegion: true,
-  child: Text(
-    text,
-    style: TextStyle(color: problem ? Lalia.amber : Lalia.aqua),
-  ),
-);
+Widget _notice(BuildContext context, String text, {bool problem = false}) =>
+    Semantics(
+      liveRegion: true,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: problem ? Look.of(context).amber : Look.of(context).aqua,
+        ),
+      ),
+    );
 
 /// Choosing and measuring are local. The only way out to an offer is
 /// the explicit button below the complete review.
@@ -88,15 +89,15 @@ class LibraryScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _notice(progress?.status ?? 'Saving the shared copy…'),
+            _notice(context, progress?.status ?? 'Saving the shared copy…'),
             if (progress?.stop case final seq?)
               TextButton(
                 onPressed: () => store.dispatch(StopFileWork(seq)),
                 child: const Text('Stop'),
               ),
-            const Text(
+            Text(
               'Closing this window does not stop the offer.',
-              style: _detail,
+              style: Look.of(context).detail,
             ),
           ],
         ),
@@ -122,7 +123,7 @@ class LibraryScreen extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _notice(working),
+            _notice(context, working),
             if (_press(const LibraryCancel()) != null)
               _button('Cancel', const LibraryCancel()),
           ],
@@ -139,18 +140,20 @@ class LibraryScreen extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (dialog.problem case final problem?)
-            _notice(problem, problem: true),
+            _notice(context, problem, problem: true),
           if (review != null)
-            ..._review(s, review)
+            ..._review(context, s, review)
           else if (view.review != null) ...[
             if (dialog.problem == null)
               _notice(
+                context,
                 'Cancel this review and select the file again.',
                 problem: true,
               ),
             _button('Cancel review', const LibraryCancel()),
           ] else if (page != null)
             ..._page(
+              context,
               page,
               min(view.maxBytes, s.core.fileMaxBytes ?? view.maxBytes),
             ),
@@ -159,7 +162,8 @@ class LibraryScreen extends StatelessWidget {
     );
   }
 
-  List<Widget> _review(UiState s, LibraryReview r) {
+  List<Widget> _review(BuildContext context, UiState s, LibraryReview r) {
+    final look = Look.of(context);
     final network = s.core.networkId != null;
     final title = s.name(r.chat);
     return [
@@ -178,7 +182,7 @@ class LibraryScreen extends StatelessWidget {
         network
             ? 'Private BLAKE3 fingerprint of the original file'
             : 'BLAKE3 fingerprint',
-        style: _detail,
+        style: look.detail,
       ),
       SelectableText(r.blob.id, style: Lalia.mono),
       const SizedBox(height: 12),
@@ -191,10 +195,10 @@ class LibraryScreen extends StatelessWidget {
                   'if you later withdraw the offer. Keeping a copy on a recorder '
                   'requires separate approval. The folder and its other files '
                   'stay private.',
-        style: _detail,
+        style: look.detail,
       ),
       if (s.attachBlocked(dialog.chat) case final reason?)
-        _notice(reason, problem: true),
+        _notice(context, reason, problem: true),
       Wrap(
         alignment: WrapAlignment.end,
         spacing: 12,
@@ -209,7 +213,8 @@ class LibraryScreen extends StatelessWidget {
     ];
   }
 
-  List<Widget> _page(LibraryPage page, int limit) {
+  List<Widget> _page(BuildContext context, LibraryPage page, int limit) {
+    final look = Look.of(context);
     final end = page.offset + page.entries.length;
     return [
       Semantics(
@@ -217,7 +222,11 @@ class LibraryScreen extends StatelessWidget {
         child: Text([dialog.root!, ...page.breadcrumbs].join(' › ')),
       ),
       if (page.stale)
-        _notice('This list is out of date. Refresh or go up.', problem: true),
+        _notice(
+          context,
+          'This list is out of date. Refresh or go up.',
+          problem: true,
+        ),
       Wrap(
         spacing: 8,
         children: [
@@ -230,7 +239,7 @@ class LibraryScreen extends StatelessWidget {
         spacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          const Text('Sort by', style: _detail),
+          Text('Sort by', style: look.detail),
           for (final sort in LibrarySort.values)
             Semantics(
               selected: page.sort == sort.name,
@@ -259,7 +268,8 @@ class LibraryScreen extends StatelessWidget {
             _ =>
               '${page.offset + 1}–$end of ${page.total} · ${_order(page.sort)}',
           }),
-          if (page.skipped > 0) Text('${page.skipped} skipped', style: _detail),
+          if (page.skipped > 0)
+            Text('${page.skipped} skipped', style: look.detail),
           if (page.offset > 0)
             _button(
               'Previous',
@@ -274,19 +284,26 @@ class LibraryScreen extends StatelessWidget {
       Text(
         'Private · Select one file to review for ${dialog.chat}.'
         '${store.state.core.networkId == null ? ' Limit: ${byteSize(limit)}.' : ''}',
-        style: _detail,
+        style: look.detail,
       ),
       for (final (i, entry) in page.entries.indexed) ...[
         const Divider(),
         if (entry == null)
-          Text('Entry ${page.offset + i + 1} unavailable', style: _detail)
+          Text('Entry ${page.offset + i + 1} unavailable', style: look.detail)
         else
-          _entry(page, i, entry, limit),
+          _entry(context, page, i, entry, limit),
       ],
     ];
   }
 
-  Widget _entry(LibraryPage page, int index, LibraryEntry entry, int limit) {
+  Widget _entry(
+    BuildContext context,
+    LibraryPage page,
+    int index,
+    LibraryEntry entry,
+    int limit,
+  ) {
+    final look = Look.of(context);
     final folder = entry.kind == 'folder';
     final press = _press(
       folder
@@ -316,7 +333,7 @@ class LibraryScreen extends StatelessWidget {
             Glyph(
               folder ? Icons.folder_outlined : Icons.insert_drive_file_outlined,
               size: 24,
-              color: press == null ? Lalia.dim : Lalia.aqua,
+              color: press == null ? look.dim : look.aqua,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -324,7 +341,7 @@ class LibraryScreen extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(entry.name),
-                  Text(details, style: _detail),
+                  Text(details, style: look.detail),
                 ],
               ),
             ),

@@ -142,7 +142,9 @@ class _VoicePlacesState extends State<VoicePlaces> {
         opacity: widget.heard ? 1 : .45,
         child: Stack(
           children: [
-            Positioned.fill(child: CustomPaint(painter: _Arc(outer))),
+            Positioned.fill(
+              child: CustomPaint(painter: _Arc(outer, Look.of(context).line)),
+            ),
             at(0, 0, const _Disc('You', me: true)),
             for (final p in widget.people)
               if (hand != null && hand.member == p.memberIdHex)
@@ -225,38 +227,42 @@ class _Disc extends StatelessWidget {
   final bool me, own, focused;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    padding: const EdgeInsets.all(3),
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      color: me ? Lalia.accent : Lalia.panel,
-      border: Border.all(
-        width: focused ? 3 : 1,
-        color: focused ? Lalia.text : Lalia.line,
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    return Container(
+      width: size,
+      height: size,
+      padding: const EdgeInsets.all(3),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: me ? look.accent : look.panel,
+        border: Border.all(
+          width: focused ? 3 : 1,
+          color: focused ? look.text : look.line,
+        ),
       ),
-    ),
-    // The list below has the whole names.
-    child: ExcludeSemantics(
-      excluding: !me,
-      child: FittedBox(
-        child: Text(
-          me ? name : name.characters.take(2).string,
-          style: TextStyle(
-            fontSize: 13,
-            color: me ? Lalia.accentOn : Lalia.text,
-            decoration: own ? TextDecoration.underline : null,
+      // The list below has the whole names.
+      child: ExcludeSemantics(
+        excluding: !me,
+        child: FittedBox(
+          child: Text(
+            me ? name : name.characters.take(2).string,
+            style: TextStyle(
+              fontSize: 13,
+              color: me ? look.accentOn : look.text,
+              decoration: own ? TextDecoration.underline : null,
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }
 
 class _Arc extends CustomPainter {
-  const _Arc(this.radius);
+  const _Arc(this.radius, this.color);
+  final Color color;
   final double radius;
 
   @override
@@ -273,9 +279,9 @@ class _Arc extends CustomPainter {
     false,
     Paint()
       ..style = PaintingStyle.stroke
-      ..color = Lalia.line,
+      ..color = color,
   );
 
   @override
-  bool shouldRepaint(_Arc old) => old.radius != radius;
+  bool shouldRepaint(_Arc old) => old.radius != radius || old.color != color;
 }

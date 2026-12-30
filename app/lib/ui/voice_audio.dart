@@ -219,7 +219,7 @@ class _VoiceAudioState extends State<VoiceAudio> {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(title, style: const TextStyle(color: Lalia.textDim)),
+            Text(title, style: TextStyle(color: Look.of(context).textDim)),
             Wrap(
               spacing: Lalia.gap,
               children: [

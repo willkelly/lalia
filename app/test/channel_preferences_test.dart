@@ -718,16 +718,16 @@ void main() {
       expect(store.state.conv('#dev').unread, 2);
       Color? countColor() =>
           tester.widget<Text>(textIn(menu, '2')).style?.color;
-      expect(countColor(), Lalia.textDim);
+      expect(countColor(), Look.standard.textDim);
       await choose(alertUseDefault);
-      expect(countColor(), Lalia.text);
+      expect(countColor(), Look.standard.text);
       Color? nameColor() =>
           tester.widget<Text>(textIn('chat:#dev', '#dev')).style?.color;
-      expect(nameColor(), Lalia.textFaint);
+      expect(nameColor(), Look.standard.textFaint);
       await choose('Restore brightness in sidebar');
       await tester.tap(composer('#general'));
       await tester.pumpAndSettle();
-      expect(nameColor(), Lalia.text);
+      expect(nameColor(), Look.standard.text);
       expect(typingIn(tester), ['#general']);
       expect(store.state.conv('#general').draft, 'draft');
       expect(tester.getSemantics(byId('chat:#dev')).label, '#dev, 2 unread');
@@ -856,7 +856,7 @@ void main() {
       expect(byId('activity:#music'), findsNothing);
       Color? countColor() =>
           tester.widget<Text>(textIn('pane:#dev', '1')).style?.color;
-      expect(countColor(), Lalia.textDim);
+      expect(countColor(), Look.standard.textDim);
       expect(
         tester.getSemantics(byId('chat:#dev')).label,
         '#dev, unsent text, notifications off, 1 unread',
@@ -866,7 +866,7 @@ void main() {
         choose(store, id, null);
       }
       await tester.pumpAndSettle();
-      expect(countColor(), Lalia.accentOn);
+      expect(countColor(), Look.standard.accentOn);
       expect(textIn('activity:#music', '1'), findsOneWidget);
       expect(store.state.unreadIn(1), 1);
     },

@@ -9,7 +9,6 @@ import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
 
-const _secondary = TextStyle(fontSize: 13, color: Lalia.soft);
 const _heading = TextStyle(fontSize: 16, fontWeight: FontWeight.w600);
 
 Widget _button(
@@ -31,13 +30,16 @@ Widget _button(
   ),
 );
 
-Widget _message(String text, {bool warning = false}) => Semantics(
-  liveRegion: true,
-  child: Text(
-    text,
-    style: TextStyle(color: warning ? Lalia.amber : Lalia.aqua),
-  ),
-);
+Widget _message(BuildContext context, String text, {bool warning = false}) =>
+    Semantics(
+      liveRegion: true,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: warning ? Look.of(context).amber : Look.of(context).aqua,
+        ),
+      ),
+    );
 
 String _failure(String reason) => switch (reason) {
   'unsupported' => 'Check the peer’s version.',
@@ -67,16 +69,19 @@ class CatalogScreen extends StatelessWidget {
         children: [
           if (s.coreStopped != null)
             _message(
+              context,
               'Lalia stopped. Reopen the profile to check your catalog.',
               warning: true,
             )
           else if (d.sent != null)
             _message(
+              context,
               edit == null ? 'Loading catalog…' : 'Saving on this device…',
             )
           else ...[
-            if (d.error case final error?) _message(error, warning: true),
-            if (d.notice case final notice?) _message(notice),
+            if (d.error case final error?)
+              _message(context, error, warning: true),
+            if (d.notice case final notice?) _message(context, notice),
             if (edit != null && p != null) ...[
               Text(
                 edit.unlist
@@ -90,10 +95,10 @@ class CatalogScreen extends StatelessWidget {
               ),
               Text(
                 'Audience: ${d.chat} · Paired device ${d.remote}',
-                style: _secondary,
+                style: Look.of(context).detail,
               ),
               if (edit.review)
-                ..._review(s, edit)
+                ..._review(context, s, edit)
               else
                 _Editor(store: store, dialog: d, edit: edit),
             ] else ...[
@@ -122,8 +127,8 @@ class CatalogScreen extends StatelessWidget {
                 ],
               ),
               if (s.catalogDrafts[d.chat] case final draft?)
-                ..._draft(p, draft),
-              if (p != null) ..._browse(s, p),
+                ..._draft(context, p, draft),
+              if (p != null) ..._browse(context, s, p),
             ],
           ],
         ],
@@ -131,16 +136,20 @@ class CatalogScreen extends StatelessWidget {
     );
   }
 
-  List<Widget> _draft(CatalogPage? page, CatalogEdit draft) {
+  List<Widget> _draft(
+    BuildContext context,
+    CatalogPage? page,
+    CatalogEdit draft,
+  ) {
     final d = dialog;
     final row = page == null ? null : d.current(page, draft.id);
     final existing = draft.original != null;
     return [
       const Text('Unpublished draft', style: _heading),
-      const Text(
+      Text(
         'One draft per chat. Publish or discard this draft before starting '
         'another edit or listing a new title. You can still unlist titles.',
-        style: _secondary,
+        style: Look.of(context).detail,
       ),
       SelectableText(
         [
@@ -181,7 +190,8 @@ class CatalogScreen extends StatelessWidget {
     ];
   }
 
-  List<Widget> _browse(UiState s, CatalogPage p) {
+  List<Widget> _browse(BuildContext context, UiState s, CatalogPage p) {
+    final look = Look.of(context);
     final d = dialog;
     final failures = p.handoffTotal;
     return [
@@ -189,16 +199,18 @@ class CatalogScreen extends StatelessWidget {
         'Listed only · Browsing never transfers a file. Downloading, playing '
         'or keeping a copy needs separate access.'
         '${s.online ? '' : ' Offline · Showing saved listings.'}',
-        style: _secondary,
+        style: look.detail,
       ),
       if (p.skipped > 0)
         _message(
+          context,
           'Skipped ${p.skipped} ${p.skipped == 1 ? 'entry' : 'entries'}: '
           'missing, unreadable or duplicated.',
           warning: true,
         ),
       if (failures > 0) ...[
         _message(
+          context,
           'Delivery failures: $failures (including unlistings). '
           'Reconnect to retry. Do not republish.',
           warning: true,
@@ -206,7 +218,7 @@ class CatalogScreen extends StatelessWidget {
         for (final failure in p.failures)
           Text(
             '${failure.id} · ${_failure(failure.reason)}',
-            style: _secondary,
+            style: look.detail,
           ),
       ],
       Wrap(
@@ -234,11 +246,12 @@ class CatalogScreen extends StatelessWidget {
             ),
         ],
       ),
-      for (final row in p.rows) _listing(s, row),
+      for (final row in p.rows) _listing(context, s, row),
     ];
   }
 
-  Widget _listing(UiState s, CatalogRow row) {
+  Widget _listing(BuildContext context, UiState s, CatalogRow row) {
+    final look = Look.of(context);
     final d = dialog;
     final data = row.metadata;
     final file = s.linkedFile(row);
@@ -254,7 +267,7 @@ class CatalogScreen extends StatelessWidget {
       explicitChildNodes: true,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: Lalia.panel,
+          color: look.panel,
           borderRadius: BorderRadius.circular(Lalia.radius),
         ),
         child: Padding(
@@ -263,26 +276,27 @@ class CatalogScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(data.title, style: _heading),
-              Text('$owner · Listed only', style: _secondary),
+              Text('$owner · Listed only', style: look.detail),
               for (final field in data.labels.entries.skip(1))
                 Text('${field.key}: ${field.value}'),
               if (row.failure case final reason?)
                 _message(
+                  context,
                   'Not delivered. ${_failure(reason)} Reconnect to retry.',
                   warning: true,
                 ),
               if (data.offerId == null)
-                const Text('No file linked', style: _secondary)
+                Text('No file linked', style: look.detail)
               else if (file == null || file.access != 'open')
                 Text(switch (file?.access) {
                   'revoked' => 'File offer withdrawn',
                   'expired' => 'File offer expired',
                   _ => 'Linked file unavailable',
-                }, style: _secondary)
+                }, style: look.detail)
               else
                 Text(
                   'Separate offer: ${file.filename} · ${byteSize(file.blob.size)}',
-                  style: _secondary,
+                  style: look.detail,
                 ),
               Wrap(
                 spacing: 6,
@@ -318,7 +332,7 @@ class CatalogScreen extends StatelessWidget {
     );
   }
 
-  List<Widget> _review(UiState s, CatalogEdit edit) {
+  List<Widget> _review(BuildContext context, UiState s, CatalogEdit edit) {
     final d = dialog;
     final problem = d.problem(s, edit);
     return [
@@ -329,7 +343,7 @@ class CatalogScreen extends StatelessWidget {
           Text('Separate offer: ${f.filename} · ${byteSize(f.blob.size)}'),
         Text('Offer ID: $id'),
       ],
-      Text('Listing ID: ${edit.id}', style: _secondary),
+      Text('Listing ID: ${edit.id}', style: Look.of(context).detail),
       Text(
         edit.unlist
             ? 'Remove this listing when the peer receives the change. '
@@ -340,7 +354,7 @@ class CatalogScreen extends StatelessWidget {
       ),
       if (edit.unlist && s.catalogDrafts[d.chat]?.id == edit.id)
         const Text('You’ll keep your draft and can use it for a new listing.'),
-      if (problem != null) _message(problem, warning: true),
+      if (problem != null) _message(context, problem, warning: true),
       Wrap(
         spacing: 8,
         children: [
@@ -406,9 +420,9 @@ class _EditorState extends State<_Editor> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: [
-        const Text(
+        Text(
           'Use labels, not paths. Only the title is required.',
-          style: _secondary,
+          style: Look.of(context).detail,
         ),
         for (final name in const ['Title', 'Edition', 'Episode', 'Category'])
           Semantics(
@@ -458,7 +472,7 @@ class _EditorState extends State<_Editor> {
         if (problem != null &&
             (s.catalogDrafts.containsKey(d.chat) ||
                 widget.edit.original != null))
-          _message(problem, warning: true),
+          _message(context, problem, warning: true),
         Wrap(
           spacing: 8,
           children: [

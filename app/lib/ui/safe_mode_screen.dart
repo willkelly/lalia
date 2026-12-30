@@ -40,6 +40,7 @@ class _NetworkNotices extends StatelessWidget {
   // to type and expose the whole notice to assistive technology.
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     // Include folded stacks: the notice itself can change how many fit.
     final columns = state.columnsFor(fit);
     bool showing(String id) => fit == 1
@@ -139,9 +140,9 @@ class _NetworkNotices extends StatelessWidget {
         ? null
         : () => store.dispatch(const OpenNetworkSetup(alerts: true));
     return DecoratedBox(
-      decoration: const BoxDecoration(
-        color: Lalia.panelRaised,
-        border: Border(left: BorderSide(color: Lalia.amber, width: 3)),
+      decoration: BoxDecoration(
+        color: look.panelRaised,
+        border: Border(left: BorderSide(color: look.amber, width: 3)),
       ),
       child: m.Row(
         children: [
@@ -182,8 +183,8 @@ class _NetworkNotices extends StatelessWidget {
                             state.core.signInNotice?.endpoint ?? '',
                             child: Text(
                               signIn,
-                              style: const TextStyle(
-                                color: Lalia.amber,
+                              style: TextStyle(
+                                color: look.amber,
                                 fontSize: 13,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -228,7 +229,7 @@ class _NetworkNotices extends StatelessWidget {
                           child: Text(
                             text,
                             style: TextStyle(
-                              color: Lalia.amber,
+                              color: look.amber,
                               fontSize: 13,
                               fontWeight: text == replacement
                                   ? FontWeight.bold

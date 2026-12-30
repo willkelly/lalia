@@ -33,7 +33,7 @@ get 82c6818dc81743c96de3a458f06175776ebfde4081195ea31ea6971838f25e38 \
     https://files.pythonhosted.org/packages/e5/2b/46bda4ef5a7ae4135dbfe27fc0368c44e5a349a897a54fdf2cedb8dcb66e/meson-1.7.2-py3-none-any.whl
 cd "$work"
 tar xf gst-plugins-bad-1.28.9.tar.xz
-git -C gst-plugins-bad-1.28.9 apply "$tool/bluray-dts.patch"
+git -C gst-plugins-bad-1.28.9 -c core.autocrlf=false -c core.eol=lf apply "$tool/bluray-dts.patch"
 "${digest[@]}" -c - <<<"0137eed8169edc7ff2e03804d11cbf5fd872cc153308cc1ec600d5e821f30343  gst-plugins-bad-1.28.9/gst/mpegtsdemux/tsdemux.c"
 options=(--buildtype=release --wrap-mode=nofallback -Dauto_features=disabled
          -Dmpegtsdemux=enabled -Dvideoparsers=enabled)

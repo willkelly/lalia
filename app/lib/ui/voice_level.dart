@@ -51,6 +51,7 @@ class _VoiceLevelState extends State<VoiceLevel> {
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: widget.level,
     builder: (context, level, _) {
+      final look = Look.of(context);
       final mark = widget.mark ?? level?.mark;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -72,9 +73,9 @@ class _VoiceLevelState extends State<VoiceLevel> {
                     borderRadius: BorderRadius.circular(4),
                     value: widget.open ? (level?.heard ?? 0) / 100 : 0,
                     color: mark != null && (level?.heard ?? 0) >= mark
-                        ? Lalia.accent
-                        : Lalia.textDim,
-                    backgroundColor: Lalia.line,
+                        ? look.accent
+                        : look.textDim,
+                    backgroundColor: look.line,
                   ),
                 ),
               ),
@@ -89,7 +90,7 @@ class _VoiceLevelState extends State<VoiceLevel> {
                       inactiveTrackColor: Colors.transparent,
                       activeTickMarkColor: Colors.transparent,
                       inactiveTickMarkColor: Colors.transparent,
-                      thumbColor: Lalia.text,
+                      thumbColor: look.text,
                     ),
                     child: Slider(
                       max: 100,
@@ -111,7 +112,7 @@ class _VoiceLevelState extends State<VoiceLevel> {
                   widget.mark == null ? 'Mark: automatic' : 'Mark: your own',
                   if (!widget.open) 'The microphone is off.',
                 ].join(' · '),
-                style: const TextStyle(fontSize: 14, color: Lalia.textDim),
+                style: TextStyle(fontSize: 14, color: look.textDim),
               ),
               if (widget.mark != null)
                 OutlinedButton(

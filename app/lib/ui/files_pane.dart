@@ -20,24 +20,24 @@ import 'sidebar.dart' show OffButton, Pressable;
 import 'store.dart';
 import 'theme.dart';
 
-const _small = TextStyle(fontSize: 13, color: Lalia.dim);
-const _wrong = TextStyle(fontSize: 13, color: Lalia.problem);
-
 /// The name, sign and colour of a kind of file. Null is a folder.
-(String, IconData, Color) kindLook(FileKindDto? kind) => switch (kind) {
-  null => ('Folder', Icons.folder_outlined, Lalia.accent),
-  FileKindDto.film => ('Films', Icons.movie_outlined, Lalia.dmNumber),
-  FileKindDto.music => ('Music', Icons.music_note_outlined, Lalia.nicks[0]),
-  FileKindDto.picture => ('Pictures', Icons.image_outlined, Lalia.nicks[5]),
+(String, IconData, Color) kindLook(
+  Look look,
+  FileKindDto? kind,
+) => switch (kind) {
+  null => ('Folder', Icons.folder_outlined, look.accent),
+  FileKindDto.film => ('Films', Icons.movie_outlined, look.dmNumber),
+  FileKindDto.music => ('Music', Icons.music_note_outlined, look.nameColour(0)),
+  FileKindDto.picture => ('Pictures', Icons.image_outlined, look.nameColour(5)),
   FileKindDto.document => (
     'Documents',
     Icons.description_outlined,
-    Lalia.nicks[4],
+    look.nameColour(4),
   ),
   FileKindDto.other => (
     'Other',
     Icons.insert_drive_file_outlined,
-    Lalia.textFaint,
+    look.textFaint,
   ),
 };
 
@@ -478,6 +478,7 @@ class _FilesPaneState extends State<FilesPane> {
     BoxConstraints bounds, {
     required bool pinned,
   }) {
+    final look = Look.of(context);
     final underBar = bounds.maxHeight - bounds.minHeight;
     if (view.shows != _shows) {
       _shows = view.shows;
@@ -489,7 +490,7 @@ class _FilesPaneState extends State<FilesPane> {
     }
     final top = ColoredBox(
       key: _top,
-      color: s.activeChat == id ? Lalia.bg : Lalia.inactivePane,
+      color: s.activeChat == id ? look.bg : look.inactivePane,
       child: _head(view, room),
     );
     final side = room.isNarrow ? 6.0 : 14.0;
@@ -518,7 +519,11 @@ class _FilesPaneState extends State<FilesPane> {
                         ),
                       ),
                       if (words != null)
-                        Text(words, textAlign: TextAlign.center, style: _small),
+                        Text(
+                          words,
+                          textAlign: TextAlign.center,
+                          style: look.small,
+                        ),
                     ],
                   ),
                 ),
@@ -605,6 +610,7 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   Widget _head(FilesView view, _Room room) {
+    final look = Look.of(context);
     final at = folderAt(id), answer = view.answer;
     final folder = at == null ? null : _folder(at.share);
     final gone = answer?.gone ?? false;
@@ -642,7 +648,7 @@ class _FilesPaneState extends State<FilesPane> {
                   liveRegion: view.isFiltered,
                   child: Text(
                     summary,
-                    style: const TextStyle(fontSize: 14, color: Lalia.soft),
+                    style: TextStyle(fontSize: 14, color: look.soft),
                   ),
                 ),
               if (!gone)
@@ -667,7 +673,7 @@ class _FilesPaneState extends State<FilesPane> {
                   at == null
                       ? '${_folder(missing.share)?.name ?? 'A folder'}: $words'
                       : words,
-                  style: _small,
+                  style: look.small,
                 ),
             // Closing the details must not move the filters to another line.
             if (room == _Room.wide)
@@ -689,6 +695,7 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   Widget _crumbs(FileSpot at, SharedFolderDto folder) {
+    final look = Look.of(context);
     final parts = at.path.split('/');
     Widget step(String name, String path) => TextButton(
       style: TextButton.styleFrom(
@@ -706,10 +713,10 @@ class _FilesPaneState extends State<FilesPane> {
       children: [
         step(folder.name, ''),
         for (var i = 0; i < parts.length - 1; i++) ...[
-          const Text('›', style: _small),
+          Text('›', style: look.small),
           step(parts[i], parts.take(i + 1).join('/')),
         ],
-        const Text('›', style: _small),
+        Text('›', style: look.small),
       ],
     );
   }
@@ -735,9 +742,9 @@ class _FilesPaneState extends State<FilesPane> {
             icon: Icons.add,
           )
         else
-          const Text(
+          Text(
             'Lalia cannot share a folder of this computer yet.',
-            style: _small,
+            style: Look.of(context).small,
           ),
       ];
     }
@@ -779,10 +786,11 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   Widget? _ownWords(SharedFolderDto? folder) {
+    final look = Look.of(context);
     if (folder == null || !folder.mine) return null;
     final own = folder.own;
     if (own == null) {
-      return const Text('On another device of yours.', style: _small);
+      return Text('On another device of yours.', style: look.small);
     }
     final offset = store.calendarOffset;
     final looked =
@@ -791,7 +799,7 @@ class _FilesPaneState extends State<FilesPane> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('\u2068${own.place}\u2069', style: _small),
+        Text('\u2068${own.place}\u2069', style: look.small),
         Text(switch (own.look) {
           LookDto.looking when own.found == BigInt.zero =>
             'Waiting for the disk to answer…',
@@ -801,22 +809,24 @@ class _FilesPaneState extends State<FilesPane> {
             '${fileCount(own.unread.toInt(), 'file')} still to read before '
                 'others can get them',
           LookDto.quiet || LookDto.away => 'Last look: $looked',
-        }, style: _small),
+        }, style: look.small),
         if (own.look == LookDto.quiet && own.unread > BigInt.zero)
           Text(
             '${fileCount(own.unread.toInt(), 'file')} could not be read. '
             'Look again tries ${own.unread == BigInt.one ? 'it' : 'them'} '
             'once more.',
-            style: _small,
+            style: look.small,
           ),
-        if (own.written.isNotEmpty) Text(_written(own.written), style: _small),
+        if (own.written.isNotEmpty)
+          Text(_written(own.written), style: look.small),
         if (own.silent)
-          const Text(
+          Text(
             'Lalia may not notice changes in this folder by itself. '
             'Look again finds them.',
-            style: _small,
+            style: look.small,
           ),
-        if (own.problem case final problem?) Text(problem, style: _wrong),
+        if (own.problem case final problem?)
+          Text(problem, style: look.problemDetail),
       ],
     );
   }
@@ -831,19 +841,20 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   Widget? _followWords(FileSpot? at) {
+    final look = Look.of(context);
     final follow = at == null ? null : s.files.followOf(at);
     if (follow == null) return null;
     if (follow.targetGone) {
       return Text(
         'Nothing comes now: \u2068${follow.target}\u2069 is not there.',
-        style: _wrong,
+        style: look.problemDetail,
       );
     }
     return follow.open == 0
         ? null
         : Text(
             '${fileCount(follow.open, 'file')} still to come',
-            style: _small,
+            style: look.small,
           );
   }
 
@@ -868,7 +879,7 @@ class _FilesPaneState extends State<FilesPane> {
           contentPadding: const EdgeInsets.symmetric(vertical: 11),
           prefixIcon: const Icon(Icons.search, size: 18),
           enabledBorder: OutlineInputBorder(
-            borderSide: const BorderSide(color: Lalia.divider),
+            borderSide: BorderSide(color: Look.of(context).divider),
             borderRadius: BorderRadius.circular(10),
           ),
           border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
@@ -885,6 +896,7 @@ class _FilesPaneState extends State<FilesPane> {
   );
 
   Widget _chips(FilesView view, SharedFolderDto? folder) {
+    final look = Look.of(context);
     final counts = {
       for (final count in view.answer?.kinds ?? const <KindCountDto>[])
         count.kind: count.files,
@@ -905,8 +917,8 @@ class _FilesPaneState extends State<FilesPane> {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
         decoration: BoxDecoration(
-          color: on ? Lalia.accentTint : null,
-          border: Border.all(color: on ? Lalia.accentTint : Lalia.line),
+          color: on ? look.accentTint : null,
+          border: Border.all(color: on ? look.accentTint : look.line),
           borderRadius: BorderRadius.circular(20),
         ),
         child: Row(
@@ -915,7 +927,7 @@ class _FilesPaneState extends State<FilesPane> {
           children: [
             if (tick && on) const Icon(Icons.check, size: 14),
             Text(label, style: const TextStyle(fontSize: 14)),
-            if (n != null) Text('$n', style: _small),
+            if (n != null) Text('$n', style: look.small),
           ],
         ),
       ),
@@ -935,7 +947,7 @@ class _FilesPaneState extends State<FilesPane> {
             if (kind == view.kind || counts.containsKey(kind))
               chip(
                 kind.name,
-                kindLook(kind).$1,
+                kindLook(look, kind).$1,
                 n: counts[kind] ?? 0,
                 on: kind == view.kind,
                 press: FilterFiles(
@@ -975,6 +987,7 @@ class _FilesPaneState extends State<FilesPane> {
     VoidCallback press, {
     required String name,
   }) {
+    final look = Look.of(context);
     final size = 20 * iconScale(context);
     if (value == null) return SizedBox(width: size + 4);
     final on = value.$1;
@@ -995,9 +1008,9 @@ class _FilesPaneState extends State<FilesPane> {
             width: size,
             height: size,
             decoration: BoxDecoration(
-              color: on == false ? null : Lalia.accent,
+              color: on == false ? null : look.accent,
               border: Border.all(
-                color: on == false ? Lalia.divider : Lalia.accent,
+                color: on == false ? look.divider : look.accent,
                 width: 1.5,
               ),
               borderRadius: BorderRadius.circular(6),
@@ -1007,7 +1020,7 @@ class _FilesPaneState extends State<FilesPane> {
                 : Icon(
                     on == null ? Icons.remove : Icons.check,
                     size: size - 5,
-                    color: Lalia.accentOn,
+                    color: look.accentOn,
                   ),
           ),
         ),
@@ -1017,6 +1030,7 @@ class _FilesPaneState extends State<FilesPane> {
 
   Widget _orderRow(FilesView view, _Room room) {
     Widget by(FolderOrderDto order, String name) {
+      final look = Look.of(context);
       final on = view.order == order;
       return Pressable(
         identifier: ident('files-order', order.name),
@@ -1032,7 +1046,7 @@ class _FilesPaneState extends State<FilesPane> {
             on ? '$name ${view.descending ? '↓' : '↑'}' : name,
             maxLines: 1,
             softWrap: false,
-            style: TextStyle(fontSize: 13, color: on ? Lalia.text : Lalia.dim),
+            style: TextStyle(fontSize: 13, color: on ? look.text : look.dim),
           ),
         ),
       );
@@ -1129,6 +1143,7 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   Widget _group(String share) {
+    final look = Look.of(context);
     final folder = _folder(share);
     if (folder == null) return const SizedBox();
     final all = [
@@ -1148,7 +1163,7 @@ class _FilesPaneState extends State<FilesPane> {
         : 'has news in';
     final tick = _tickOf(all, complete: complete);
     final choose = tick?.$1 == true ? 'Choose none' : 'Choose all';
-    const bold = TextStyle(fontWeight: FontWeight.w600, color: Lalia.text);
+    final bold = TextStyle(fontWeight: FontWeight.w600, color: look.text);
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
       child: Row(
@@ -1166,15 +1181,15 @@ class _FilesPaneState extends State<FilesPane> {
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 14, color: Lalia.soft),
+                style: TextStyle(fontSize: 14, color: look.soft),
               ),
             ),
           ),
           if (folder.follows.any((follow) => follow.path.isEmpty))
             _end(
-              const Text(
+              Text(
                 'comes by itself',
-                style: TextStyle(fontSize: 13, color: Lalia.accent),
+                style: TextStyle(fontSize: 13, color: look.accent),
               ),
             )
           else if (tick != null)
@@ -1206,8 +1221,9 @@ class _FilesPaneState extends State<FilesPane> {
       ? ''
       : shortDay(ms, store.calendarOffset, now: store.wallClock());
 
-  static Widget _tag(String text, {required bool good}) {
-    final colour = good ? Lalia.accent : Lalia.warning;
+  Widget _tag(String text, {required bool good}) {
+    final look = Look.of(context);
+    final colour = good ? look.accent : look.warning;
     return Container(
       margin: const EdgeInsets.only(left: 8),
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
@@ -1219,17 +1235,20 @@ class _FilesPaneState extends State<FilesPane> {
     );
   }
 
-  static const _here = Row(
+  Widget get _here => Row(
     mainAxisSize: MainAxisSize.min,
     spacing: 4,
     children: [
-      Glyph(Icons.check, size: 16, color: Lalia.accent),
-      Text('here', style: TextStyle(fontSize: 13, color: Lalia.accent)),
+      Glyph(Icons.check, size: 16, color: Look.of(context).accent),
+      Text(
+        'here',
+        style: TextStyle(fontSize: 13, color: Look.of(context).accent),
+      ),
     ],
   );
 
   Widget _tile(FileKindDto? kind, {double size = 34}) {
-    final (_, icon, colour) = kindLook(kind);
+    final (_, icon, colour) = kindLook(Look.of(context), kind);
     final side = size * iconScale(context);
     return Container(
       width: side,
@@ -1243,6 +1262,7 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   Widget _row(FilesView view, FilesEntry entry, _Room room) {
+    final look = Look.of(context);
     final folder = entry.folder, file = entry.file;
     final share = _folder(entry.share), owner = _owner(entry.share);
     final whole = folder != null && folder.path.isEmpty;
@@ -1303,13 +1323,13 @@ class _FilesPaneState extends State<FilesPane> {
       padding: const EdgeInsets.symmetric(horizontal: 9),
       decoration: BoxDecoration(
         color: isTicked
-            ? Lalia.accent.withValues(alpha: .08)
+            ? look.accent.withValues(alpha: .08)
             : framed
-            ? Lalia.panelRaised
+            ? look.panelRaised
             : null,
         border: Border.all(
           color: framed && s.activeChat == id
-              ? Lalia.accent.withValues(alpha: .6)
+              ? look.accent.withValues(alpha: .6)
               : Colors.transparent,
         ),
         borderRadius: BorderRadius.circular(10),
@@ -1352,13 +1372,15 @@ class _FilesPaneState extends State<FilesPane> {
                   under,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: isFileProblem(use) ? _wrong : _small,
+                  style: isFileProblem(use) ? look.problemDetail : look.small,
                 ),
             ],
           ),
         ),
-        size: ExcludeSemantics(child: Text(size, style: _small)),
-        date: ExcludeSemantics(child: Text(day, maxLines: 1, style: _small)),
+        size: ExcludeSemantics(child: Text(size, style: look.small)),
+        date: ExcludeSemantics(
+          child: Text(day, maxLines: 1, style: look.small),
+        ),
         end: film == null
             ? end
             : Row(mainAxisSize: MainAxisSize.min, children: [film, ?end]),
@@ -1378,7 +1400,7 @@ class _FilesPaneState extends State<FilesPane> {
         name,
         ?tag,
         if (gone) 'taken away',
-        kindLook(file?.kind).$1,
+        kindLook(look, file?.kind).$1,
         size,
         if (day.isNotEmpty) day,
         ?state,
@@ -1398,13 +1420,14 @@ class _FilesPaneState extends State<FilesPane> {
   }
 
   (Widget?, String?) _folderEnd(FolderInsideDto folder, {required bool isOwn}) {
-    if (isOwn) return (const Text('yours', style: _small), 'yours');
+    final look = Look.of(context);
+    if (isOwn) return (Text('yours', style: look.small), 'yours');
     if (folder.files > 0 && folder.here == folder.files) return (_here, 'here');
     if (folder.here == 0) {
       return (const Glyph(Icons.chevron_right, size: 18), null);
     }
     final words = '${folder.here} of ${folder.files} here';
-    return (Text(words, style: _small), words);
+    return (Text(words, style: look.small), words);
   }
 
   /// What can be played of [file]. One that is still being written cannot.
@@ -1480,12 +1503,13 @@ class _FilesPaneState extends State<FilesPane> {
 
   /// What stands at the end of a file's line, and how a voice says it.
   (Widget?, String?) _fileEnd(FolderFileDto file, FileUse? use, String name) {
+    final look = Look.of(context);
     (Widget?, String?) said(String? words, [List<Widget> buttons = const []]) =>
         (
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (words != null) Text(words, style: _small),
+              if (words != null) Text(words, style: Look.of(context).small),
               ...buttons,
             ],
           ),
@@ -1526,8 +1550,8 @@ class _FilesPaneState extends State<FilesPane> {
               child: CircularProgressIndicator(
                 value: part,
                 strokeWidth: 2.5,
-                color: Lalia.accent,
-                backgroundColor: Lalia.line,
+                color: look.accent,
+                backgroundColor: look.line,
               ),
             ),
           ),
@@ -1559,7 +1583,7 @@ class _FilesPaneState extends State<FilesPane> {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(8),
             ),
-            foregroundColor: file.olderHere ? Lalia.warning : null,
+            foregroundColor: file.olderHere ? look.warning : null,
           ),
           onPressed: _on ? () => _getFile(file) : null,
           child: Text(label, semanticsLabel: '$label $name'),
@@ -1582,6 +1606,7 @@ class _FilesPaneState extends State<FilesPane> {
   // The bar.
 
   Widget _bar() {
+    final look = Look.of(context);
     final files = s.files, n = files.ticks.length, waits = files.notReady;
     final notes = [
       if (waits > 0) '${waits == 1 ? '1 is' : '$waits are'} not ready yet',
@@ -1594,10 +1619,10 @@ class _FilesPaneState extends State<FilesPane> {
       container: true,
       explicitChildNodes: true,
       child: Material(
-        color: Lalia.panelRaised,
+        color: look.panelRaised,
         elevation: 12,
         shape: RoundedRectangleBorder(
-          side: const BorderSide(color: Lalia.divider),
+          side: BorderSide(color: look.divider),
           borderRadius: BorderRadius.circular(14),
         ),
         child: Padding(
@@ -1625,7 +1650,7 @@ class _FilesPaneState extends State<FilesPane> {
                             ),
                             TextSpan(
                               text: ' · ${byteSize(files.tickedBytes.toInt())}',
-                              style: _small,
+                              style: look.small,
                             ),
                           ],
                         ),
@@ -1633,7 +1658,7 @@ class _FilesPaneState extends State<FilesPane> {
                     if (notes.isNotEmpty)
                       Text(
                         notes.join('. '),
-                        style: _small.copyWith(color: Lalia.warning),
+                        style: look.small.copyWith(color: look.warning),
                       ),
                   ],
                 ),
@@ -1667,6 +1692,7 @@ class _FilesPaneState extends State<FilesPane> {
   // The details.
 
   Widget _details(FolderFileDto file) {
+    final look = Look.of(context);
     final waiting = s.files.isWaitedFor(file);
     final film = _film(file);
     final unread = _waitsForHash(file, film);
@@ -1686,7 +1712,7 @@ class _FilesPaneState extends State<FilesPane> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(name, style: _small),
+          Text(name, style: Look.of(context).small),
           SelectableText(value, style: const TextStyle(fontSize: 14)),
         ],
       ),
@@ -1696,9 +1722,9 @@ class _FilesPaneState extends State<FilesPane> {
       container: true,
       explicitChildNodes: true,
       child: Container(
-        decoration: const BoxDecoration(
-          color: Lalia.panelRaised,
-          border: Border(left: BorderSide(color: Lalia.divider)),
+        decoration: BoxDecoration(
+          color: look.panelRaised,
+          border: Border(left: BorderSide(color: look.divider)),
         ),
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
@@ -1730,7 +1756,7 @@ class _FilesPaneState extends State<FilesPane> {
                   byteSize(file.size.toInt()),
                   if (day.isNotEmpty) day,
                 ].join(' · '),
-                style: _small,
+                style: look.small,
               ),
               for (final note in notes)
                 Padding(
@@ -1739,7 +1765,7 @@ class _FilesPaneState extends State<FilesPane> {
                     note,
                     style: TextStyle(
                       fontSize: 14,
-                      color: isFileProblem(use) ? Lalia.problem : Lalia.soft,
+                      color: isFileProblem(use) ? look.problem : look.soft,
                     ),
                   ),
                 ),

@@ -14,8 +14,8 @@ import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
 
-const _frame = BoxDecoration(
-  border: Border.fromBorderSide(BorderSide(color: Lalia.line)),
+BoxDecoration _frame(BuildContext context) => BoxDecoration(
+  border: Border.fromBorderSide(BorderSide(color: Look.of(context).line)),
   borderRadius: BorderRadius.all(Radius.circular(Lalia.radius)),
 );
 
@@ -209,7 +209,7 @@ class MessagePicture extends StatelessWidget {
                   // A smaller picture stands in the middle of its box, which
                   // is seen: an empty place would look like a fault.
                   if (here && picture != size)
-                    const DecoratedBox(decoration: _frame),
+                    DecoratedBox(decoration: _frame(context)),
                   if (here) Center(child: _picture(context, picture)),
                   if (!here ||
                       use?.state == FileUseState.cannotSave ||
@@ -231,7 +231,7 @@ class MessagePicture extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          const ColoredBox(color: Lalia.panelRaised),
+          ColoredBox(color: Look.of(context).panelRaised),
           PicturePixels(
             store: store,
             file: named,
@@ -276,7 +276,9 @@ class MessagePicture extends StatelessWidget {
     };
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 6, 4, 2),
-      decoration: over ? _frame.copyWith(color: Lalia.scrim) : _frame,
+      decoration: over
+          ? _frame(context).copyWith(color: Look.of(context).scrim)
+          : _frame(context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

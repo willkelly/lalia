@@ -24,11 +24,11 @@ import 'watch.dart';
 // ([playerView]), and else a dark surface that shows where the playhead
 // is.
 
-Color _toneColor(Tone tone) => switch (tone) {
-  Tone.good => Lalia.accent,
-  Tone.attention => Lalia.warning,
-  Tone.problem => Lalia.danger,
-  Tone.plain => Lalia.soft,
+Color _toneColor(BuildContext context, Tone tone) => switch (tone) {
+  Tone.good => Look.of(context).accent,
+  Tone.attention => Look.of(context).warning,
+  Tone.problem => Look.of(context).danger,
+  Tone.plain => Look.of(context).soft,
 };
 
 Widget _playbackButton({
@@ -93,7 +93,7 @@ class RoomAction extends StatelessWidget {
       'reclaim' => TextButton(onPressed: onPressed, child: label),
       'leave' => TextButton(
         onPressed: onPressed,
-        style: TextButton.styleFrom(foregroundColor: Lalia.danger),
+        style: TextButton.styleFrom(foregroundColor: Look.of(context).danger),
         child: label,
       ),
       _ =>
@@ -173,6 +173,7 @@ class RoomInvite extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final watch = store.watch;
     if (watch.open || watch.room?.chat != chat) return const SizedBox.shrink();
     final view = watchView(watch, nowMs: store.now());
@@ -184,19 +185,19 @@ class RoomInvite extends StatelessWidget {
       explicitChildNodes: true,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: const BoxDecoration(
-          color: Lalia.panelRaised,
-          border: Border(bottom: BorderSide(color: Lalia.line)),
+        decoration: BoxDecoration(
+          color: look.panelRaised,
+          border: Border(bottom: BorderSide(color: look.line)),
         ),
         child: Wrap(
           spacing: 8,
           runSpacing: 4,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            const Glyph(Icons.live_tv_outlined, size: 18, color: Lalia.accent),
-            Text(invite.text, style: const TextStyle(color: Lalia.text)),
+            Glyph(Icons.live_tv_outlined, size: 18, color: look.accent),
+            Text(invite.text, style: TextStyle(color: look.text)),
             if (view.waiting != null)
-              Text(view.waiting!, style: const TextStyle(color: Lalia.soft)),
+              Text(view.waiting!, style: TextStyle(color: look.soft)),
             for (final b in invite.buttons) RoomAction(store: store, button: b),
           ],
         ),
@@ -243,13 +244,16 @@ class RoomChip extends StatelessWidget {
                 Glyph(
                   Icons.live_tv_outlined,
                   size: 14,
-                  color: _toneColor(view.tone),
+                  color: _toneColor(context, view.tone),
                 ),
                 const SizedBox(width: 5),
                 Text(
                   chip,
                   maxLines: 1,
-                  style: TextStyle(fontSize: 13, color: _toneColor(view.tone)),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: _toneColor(context, view.tone),
+                  ),
                 ),
               ],
             ),
@@ -353,6 +357,7 @@ class _RoomPanelState extends State<RoomPanel>
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final player = store.playerShown;
     final now = store.now();
     final view = watchView(store.watch, nowMs: now, player: player);
@@ -460,7 +465,7 @@ class _RoomPanelState extends State<RoomPanel>
           Semantics(
             identifier: 'watch-hint',
             container: true,
-            child: Text(hint, style: const TextStyle(color: Lalia.soft)),
+            child: Text(hint, style: TextStyle(color: look.soft)),
           )
         else if (showing) ...[
           if (note != null && (unsynced == null || view.banner != unsynced))
@@ -468,15 +473,15 @@ class _RoomPanelState extends State<RoomPanel>
               identifier: 'watch-player',
               container: true,
               liveRegion: true,
-              child: Text(note, style: const TextStyle(color: Lalia.warning)),
+              child: Text(note, style: TextStyle(color: look.warning)),
             ),
           if (player?.silent ?? false)
             Semantics(
               identifier: 'watch-player-sound',
               container: true,
-              child: const Text(
+              child: Text(
                 'No sound on this device',
-                style: TextStyle(fontSize: 13, color: Lalia.soft),
+                style: TextStyle(fontSize: 13, color: look.soft),
               ),
             ),
           if (fetch != null)
@@ -493,14 +498,14 @@ class _RoomPanelState extends State<RoomPanel>
             ]),
         ],
         if (view.asked case final asked?)
-          Text(asked, style: const TextStyle(color: Lalia.warning)),
+          Text(asked, style: TextStyle(color: look.warning)),
         if (view.waiting case final waiting?)
-          Text(waiting, style: const TextStyle(color: Lalia.soft)),
+          Text(waiting, style: TextStyle(color: look.soft)),
         if (others.isNotEmpty || view.controlLine.isNotEmpty)
           Container(
             decoration: showing
-                ? const BoxDecoration(
-                    border: Border(top: BorderSide(color: Lalia.line)),
+                ? BoxDecoration(
+                    border: Border(top: BorderSide(color: look.line)),
                   )
                 : null,
             child: Wrap(
@@ -512,7 +517,7 @@ class _RoomPanelState extends State<RoomPanel>
                 if (view.controlLine.isNotEmpty)
                   Text(
                     view.controlLine,
-                    style: const TextStyle(color: Lalia.soft, fontSize: 13),
+                    style: TextStyle(color: look.soft, fontSize: 13),
                   ),
                 for (final b in others) RoomAction(store: store, button: b),
               ],
@@ -526,7 +531,7 @@ class _RoomPanelState extends State<RoomPanel>
       explicitChildNodes: true,
       label: 'Watch together',
       child: Container(
-        color: Lalia.panel,
+        color: look.panel,
         // Two lines of title can fill a short window. Then the header
         // scrolls away with the rest, so that every control can be reached.
         child: LayoutBuilder(
@@ -589,6 +594,7 @@ class _RoomPanelState extends State<RoomPanel>
   }
 
   Widget _wideScreen(RoomView view, PlayerView player, List<Widget> transport) {
+    final look = Look.of(context);
     final controls = [
       ?view.button('request'),
       ?view.button('cancel'),
@@ -660,7 +666,7 @@ class _RoomPanelState extends State<RoomPanel>
                         ...transport,
                         Text(
                           '${view.positionText} / ${view.durationText}',
-                          style: Lalia.time.copyWith(color: Lalia.text),
+                          style: Lalia.time.copyWith(color: look.text),
                         ),
                       ],
                     ),
@@ -672,7 +678,7 @@ class _RoomPanelState extends State<RoomPanel>
                           if (view.controlLine.isNotEmpty)
                             Text(
                               view.controlLine,
-                              style: const TextStyle(color: Lalia.text),
+                              style: TextStyle(color: look.text),
                             ),
                           for (final b in controls)
                             RoomAction(store: store, button: b),
@@ -688,9 +694,9 @@ class _RoomPanelState extends State<RoomPanel>
                           ),
                         ),
                         if (wide)
-                          const Text(
+                          Text(
                             'Esc · Back to panes',
-                            style: TextStyle(color: Lalia.soft),
+                            style: TextStyle(color: look.soft),
                           ),
                       ],
                     ),
@@ -717,6 +723,7 @@ class _RoomPanelState extends State<RoomPanel>
   /// As in the visual reference: the way back, the title, and the state
   /// with the audience.
   Widget _header(RoomView view) {
+    final look = Look.of(context);
     final status = [
       if (store.watch.network && view.chat != null)
         store.state.labelName(view.chat!),
@@ -728,8 +735,8 @@ class _RoomPanelState extends State<RoomPanel>
       padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: _fullscreen
           ? null
-          : const BoxDecoration(
-              border: Border(bottom: BorderSide(color: Lalia.line)),
+          : BoxDecoration(
+              border: Border(bottom: BorderSide(color: look.line)),
             ),
       child: m.Row(
         children: [
@@ -751,7 +758,7 @@ class _RoomPanelState extends State<RoomPanel>
                 () => store.watching(const PanelClosed()),
                 padding: EdgeInsets.zero,
                 constraints: iconButtonSize(context, 32),
-                color: Lalia.soft,
+                color: look.soft,
               ),
             ),
           Expanded(
@@ -760,10 +767,10 @@ class _RoomPanelState extends State<RoomPanel>
               view.title.isEmpty ? 'Watch together' : view.title,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 17,
                 fontWeight: FontWeight.w600,
-                color: Lalia.chrome,
+                color: look.chrome,
               ),
             ),
           ),
@@ -786,7 +793,7 @@ class _RoomPanelState extends State<RoomPanel>
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: _fullscreen ? 15 : 13,
-                    color: _toneColor(view.tone),
+                    color: _toneColor(context, view.tone),
                   ),
                 ),
               ),
@@ -819,7 +826,7 @@ class _RoomPanelState extends State<RoomPanel>
                       ),
                       child: Text(
                         [member.label, ...member.roles].join(' · '),
-                        style: const TextStyle(fontSize: 13, color: Lalia.text),
+                        style: TextStyle(fontSize: 13, color: look.text),
                       ),
                     ),
                   ),
@@ -838,11 +845,11 @@ class _RoomPanelState extends State<RoomPanel>
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: Lalia.panelRaised,
+        color: Look.of(context).panelRaised,
         borderRadius: BorderRadius.circular(Lalia.radius),
-        border: Border.all(color: _toneColor(tone)),
+        border: Border.all(color: _toneColor(context, tone)),
       ),
-      child: Text(text, style: const TextStyle(color: Lalia.text)),
+      child: Text(text, style: TextStyle(color: Look.of(context).text)),
     ),
   );
 
@@ -855,16 +862,16 @@ class _RoomPanelState extends State<RoomPanel>
       margin: const EdgeInsets.only(bottom: 8),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: Lalia.panelRaised,
+        color: Look.of(context).panelRaised,
         borderRadius: BorderRadius.circular(Lalia.radius),
-        border: Border.all(color: Lalia.danger),
+        border: Border.all(color: Look.of(context).danger),
       ),
       child: Wrap(
         spacing: 8,
         runSpacing: 4,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Text(e.text, style: const TextStyle(color: Lalia.text)),
+          Text(e.text, style: TextStyle(color: Look.of(context).text)),
           Semantics(
             identifier: 'watch-dismiss',
             container: true,
@@ -889,7 +896,10 @@ class _RoomPanelState extends State<RoomPanel>
     children: [
       Padding(
         padding: const EdgeInsets.only(bottom: 6),
-        child: Text(view.titlesLine, style: const TextStyle(color: Lalia.soft)),
+        child: Text(
+          view.titlesLine,
+          style: TextStyle(color: Look.of(context).soft),
+        ),
       ),
       for (final t in view.titles)
         Pressable(
@@ -906,7 +916,7 @@ class _RoomPanelState extends State<RoomPanel>
                 left: BorderSide(
                   width: 3,
                   color: view.chosen == t.id
-                      ? Lalia.accent
+                      ? Look.of(context).accent
                       : Colors.transparent,
                 ),
               ),
@@ -918,10 +928,10 @@ class _RoomPanelState extends State<RoomPanel>
               crossAxisAlignment: WrapCrossAlignment.center,
               spacing: 8,
               children: [
-                Text(t.title, style: const TextStyle(color: Lalia.text)),
+                Text(t.title, style: TextStyle(color: Look.of(context).text)),
                 Text(
                   time(t.durationMs),
-                  style: Lalia.time.copyWith(color: Lalia.soft),
+                  style: Lalia.time.copyWith(color: Look.of(context).soft),
                 ),
               ],
             ),
@@ -937,13 +947,14 @@ class _RoomPanelState extends State<RoomPanel>
   /// room offers it. A single click in the room never takes the keyboard
   /// from the composer. In fullscreen it hides or shows the controls.
   Widget _surfaceOf(RoomView view, PlayerView? player, VoidCallback? toggle) {
+    final look = Look.of(context);
     final room = store.watch.room;
     final texture = player?.texture;
     final waiting = texture != null && (player?.waiting ?? false);
     final timeText = Text(
       '${view.positionText} / ${view.durationText}',
       key: const ValueKey('watch-time'),
-      style: Lalia.time.copyWith(color: Lalia.text),
+      style: Lalia.time.copyWith(color: look.text),
     );
     final state = view.ended
         ? 'The end'
@@ -980,7 +991,7 @@ class _RoomPanelState extends State<RoomPanel>
               border: _fullscreen
                   ? null
                   : Border.all(
-                      color: _surface.hasFocus ? Lalia.accent : Lalia.line,
+                      color: _surface.hasFocus ? look.accent : look.line,
                       width: _surface.hasFocus ? 2 : 1,
                     ),
             ),
@@ -1027,15 +1038,9 @@ class _RoomPanelState extends State<RoomPanel>
                         children: [
                           Text(
                             view.title,
-                            style: const TextStyle(
-                              color: Lalia.text,
-                              fontSize: 16,
-                            ),
+                            style: TextStyle(color: look.text, fontSize: 16),
                           ),
-                          Text(
-                            state,
-                            style: const TextStyle(color: Lalia.soft),
-                          ),
+                          Text(state, style: TextStyle(color: look.soft)),
                           timeText,
                         ],
                       ),
@@ -1051,6 +1056,7 @@ class _RoomPanelState extends State<RoomPanel>
   /// The seek bar where seeking is offered; otherwise how far along the
   /// playhead is, to read only.
   Widget _seek(RoomView view) {
+    final look = Look.of(context);
     final room = store.watch.room;
     final duration = (view.durationMs ?? 0).toDouble();
     final value = '${view.positionText} of ${view.durationText}';
@@ -1092,8 +1098,8 @@ class _RoomPanelState extends State<RoomPanel>
               child: LinearProgressIndicator(
                 value: view.fraction,
                 minHeight: 4,
-                color: Lalia.accent,
-                backgroundColor: Lalia.line,
+                color: look.accent,
+                backgroundColor: look.line,
               ),
             ),
           );
@@ -1105,7 +1111,7 @@ class _RoomPanelState extends State<RoomPanel>
         Text(
           'Group · ${time(group)}',
           textAlign: TextAlign.end,
-          style: Lalia.time.copyWith(color: Lalia.warning),
+          style: Lalia.time.copyWith(color: look.warning),
         ),
         Stack(
           alignment: Alignment.center,
@@ -1127,8 +1133,8 @@ class _RoomPanelState extends State<RoomPanel>
                       width: 5,
                       height: 14,
                       decoration: BoxDecoration(
-                        color: Lalia.warning,
-                        border: Border.all(color: Lalia.panel),
+                        color: look.warning,
+                        border: Border.all(color: look.panel),
                         borderRadius: BorderRadius.circular(3),
                       ),
                     ),

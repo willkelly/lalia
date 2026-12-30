@@ -196,10 +196,12 @@ class LaliaApp extends StatelessWidget {
     this.onReopenChat,
     this.networks,
     this.around,
+    this.look = Look.standard,
   });
 
   /// Drawn around the whole window, also around its dialogs.
   final TransitionBuilder? around;
+  final Look look;
 
   final Store store;
   final bool demo;
@@ -218,7 +220,8 @@ class LaliaApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'Lalia',
     debugShowCheckedModeBanner: false,
-    theme: Lalia.theme(),
+    theme: look.theme(),
+    themeAnimationDuration: Duration.zero,
     builder: around,
     home: Shell(
       key: _shellOf(store),
@@ -1347,7 +1350,7 @@ class ShellState extends State<Shell> {
             if (drawer && state.drawerOpen) ...[
               Positioned.fill(
                 child: ModalBarrier(
-                  color: Lalia.scrim,
+                  color: Look.of(context).scrim,
                   semanticsLabel: 'Close conversations',
                   onDismiss: () => store.dispatch(const DrawerChanged(false)),
                 ),
@@ -1478,8 +1481,8 @@ class ShellState extends State<Shell> {
       child: Container(
         constraints: const BoxConstraints(maxWidth: 720),
         padding: const EdgeInsets.all(Lalia.pad),
-        decoration: const BoxDecoration(
-          color: Lalia.dialog,
+        decoration: BoxDecoration(
+          color: Look.of(context).dialog,
           borderRadius: Lalia.tileCorners,
         ),
         child: directory.scope != state.memberScope || state.coreStopped != null
@@ -1638,7 +1641,7 @@ class ShellState extends State<Shell> {
                 const SizedBox(height: 12),
                 Text(
                   'Free space needed: ${byteSize(space)}',
-                  style: const TextStyle(color: Lalia.soft),
+                  style: TextStyle(color: Look.of(context).soft),
                 ),
               ],
               if (choosing) ...[
@@ -1706,7 +1709,7 @@ class ShellState extends State<Shell> {
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        Text(reason, style: const TextStyle(color: Lalia.amber)),
+        Text(reason, style: TextStyle(color: Look.of(context).amber)),
         TextButton(
           onPressed: () =>
               ServicesBinding.instance.exitApplication(AppExitType.cancelable),
@@ -1720,6 +1723,7 @@ class ShellState extends State<Shell> {
     final focus = layout.panes.singleWhere((pane) => pane.chat == layout.focus);
     final first = max(0, focus.column - fit + 1);
     Widget item(SavedPane pane) {
+      final look = Look.of(context);
       final page = store.openingPage(pane.chat);
       final active = pane == focus;
       return Expanded(
@@ -1728,13 +1732,10 @@ class ShellState extends State<Shell> {
         child: ClipRRect(
           borderRadius: Lalia.tileCorners,
           child: ColoredBox(
-            color: active ? Lalia.bg : Lalia.inactivePane,
+            color: active ? look.bg : look.inactivePane,
             child: page == null
-                ? const Center(
-                    child: Text(
-                      'Loading…',
-                      style: TextStyle(color: Lalia.soft),
-                    ),
+                ? Center(
+                    child: Text('Loading…', style: TextStyle(color: look.soft)),
                   )
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1748,7 +1749,7 @@ class ShellState extends State<Shell> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              color: active ? Lalia.accent : Lalia.textDim,
+                              color: active ? look.accent : look.textDim,
                               fontWeight: FontWeight.bold,
                             ),
                           ),
@@ -1817,7 +1818,7 @@ class ShellState extends State<Shell> {
             state.core.networkId == null
                 ? 'Starting…'
                 : 'No conversations available.',
-            style: const TextStyle(color: Lalia.soft),
+            style: TextStyle(color: Look.of(context).soft),
           ),
         ),
       );
@@ -2033,6 +2034,7 @@ class ShellState extends State<Shell> {
   /// Show a sliver of the neighbour's chrome, not a mounted transcript:
   /// a peek must never read a message or connect another editor.
   Widget _peek(Col column, double width, {required bool left}) {
+    final look = Look.of(context);
     final id = column.item.chat;
     return Positioned(
       left: left ? 0 : null,
@@ -2041,7 +2043,7 @@ class ShellState extends State<Shell> {
       bottom: 0,
       width: width,
       child: Material(
-        color: Lalia.inactivePane,
+        color: look.inactivePane,
         borderRadius: Lalia.tileCorners,
         child: Pressable(
           identifier: ident('peek', id),
@@ -2053,7 +2055,7 @@ class ShellState extends State<Shell> {
             child: Glyph(
               left ? Icons.chevron_left : Icons.chevron_right,
               size: 18,
-              color: Lalia.soft,
+              color: look.soft,
             ),
           ),
         ),

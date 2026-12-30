@@ -18,6 +18,7 @@ Future<KlipyGif?> pickGif(BuildContext context, Store store) {
     context: context,
     barrierColor: Colors.transparent,
     builder: (context) {
+      final look = Look.of(context);
       final size = MediaQuery.sizeOf(context);
       final left = min(max(origin.dx, 8.0), max(8.0, size.width - 408));
       final bottom = min(
@@ -25,10 +26,10 @@ Future<KlipyGif?> pickGif(BuildContext context, Store store) {
         max(8.0, size.height - 380),
       );
       return Dialog(
-        backgroundColor: Lalia.dialog,
+        backgroundColor: look.dialog,
         alignment: Alignment.bottomLeft,
-        shape: const RoundedRectangleBorder(
-          side: BorderSide(color: Lalia.dialogLine),
+        shape: RoundedRectangleBorder(
+          side: BorderSide(color: look.dialogLine),
           borderRadius: Lalia.tileCorners,
         ),
         insetPadding: EdgeInsets.fromLTRB(
@@ -132,6 +133,7 @@ class _PickerState extends State<_Picker> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final enabled = widget.store.externalMedia;
     return Padding(
       padding: const EdgeInsets.all(12),
@@ -157,17 +159,17 @@ class _PickerState extends State<_Picker> {
           Expanded(
             child: enabled
                 ? FutureBuilder(future: _results, builder: _grid)
-                : const Center(
+                : Center(
                     child: Text(
                       'Turn on Load GIFs in Settings.',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: Lalia.soft),
+                      style: TextStyle(color: look.soft),
                     ),
                   ),
           ),
-          const Text(
+          Text(
             'Powered by KLIPY',
-            style: TextStyle(fontSize: 12, color: Lalia.dim),
+            style: TextStyle(fontSize: 12, color: look.dim),
           ),
         ],
       ),
@@ -223,7 +225,7 @@ class _KlipyImageState extends State<KlipyImage> {
     const failed = Center(child: Icon(Icons.broken_image_outlined));
     if (_failed) return failed;
     final image = _image;
-    if (image == null) return const ColoredBox(color: Lalia.panel);
+    if (image == null) return ColoredBox(color: Look.of(context).panel);
     return Image(
       image: image,
       fit: BoxFit.contain,

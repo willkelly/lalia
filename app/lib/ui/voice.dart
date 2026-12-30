@@ -35,6 +35,7 @@ class VoiceRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final talking = signs.contains(VoiceSign.talking);
     return Row(
       children: [
@@ -43,7 +44,7 @@ class VoiceRow extends StatelessWidget {
             words,
             style: TextStyle(
               fontSize: 14,
-              color: talking ? Lalia.accent : Lalia.textDim,
+              color: talking ? look.accent : look.textDim,
             ),
           ),
         ),
@@ -58,8 +59,8 @@ class VoiceRow extends StatelessWidget {
                       _icon(sign),
                       size: 16,
                       color: sign == VoiceSign.talking
-                          ? Lalia.accent
-                          : Lalia.textDim,
+                          ? look.accent
+                          : look.textDim,
                       semanticLabel: sign.words,
                     ),
                   )
@@ -98,6 +99,7 @@ class VoiceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final voice = s.voice!, film = this.film;
     final here = film == null ? voice.place == chat : voice.film == film;
@@ -111,8 +113,8 @@ class VoiceTile extends StatelessWidget {
       child: Container(
         margin: const EdgeInsets.only(bottom: Lalia.gap),
         padding: const EdgeInsets.all(Lalia.gap),
-        decoration: const BoxDecoration(
-          color: Lalia.background,
+        decoration: BoxDecoration(
+          color: look.background,
           borderRadius: Lalia.tileCorners,
         ),
         child: Column(
@@ -136,7 +138,7 @@ class VoiceTile extends StatelessWidget {
                 ),
                 Text(
                   s.joinFilmWords,
-                  style: const TextStyle(fontSize: 13, color: Lalia.textDim),
+                  style: TextStyle(fontSize: 13, color: look.textDim),
                 ),
               ],
             ] else if (s.canJoinVoice(chat))
@@ -166,6 +168,7 @@ class _PushToTalk extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final hold = 'Hold to talk (${s.talkLabel})';
     // Still down after the microphone has failed is not talking.
@@ -220,17 +223,17 @@ class _PushToTalk extends StatelessWidget {
                     ),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(Lalia.radius),
-                      color: talking ? Lalia.accent : Lalia.panel,
+                      color: talking ? look.accent : look.panel,
                       border: Border.all(
                         width: edge,
-                        color: edge > 1 ? Lalia.text : Lalia.line,
+                        color: edge > 1 ? look.text : look.line,
                       ),
                     ),
                     child: SteadyText(
                       talking ? _release : hold,
                       all: [_release, hold],
                       style: TextStyle(
-                        color: talking ? Lalia.background : Lalia.text,
+                        color: talking ? look.background : look.text,
                         fontSize: 13,
                       ),
                     ),
@@ -252,6 +255,7 @@ class MicButtons extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state, mic = s.mic;
     final mine = s.voice?.mine;
     if (mine == null) return const SizedBox();
@@ -268,7 +272,7 @@ class MicButtons extends StatelessWidget {
             child: Glyph(
               micSign(mic),
               size: 20,
-              color: on ? Lalia.accent : Lalia.textDim,
+              color: on ? look.accent : look.textDim,
             ),
           ),
           const SizedBox(width: Lalia.gap),
@@ -280,6 +284,7 @@ class MicButtons extends StatelessWidget {
             micSign(mic),
             MuteMic(mine.join, on: false),
             hint: micProblem(s),
+            color: look.text,
           )
         else
           _button(
@@ -287,7 +292,7 @@ class MicButtons extends StatelessWidget {
             'Mute',
             micSign(mic),
             MuteMic(mine.join, on: true),
-            color: on ? Lalia.accent : Lalia.text,
+            color: on ? look.accent : look.text,
           ),
       ],
     );
@@ -300,7 +305,7 @@ Widget _button(
   IconData icon,
   VoiceDeed deed, {
   String? hint,
-  Color color = Lalia.text,
+  required Color color,
 }) => Semantics(
   identifier: 'voice:${label.toLowerCase()}',
   container: true,
@@ -368,6 +373,7 @@ class VoiceBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final voice = s.voice;
     final mine = voice?.mine;
@@ -383,7 +389,7 @@ class VoiceBar extends StatelessWidget {
       child: Text(
         text,
         style: TextStyle(
-          color: color ?? Lalia.text,
+          color: color ?? look.text,
           fontSize: 14,
           fontWeight: FontWeight.w500,
         ),
@@ -401,7 +407,7 @@ class VoiceBar extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.baseline,
         textBaseline: TextBaseline.alphabetic,
         children: [
-          Expanded(child: words('voice-notice', text, color: Lalia.warning)),
+          Expanded(child: words('voice-notice', text, color: look.warning)),
           if (s.voiceFailed)
             TextButton(
               onPressed: () => store.dispatch(const RetryVoice()),
@@ -428,7 +434,7 @@ class VoiceBar extends StatelessWidget {
             words(
               'voice-speaker',
               'No speaker right now. You can choose one under Audio.',
-              color: Lalia.warning,
+              color: look.warning,
             ),
           if (store.film case final film? when s.filmHidden)
             FilmView(
@@ -443,14 +449,14 @@ class VoiceBar extends StatelessWidget {
             words(
               'voice-unheard',
               _unheard(why, s.missingMicrophone),
-              color: Lalia.warning,
+              color: look.warning,
             )
           else if (s.microphoneCame)
             words(
               'voice-unheard',
               'There is a microphone now.'
                   '${s.holdsToTalk ? '' : ' Unmute to be heard.'}',
-              color: Lalia.warning,
+              color: look.warning,
             ),
           if (mine != null)
             Wrap(
@@ -500,7 +506,7 @@ class VoiceBar extends StatelessWidget {
                             'Waiting for others',
                           ?problem,
                         ].join(' · '),
-                        color: micColor(s),
+                        color: micColor(context, s),
                       ),
                     ),
                   ),
@@ -519,6 +525,7 @@ class VoiceBar extends StatelessWidget {
                         'Share a screen or window',
                         Icons.screen_share_outlined,
                         const ShareScreen(),
+                        color: look.text,
                       )
                     else if (mine.share != null)
                       _button(
@@ -526,14 +533,14 @@ class VoiceBar extends StatelessWidget {
                         'Stop sharing',
                         Icons.stop_screen_share_outlined,
                         const StopShare(),
-                        color: Lalia.accent,
+                        color: look.accent,
                       ),
                     _button(
                       store,
                       'Leave',
                       Icons.call_end,
                       const LeaveVoice(),
-                      color: Lalia.danger,
+                      color: look.danger,
                     ),
                     ...audio,
                   ],
@@ -573,7 +580,7 @@ class VoiceBar extends StatelessWidget {
     );
     return VoiceMenuBar(
       child: Material(
-        color: Lalia.panelRaised,
+        color: look.panelRaised,
         child: Padding(
           padding: const EdgeInsets.symmetric(
             horizontal: Lalia.gap,

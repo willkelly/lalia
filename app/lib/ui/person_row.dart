@@ -24,6 +24,7 @@ class PersonRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final text = Text(
       name,
       maxLines: maxLines,
@@ -43,7 +44,7 @@ class PersonRow extends StatelessWidget {
                   child: Hint(
                     link.label,
                     excludeFromSemantics: true,
-                    child: Dot(link.connected ? Lalia.online : Lalia.textFaint),
+                    child: Dot(link.connected ? look.online : look.textFaint),
                   ),
                 ),
         ),

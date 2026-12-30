@@ -236,7 +236,10 @@ class _ShareSoundState extends State<_ShareSound> {
     Widget line(String text) => Padding(
       padding: const EdgeInsets.all(Lalia.gap),
       child: narrow(
-        Text(text, style: const TextStyle(color: Lalia.textDim, fontSize: 13)),
+        Text(
+          text,
+          style: TextStyle(color: Look.of(context).textDim, fontSize: 13),
+        ),
       ),
     );
     final overflow = _includesChildren
@@ -267,7 +270,10 @@ class _ShareSoundState extends State<_ShareSound> {
               }, overflow: overflow),
             ),
             if (plays)
-              const Text(' · playing', style: TextStyle(color: Lalia.accent)),
+              Text(
+                ' · playing',
+                style: TextStyle(color: Look.of(context).accent),
+              ),
           ],
         ),
       ),
@@ -304,7 +310,9 @@ class _ShareSoundState extends State<_ShareSound> {
               onPressed: () => unawaited(_toggle()),
               icon: const Glyph(Icons.volume_up_outlined, size: 18),
               style: asks
-                  ? TextButton.styleFrom(foregroundColor: Lalia.accent)
+                  ? TextButton.styleFrom(
+                      foregroundColor: Look.of(context).accent,
+                    )
                   : null,
               label: Text(
                 asks
@@ -417,6 +425,7 @@ class ScreenTiles extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final share = store.state.voice?.mine?.share;
     final sharing = _sharing;
     if (share == null && sharing.isEmpty) return const SizedBox.shrink();
@@ -434,7 +443,7 @@ class ScreenTiles extends StatelessWidget {
       explicitChildNodes: true,
       child: Container(
         constraints: BoxConstraints(maxHeight: height),
-        color: Lalia.panelRaised,
+        color: look.panelRaised,
         padding: const EdgeInsets.symmetric(horizontal: Lalia.gap),
         child: SingleChildScrollView(
           // With a picture it has its full height, and the picture gets all
@@ -454,10 +463,7 @@ class ScreenTiles extends StatelessWidget {
                       liveRegion: true,
                       child: Text(
                         shareWords(share),
-                        style: const TextStyle(
-                          color: Lalia.accent,
-                          fontSize: 14,
-                        ),
+                        style: TextStyle(color: look.accent, fontSize: 14),
                       ),
                     ),
                   if (share != null &&
@@ -604,9 +610,9 @@ class StreamTile extends StatelessWidget {
         ),
         ?microphone,
         if (stream.sound != null && watching)
-          const Text(
+          Text(
             _headphones,
-            style: TextStyle(color: Lalia.textDim, fontSize: 13),
+            style: TextStyle(color: Look.of(context).textDim, fontSize: 13),
           ),
       ],
     );

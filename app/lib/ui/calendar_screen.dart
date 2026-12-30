@@ -12,7 +12,6 @@ import 'store.dart';
 import 'theme.dart';
 
 const _heading = TextStyle(fontSize: 16, fontWeight: FontWeight.w600);
-const _secondary = TextStyle(color: Lalia.textDim, fontSize: 13);
 const _gap = SizedBox(height: Lalia.gap);
 const _paused =
     'Safe mode is text only. You can draft events, but saving, cancelling and replying are paused.';
@@ -44,13 +43,16 @@ String _recovery(String code) => switch (code) {
   _ => 'Check the calendar and connection before trying again.',
 };
 
-Widget _notice(String text, {bool success = false}) => Semantics(
-  liveRegion: true,
-  child: Text(
-    text,
-    style: TextStyle(color: success ? Lalia.accent : Lalia.warning),
-  ),
-);
+Widget _notice(BuildContext context, String text, {bool success = false}) =>
+    Semantics(
+      liveRegion: true,
+      child: Text(
+        text,
+        style: TextStyle(
+          color: success ? Look.of(context).accent : Look.of(context).warning,
+        ),
+      ),
+    );
 
 String _answer(String? response) => switch (response) {
   'going' => 'Going',
@@ -110,9 +112,9 @@ class CalendarScreen extends StatelessWidget {
       );
     }
     if (unavailable != null) {
-      return SingleChildScrollView(child: _notice(unavailable));
+      return SingleChildScrollView(child: _notice(context, unavailable));
     }
-    return _agenda();
+    return _agenda(context);
   }
 
   Widget _field(CalendarField field, String label, bool enabled) {
@@ -193,7 +195,7 @@ class CalendarScreen extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: _secondary),
+        Text(label, style: Look.of(context).detail),
         Wrap(
           spacing: 8,
           children: [
@@ -225,6 +227,7 @@ class CalendarScreen extends StatelessWidget {
         ),
         if (!form.allDay && choices.isEmpty)
           _notice(
+            context,
             'This time is skipped by the clock change. Choose another time.',
           )
         else if (choices.length > 1)
@@ -285,13 +288,16 @@ class CalendarScreen extends StatelessWidget {
         ),
         _field(CalendarField.description, 'Description', enabled),
         _gap,
-        if (state.core.textOnly) _notice(_paused),
+        if (state.core.textOnly) _notice(context, _paused),
         if (unavailable != null)
-          _notice(unavailable)
+          _notice(context, unavailable)
         else if (changed) ...[
-          _notice('This event changed. Your draft has not been saved.'),
+          _notice(
+            context,
+            'This event changed. Your draft has not been saved.',
+          ),
           if (latest == null)
-            _notice('The event is no longer available.')
+            _notice(context, 'The event is no longer available.')
           else ...[
             Text(
               state.calendarCurrent(latest)
@@ -299,12 +305,12 @@ class CalendarScreen extends StatelessWidget {
                   : 'Last known event',
               style: _heading,
             ),
-            _details(latest, showAll: true),
+            _details(context, latest, showAll: true),
             if (state.calendarCurrent(latest) &&
                 latest.currentFor('edit', state.core.calendar!)) ...[
-              const Text(
+              Text(
                 'Choose “Use latest” to replace your draft with these values.',
-                style: _secondary,
+                style: Look.of(context).detail,
               ),
               TextButton(
                 onPressed: () =>
@@ -312,12 +318,13 @@ class CalendarScreen extends StatelessWidget {
                 child: const Text('Use latest'),
               ),
             ] else if (request?.error == 'stale_revision')
-              _notice('Waiting for the latest revision.'),
-            ..._alternatives(latest, showAll: true),
+              _notice(context, 'Waiting for the latest revision.'),
+            ..._alternatives(context, latest, showAll: true),
           ],
         ] else ...[
           if (original != null && original.disputed)
             ..._resolution(
+              context,
               original,
               enabled
                   ? (selected) =>
@@ -325,13 +332,13 @@ class CalendarScreen extends StatelessWidget {
                   : null,
             ),
           if (original?.scheduleId != null)
-            _notice('Saving clears all replies.')
+            _notice(context, 'Saving clears all replies.')
           else if (original?.rsvp != null || original?.rsvpUnsupported == true)
-            _notice('Saving clears the guest’s reply.'),
+            _notice(context, 'Saving clears the guest’s reply.'),
           if (agenda.problem case final problem?)
-            _notice(problem)
+            _notice(context, problem)
           else if (request?.error case final error?)
-            _notice(_recovery(error)),
+            _notice(context, _recovery(error)),
         ],
         Wrap(
           spacing: Lalia.gap,
@@ -345,6 +352,7 @@ class CalendarScreen extends StatelessWidget {
               )
             else if (request?.done == false)
               _notice(
+                context,
                 request!.refreshing ? 'Refreshing calendar…' : 'Saving change…',
               ),
             TextButton(
@@ -357,7 +365,7 @@ class CalendarScreen extends StatelessWidget {
     );
   }
 
-  Widget _agenda() {
+  Widget _agenda(BuildContext context) {
     final events = agenda.events(state.core);
     late final editable = {
       for (final row in events)
@@ -372,9 +380,9 @@ class CalendarScreen extends StatelessWidget {
     final header = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (state.core.textOnly) _notice(_paused),
-        if (_readOnly case final reason?) _notice(reason),
-        if (error != null) _notice(_recovery(error)),
+        if (state.core.textOnly) _notice(context, _paused),
+        if (_readOnly case final reason?) _notice(context, reason),
+        if (error != null) _notice(context, _recovery(error)),
         for (final form in state.calendarDrafts.values)
           if (form.original case final row?
               when _readOnly == null &&
@@ -389,14 +397,17 @@ class CalendarScreen extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-        if (requests.any((r) => r.refreshing)) _notice('Refreshing calendar…'),
+        if (requests.any((r) => r.refreshing))
+          _notice(context, 'Refreshing calendar…'),
         for (final request in requests.where((r) => !r.refreshing))
           if (!inline(request) && !request.done)
             _notice(
+              context,
               '${request.action.details?.title ?? request.action.before!.title}: Saving change…',
             )
           else if (!inline(request) && request.error != null)
             _notice(
+              context,
               '${request.action.details?.title ?? request.action.before!.title}: ${_recovery(request.error!)}',
             )
           else if (request.done &&
@@ -404,15 +415,16 @@ class CalendarScreen extends StatelessWidget {
               request.action.op != 'rsvp' &&
               request.action.saved(events))
             _notice(
+              context,
               request.action.op == 'cancel'
                   ? 'Cancellation saved here.'
                   : 'Event saved here.',
               success: true,
             ),
         if (!state.core.online)
-          const Text(
+          Text(
             'Offline · saved changes sync when you reconnect.',
-            style: _secondary,
+            style: Look.of(context).detail,
           ),
         if (events.isEmpty) const Text('No events in this chat yet.'),
       ],
@@ -466,7 +478,7 @@ class CalendarScreen extends StatelessWidget {
                 offset: agenda.time.offset,
                 use24Hour: use24Hour,
               ),
-              style: const TextStyle(color: Lalia.accent, fontSize: 14),
+              style: TextStyle(color: Look.of(context).accent, fontSize: 14),
             )
           else if (event.allDay)
             Text(allDayLabel(event))
@@ -491,8 +503,12 @@ class CalendarScreen extends StatelessWidget {
     },
   );
 
-  List<Widget> _resolution(CalendarRow row, ValueChanged<bool?>? onChanged) => [
-    ..._alternatives(row, showAll: true),
+  List<Widget> _resolution(
+    BuildContext context,
+    CalendarRow row,
+    ValueChanged<bool?>? onChanged,
+  ) => [
+    ..._alternatives(context, row, showAll: true),
     if (row.canResolve) ...[
       CheckboxListTile(
         contentPadding: EdgeInsets.zero,
@@ -500,50 +516,66 @@ class CalendarScreen extends StatelessWidget {
         value: agenda.resolveShown,
         onChanged: onChanged,
       ),
-      const Text(
+      Text(
         'If selected, saving replaces only the readable alternatives shown here. '
         'Unshown alternatives and those marked “Update needed” remain disputed.',
-        style: _secondary,
+        style: Look.of(context).detail,
       ),
     ],
   ];
 
-  List<Widget> _alternatives(CalendarRow row, {bool showAll = false}) {
+  List<Widget> _alternatives(
+    BuildContext context,
+    CalendarRow row, {
+    bool showAll = false,
+  }) {
+    final look = Look.of(context);
     final expanded = showAll || agenda.expanded == row.key;
     final omitted = row.alternativesOmitted;
     return [
       for (final alternative in row.alternatives) ...[
         const Divider(),
         _notice(
+          context,
           'Disputed · Alternative · Revision ${alternative.revision} (read-only)',
         ),
         if (alternative.cancelled)
-          _notice('Cancelled')
+          _notice(context, 'Cancelled')
         else
-          const Text('Not cancelled', style: _secondary),
+          Text('Not cancelled', style: look.detail),
         if (alternative.details case final event?)
           _schedule(event, expanded, disputed: true)
         else ...[
           Text(alternative.title, style: _heading),
-          _notice('Update needed'),
+          _notice(context, 'Update needed'),
         ],
         if (expanded)
-          Text('Schedule ID: ${alternative.scheduleId}', style: _secondary),
+          Text('Schedule ID: ${alternative.scheduleId}', style: look.detail),
       ],
       if (omitted > 0)
         _notice(
+          context,
           '$omitted more ${omitted == 1 ? 'alternative' : 'alternatives'} not shown.',
         ),
     ];
   }
 
-  Widget _details(CalendarRow row, {bool showAll = false}) {
+  Widget _details(
+    BuildContext context,
+    CalendarRow row, {
+    bool showAll = false,
+  }) {
+    final look = Look.of(context);
     final expanded = showAll || agenda.expanded == row.key;
     final event = row.details;
     final dispute = [
       if (row.disputed) ...[
-        _notice('Disputed · Current schedule · Revision ${row.revision}'),
-        if (expanded) Text('Schedule ID: ${row.scheduleId}', style: _secondary),
+        _notice(
+          context,
+          'Disputed · Current schedule · Revision ${row.revision}',
+        ),
+        if (expanded)
+          Text('Schedule ID: ${row.scheduleId}', style: look.detail),
       ],
     ];
     final network = row.scheduleId != null;
@@ -555,10 +587,11 @@ class CalendarScreen extends StatelessWidget {
           : network
           ? 'Invited by ${state.networkAccountName(row.organizer)}'
           : 'Invited by ${state.peerName(row.organizer)}',
-      style: _secondary,
+      style: look.detail,
     );
     final reset = !row.mine && row.rsvpReset && !row.cancelled
         ? _notice(
+            context,
             'The schedule changed. Your previous reply no longer counts. '
             '${row.allows('rsvp') ? 'Check the new schedule and reply again.' : 'Check the latest invitation before replying again.'}',
           )
@@ -568,10 +601,10 @@ class CalendarScreen extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           ...dispute,
-          if (row.cancelled) _notice('Cancelled'),
+          if (row.cancelled) _notice(context, 'Cancelled'),
           Text(row.title, style: _heading),
           organizer,
-          _notice('Update needed'),
+          _notice(context, 'Update needed'),
           ?reset,
         ],
       );
@@ -586,23 +619,24 @@ class CalendarScreen extends StatelessWidget {
       children: [
         ...dispute,
         if (row.cancelled)
-          _notice('Cancelled')
+          _notice(context, 'Cancelled')
         else if (status != null)
-          Text(status, style: _secondary),
+          Text(status, style: look.detail),
         _schedule(event, expanded, disputed: row.disputed),
         organizer,
         if (expanded) ...[
           if (!row.mine || network)
-            Text('Organizer ID: ${row.organizer}', style: _secondary),
+            Text('Organizer ID: ${row.organizer}', style: look.detail),
           Text(
             'Event ID: ${row.id} · Revision ${row.revision}',
-            style: _secondary,
+            style: look.detail,
           ),
         ],
         if (reset != null)
           reset
         else if (row.rsvpUnsupported)
           _notice(
+            context,
             row.mine
                 ? 'Unknown reply · Update needed to read the guest’s answer.'
                 : 'Unknown reply · Update needed to read your saved answer.',
@@ -622,19 +656,21 @@ class CalendarScreen extends StatelessWidget {
               Text(
                 '${state.networkAccountName(account)}: ${_answer(response.name)}',
               ),
-              if (expanded) Text('Account ID: $account', style: _secondary),
+              if (expanded) Text('Account ID: $account', style: look.detail),
             ],
         ],
         if (row.rsvpWaiting)
           _notice(
+            context,
             'Reply saved here. Waiting for the organizer to confirm the invitation before resending.',
           ),
-        if (_handoff(row) case final warning?) _notice(warning),
+        if (_handoff(row) case final warning?) _notice(context, warning),
       ],
     );
   }
 
-  Widget _card(CalendarRow row) {
+  Widget _card(BuildContext context, CalendarRow row) {
+    final look = Look.of(context);
     final request = state.requestFor(row);
     final current = state.calendarCurrent(row);
     final pending = agenda.cancelling;
@@ -657,7 +693,7 @@ class CalendarScreen extends StatelessWidget {
           selected: true,
           child: FilledButton(
             style: FilledButton.styleFrom(
-              disabledBackgroundColor: Lalia.accent,
+              disabledBackgroundColor: Look.of(context).accent,
               disabledForegroundColor: Colors.black,
             ),
             onPressed: null,
@@ -682,7 +718,7 @@ class CalendarScreen extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.only(top: Lalia.gap),
         child: Material(
-          color: Lalia.panelRaised,
+          color: look.panelRaised,
           borderRadius: BorderRadius.circular(Lalia.radius),
           child: InkWell(
             borderRadius: BorderRadius.circular(Lalia.radius),
@@ -697,14 +733,14 @@ class CalendarScreen extends StatelessWidget {
                   m.Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(child: _details(row)),
+                      Expanded(child: _details(context, row)),
                       if (expandable)
                         Hint(
                           expanded ? 'Show less' : 'Event details',
                           child: Glyph(
                             expanded ? Icons.expand_less : Icons.chevron_right,
                             size: 18,
-                            color: Lalia.soft,
+                            color: look.soft,
                           ),
                         ),
                     ],
@@ -712,29 +748,36 @@ class CalendarScreen extends StatelessWidget {
                   if (request != null && !request.refreshing) ...[
                     if (!request.done)
                       _notice(
+                        context,
                         request.action.op == 'rsvp'
                             ? 'Saving reply…'
                             : 'Saving change…',
                       )
                     else if (request.error case final error?)
-                      _notice(_recovery(error))
+                      _notice(context, _recovery(error))
                     else if (request.action.op == 'rsvp' &&
                         !row.rsvpWaiting &&
                         row.handoffFailure == null &&
                         request.action.saved([row]))
-                      _notice('Your reply was saved here.', success: true),
+                      _notice(
+                        context,
+                        'Your reply was saved here.',
+                        success: true,
+                      ),
                   ],
                   if (pending != null &&
                       action != null &&
                       state.canSchedule(view, action)) ...[
                     if (pending.disputed)
                       ..._resolution(
+                        context,
                         pending,
                         (selected) => store.dispatch(
                           CalendarResolveCancel(view, pending, selected!),
                         ),
                       ),
                     _notice(
+                      context,
                       row.cancelled
                           ? 'This event will stay cancelled.'
                           : row.scheduleId == null
@@ -786,7 +829,7 @@ class CalendarScreen extends StatelessWidget {
                             ),
                       ],
                     ),
-                    ..._alternatives(row),
+                    ..._alternatives(context, row),
                   ],
                 ],
               ),
@@ -811,7 +854,7 @@ class _EventList extends StatefulWidget {
   final CalendarAgenda agenda;
   final List<CalendarRow> events;
   final Widget header;
-  final Widget Function(CalendarRow) card;
+  final Widget Function(BuildContext, CalendarRow) card;
 
   @override
   State<_EventList> createState() => _EventListState();
@@ -832,12 +875,13 @@ class _EventListState extends State<_EventList> {
         if (split > 0)
           SliverList.builder(
             itemCount: split,
-            itemBuilder: (_, i) => widget.card(events[split - 1 - i]),
+            itemBuilder: (context, i) =>
+                widget.card(context, events[split - 1 - i]),
           ),
         SliverToBoxAdapter(key: center, child: widget.header),
         SliverList.builder(
           itemCount: events.length - split,
-          itemBuilder: (_, i) => widget.card(events[split + i]),
+          itemBuilder: (context, i) => widget.card(context, events[split + i]),
         ),
       ],
     );

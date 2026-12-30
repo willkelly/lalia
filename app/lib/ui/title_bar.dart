@@ -14,7 +14,7 @@ class TitleBar extends StatelessWidget {
     return Container(
       height: max((compact ? 24 : 38) * scale, target + 1),
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      color: Lalia.titleBar,
+      color: Look.of(context).titleBar,
       child: LayoutBuilder(
         builder: (context, box) => _bar(context, box.maxWidth, target),
       ),
@@ -22,6 +22,7 @@ class TitleBar extends StatelessWidget {
   }
 
   Widget _bar(BuildContext context, double width, double target) {
+    final look = Look.of(context);
     final state = store.state;
     final review =
         !friends &&
@@ -56,25 +57,26 @@ class TitleBar extends StatelessWidget {
           padding: const EdgeInsets.only(right: 9),
           child: Transform.rotate(
             angle: pi / 4,
-            child: const SizedBox.square(
+            child: SizedBox.square(
               key: ValueKey('brand'),
               dimension: 8,
-              child: ColoredBox(color: Lalia.aqua),
+              child: ColoredBox(color: look.aqua),
             ),
           ),
         ),
         if (brand)
-          const Text(
+          Text(
             'Lalia',
             style: TextStyle(
-              color: Lalia.chrome,
+              color: look.chrome,
               fontSize: 13,
               fontWeight: FontWeight.w600,
             ),
           ),
         if (tabs) ...[
           if (brand) const SizedBox(width: Lalia.gap),
-          for (final people in [false, true]) _tab(people, words, target),
+          for (final people in [false, true])
+            _tab(context, people, words, target),
         ],
         if (review)
           Pressable(
@@ -89,15 +91,11 @@ class TitleBar extends StatelessWidget {
               alignment: Alignment.center,
               padding: EdgeInsets.symmetric(horizontal: spelledOut ? 12 : 0),
               child: spelledOut
-                  ? const Text(
+                  ? Text(
                       label,
-                      style: TextStyle(color: Lalia.aqua, fontSize: 14),
+                      style: TextStyle(color: look.aqua, fontSize: 14),
                     )
-                  : const Glyph(
-                      Icons.note_alt_outlined,
-                      size: 20,
-                      color: Lalia.aqua,
-                    ),
+                  : Glyph(Icons.note_alt_outlined, size: 20, color: look.aqua),
             ),
           ),
         // Where the person is, and what waits elsewhere (N03).  It
@@ -129,23 +127,21 @@ class TitleBar extends StatelessWidget {
                             name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              color: Lalia.soft,
-                            ),
+                            style: TextStyle(fontSize: 13, color: look.soft),
                           ),
                         ),
                       ),
                     ),
                   ],
                   RoomChip(store: store),
-                  for (final id in state.activity) _activity(state, id, target),
+                  for (final id in state.activity)
+                    _activity(context, state, id, target),
                 ],
               ),
             ),
           ),
         const SizedBox(width: 12),
-        _status(statusWidth, target, em),
+        _status(context, statusWidth, target, em),
         if (overview)
           Pressable(
             identifier: 'overview',
@@ -155,8 +151,8 @@ class TitleBar extends StatelessWidget {
             onTap: () => store.dispatch(const OpenOverview()),
             child: SizedBox.square(
               dimension: target,
-              child: const Center(
-                child: Glyph(Icons.grid_view, size: 18, color: Lalia.soft),
+              child: Center(
+                child: Glyph(Icons.grid_view, size: 18, color: look.soft),
               ),
             ),
           ),
@@ -164,10 +160,11 @@ class TitleBar extends StatelessWidget {
     );
   }
 
-  Widget _tab(bool people, bool words, double target) {
+  Widget _tab(BuildContext context, bool people, bool words, double target) {
+    final look = Look.of(context);
     final selected = friends == people;
     final label = people ? 'Friends' : 'Chat';
-    final color = selected ? Lalia.accent : Lalia.textDim;
+    final color = selected ? look.accent : look.textDim;
     return Pressable(
       identifier: people ? 'show-friends' : 'show-chat',
       label: label,
@@ -187,7 +184,7 @@ class TitleBar extends StatelessWidget {
         decoration: BoxDecoration(
           border: Border(
             bottom: BorderSide(
-              color: selected ? Lalia.accent : Colors.transparent,
+              color: selected ? look.accent : Colors.transparent,
               width: 2,
             ),
           ),
@@ -210,7 +207,8 @@ class TitleBar extends StatelessWidget {
     );
   }
 
-  Widget _status(double width, double target, double em) {
+  Widget _status(BuildContext context, double width, double target, double em) {
+    final look = Look.of(context);
     final state = store.state;
     final jump = state.jump;
     if (jump != null) {
@@ -223,7 +221,7 @@ class TitleBar extends StatelessWidget {
         child: Text(
           width >= prompt.length * em ? prompt : digits,
           semanticsLabel: prompt,
-          style: const TextStyle(fontSize: 13, color: Lalia.soft),
+          style: TextStyle(fontSize: 13, color: look.soft),
         ),
       );
     }
@@ -248,7 +246,7 @@ class TitleBar extends StatelessWidget {
     if (message == null) return const SizedBox.shrink();
     final compact =
         message == simulation && width < target + simulation.length * em;
-    final color = error != null ? Lalia.problem : Lalia.soft;
+    final color = error != null ? look.problem : look.soft;
     return Semantics(
       identifier: 'status',
       container: true,
@@ -295,7 +293,12 @@ class TitleBar extends StatelessWidget {
 
   /// A conversation with unread messages in another space.
   /// Choosing it goes there; until then nothing moves.
-  Widget _activity(UiState state, String id, double target) {
+  Widget _activity(
+    BuildContext context,
+    UiState state,
+    String id,
+    double target,
+  ) {
     final label = [
       state.labelName(id),
       '${UiState.unreadLabel(state.badgeCount(id))} unread',
@@ -324,7 +327,10 @@ class TitleBar extends StatelessWidget {
                       : two(state.numbers[id]),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: Lalia.tabular.copyWith(fontSize: 13, color: Lalia.dim),
+                  style: Lalia.tabular.copyWith(
+                    fontSize: 13,
+                    color: Look.of(context).dim,
+                  ),
                 ),
               ),
               const SizedBox(width: 4),

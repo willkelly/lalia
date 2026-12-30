@@ -161,7 +161,7 @@ class ExtensionPane extends StatefulWidget {
                                   (run?.copy.dated != null
                                       ? 'Shared calendar'
                                       : 'Shared list'),
-                        style: const TextStyle(color: Lalia.dim),
+                        style: TextStyle(color: Look.of(context).dim),
                         overflow: TextOverflow.ellipsis,
                       ),
                       if (host != null)

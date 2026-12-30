@@ -889,7 +889,7 @@ void main() {
     await tester.pump();
     final shortcut = find.textContaining('Your desktop now uses F8');
     expect(store.state.mic, MicShown.listening);
-    expect(tester.widget<Text>(shortcut).style?.color, Lalia.text);
+    expect(tester.widget<Text>(shortcut).style?.color, Look.standard.text);
     core.told.add(inVoice(chat));
     await tester.pump();
     expect(store.state.mic, MicShown.off);
@@ -957,7 +957,7 @@ void main() {
   desktopTest('full screen shows the actual mic, deadline and immediate off', (
     tester,
   ) async {
-    await loadFontsForPictures();
+    await tester.runAsync(loadFontsForPictures);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await join(tester);
@@ -1037,7 +1037,9 @@ void main() {
         final line = find.textContaining('Mic open · ${entry.value}');
         expect(
           tester.widget<Text>(line).style?.color,
-          entry.key == VoiceOutgoingDto.alone ? Lalia.text : Lalia.warning,
+          entry.key == VoiceOutgoingDto.alone
+              ? Look.standard.text
+              : Look.standard.warning,
         );
         expect(find.textContaining('Sending'), findsNothing);
         expect(tester.getSize(picture), size);
@@ -1047,7 +1049,7 @@ void main() {
       expect(find.textContaining('Sound stopped'), findsNothing);
       expect(
         tester.widget<Icon>(find.byIcon(Icons.mic_none)).color,
-        Lalia.text,
+        Look.standard.text,
       );
       store.dispatch(const VoiceCapture(0));
       core.told.add(inVoice(chat));

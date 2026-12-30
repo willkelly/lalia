@@ -37,6 +37,7 @@ class Sidebar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final width = (MediaQuery.sizeOf(context).width * 0.2).clamp(216.0, 240.0);
     // A live direct link is evidence for that peer alone. Several linked
@@ -79,7 +80,7 @@ class Sidebar extends StatelessWidget {
             children: [
               const Glyph(Icons.alternate_email, size: 18),
               const SizedBox(width: 8),
-              Expanded(child: _Line('Mentions', _type(15, Lalia.text))),
+              Expanded(child: _Line('Mentions', _type(15, look.text))),
               if (count != null) Badge(unread!, filled: true, label: count),
             ],
           ),
@@ -126,7 +127,7 @@ class Sidebar extends StatelessWidget {
                           'back from another device.'
                     : '$n private chats are damaged on this device and come '
                           'back from another device.',
-                style: _type(13, Lalia.amber),
+                style: _type(13, look.amber),
               ),
             ),
           if (s.core.messagesPeople)
@@ -143,7 +144,7 @@ class Sidebar extends StatelessWidget {
                     const Glyph(Icons.add, size: 18),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: _Line('New message…', _type(14, Lalia.soft)),
+                      child: _Line('New message…', _type(14, look.soft)),
                     ),
                   ],
                 ),
@@ -162,7 +163,7 @@ class Sidebar extends StatelessWidget {
               child: Semantics(
                 identifier: 'voice-list-words',
                 container: true,
-                child: Text(words, style: _type(13, Lalia.dim)),
+                child: Text(words, style: _type(13, look.dim)),
               ),
             ),
           for (final chat in {?voice.place, ...voice.places.keys})
@@ -183,7 +184,7 @@ class Sidebar extends StatelessWidget {
                 child: PersonRow(
                   name,
                   presence: link,
-                  style: _type(15, Lalia.text),
+                  style: _type(15, look.text),
                 ),
               ),
             ),
@@ -202,7 +203,7 @@ class Sidebar extends StatelessWidget {
             selected: false,
             onTap: () => store.dispatch(const OpenMembers()),
             children: [
-              Expanded(child: _Line('Members…', _type(15, Lalia.text))),
+              Expanded(child: _Line('Members…', _type(15, look.text))),
             ],
           ),
         ],
@@ -214,8 +215,8 @@ class Sidebar extends StatelessWidget {
       child: Container(
         width: width,
         clipBehavior: Clip.antiAlias,
-        decoration: const BoxDecoration(
-          color: Lalia.side,
+        decoration: BoxDecoration(
+          color: look.side,
           borderRadius: Lalia.tileCorners,
         ),
         // Keep Find reachable even in a short window.
@@ -250,7 +251,7 @@ class Sidebar extends StatelessWidget {
                   ),
                 ),
               ),
-              _foot(s, lineScale(context)),
+              _foot(context, s, lineScale(context)),
             ],
           ),
         ),
@@ -258,8 +259,9 @@ class Sidebar extends StatelessWidget {
     );
   }
 
-  Widget _foot(UiState s, double scale) {
-    final status = _type(12, Lalia.textDim);
+  Widget _foot(BuildContext context, UiState s, double scale) {
+    final look = Look.of(context);
+    final status = _type(12, look.textDim);
     final readOnly = s.core.networkReadOnly != null;
     final network = s.core.networkId != null;
     var direct = 0, relay = 0, unknown = 0;
@@ -295,14 +297,11 @@ class Sidebar extends StatelessWidget {
             (0, _, 0) => 'Online via relay',
             _ => 'Online',
           };
-    final presence = _Line(
-      label,
-      const TextStyle(fontSize: 13, color: Lalia.textDim),
-    );
+    final presence = _Line(label, TextStyle(fontSize: 13, color: look.textDim));
     final counts = paths.isEmpty ? null : 'Peer links: ${paths.join(' · ')}';
     final indicator = m.Row(
       children: [
-        Dot(connected && !readOnly ? Lalia.accent : Lalia.warning),
+        Dot(connected && !readOnly ? look.accent : look.warning),
         const SizedBox(width: Lalia.gap),
         Expanded(child: presence),
       ],
@@ -310,8 +309,8 @@ class Sidebar extends StatelessWidget {
     return Container(
       height: 36 * scale,
       padding: const EdgeInsets.symmetric(horizontal: Lalia.gap),
-      decoration: const BoxDecoration(
-        border: Border(top: BorderSide(color: Lalia.divider)),
+      decoration: BoxDecoration(
+        border: Border(top: BorderSide(color: look.divider)),
       ),
       child: m.Row(
         children: [
@@ -395,6 +394,7 @@ class _Find extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     void open() => store.dispatch(const OpenPicker());
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 0, 14, 4),
@@ -409,18 +409,18 @@ class _Find extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 8),
           alignment: Alignment.centerLeft,
           decoration: BoxDecoration(
-            color: Lalia.panelRaised,
-            border: Border.all(color: Lalia.divider),
+            color: look.panelRaised,
+            border: Border.all(color: look.divider),
             borderRadius: BorderRadius.circular(Lalia.radius),
           ),
           child: m.Row(
             children: [
-              const Glyph(Icons.search, size: 16, color: Lalia.dim),
+              Glyph(Icons.search, size: 16, color: look.dim),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: _Line(
                   'Search',
-                  TextStyle(fontSize: 15, color: Lalia.textDim),
+                  TextStyle(fontSize: 15, color: look.textDim),
                 ),
               ),
               if (lineScale(context) < 1.4)
@@ -428,7 +428,7 @@ class _Find extends StatelessWidget {
                   Theme.of(context).platform == TargetPlatform.macOS
                       ? '⌘ K'
                       : 'Ctrl K',
-                  style: const TextStyle(fontSize: 12, color: Lalia.dim),
+                  style: TextStyle(fontSize: 12, color: look.dim),
                 ),
             ],
           ),
@@ -450,7 +450,7 @@ class _Section extends StatelessWidget {
         title,
         _type(
           Lalia.privateFonts ? 16 : 13,
-          Lalia.textDim,
+          Look.of(context).textDim,
         ).copyWith(letterSpacing: .7, fontFeatures: Lalia.sectionFeatures),
       ),
     ),
@@ -480,16 +480,17 @@ class Badge extends StatelessWidget {
   final bool direct;
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final filled = this.filled && !quiet;
     final style = _type(
       filled ? 13 : 15,
       quiet
-          ? Lalia.textDim
+          ? look.textDim
           : filled
-          ? Lalia.accentOn
+          ? look.accentOn
           : direct
-          ? Lalia.warning
-          : Lalia.text,
+          ? look.warning
+          : look.text,
       weight: filled || direct && !quiet ? FontWeight.w700 : FontWeight.w500,
     ).copyWith(height: 1);
     final label = this.label ?? UiState.unreadLabel(count);
@@ -501,7 +502,7 @@ class Badge extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 5),
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: Lalia.accent,
+        color: look.accent,
         borderRadius: BorderRadius.circular(Lalia.radius),
       ),
       child: figure,
@@ -522,12 +523,12 @@ String markerLabel(UiState state, String chat) {
   ].join();
 }
 
-const silencedMark = Padding(
-  padding: EdgeInsets.only(left: 6),
+Widget silencedMark(BuildContext context) => Padding(
+  padding: const EdgeInsets.only(left: 6),
   child: Glyph(
     Icons.notifications_off_outlined,
     size: 15,
-    color: Lalia.textDim,
+    color: Look.of(context).textDim,
     semanticLabel: 'notifications off',
   ),
 );
@@ -552,6 +553,7 @@ class Marker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final count = state.badgeCount(chat);
     return m.Row(
       mainAxisSize: MainAxisSize.min,
@@ -565,12 +567,12 @@ class Marker extends StatelessWidget {
               child: Text(
                 '!',
                 semanticsLabel: 'send needs attention',
-                style: _type(13, Lalia.danger, weight: FontWeight.w700),
+                style: _type(13, look.danger, weight: FontWeight.w700),
               ),
             ),
           ),
         if (state.waiting(chat))
-          const Hint(
+          Hint(
             'You have unsent text here',
             excludeFromSemantics: true,
             child: Padding(
@@ -578,12 +580,12 @@ class Marker extends StatelessWidget {
               child: Glyph(
                 Icons.edit,
                 size: 13,
-                color: Lalia.textDim,
+                color: look.textDim,
                 semanticLabel: 'unsent text',
               ),
             ),
           ),
-        if (state.silenced(chat)) silencedMark,
+        if (state.silenced(chat)) silencedMark(context),
         if (count > 0)
           Padding(
             padding: const EdgeInsets.only(left: 6),
@@ -628,7 +630,7 @@ class _RowBox extends StatelessWidget {
       height: (touchTargets(context) ? 32 : 30) * lineScale(context),
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: selected ? Lalia.accentTint : null,
+        color: selected ? Look.of(context).accentTint : null,
         borderRadius: BorderRadius.circular(Lalia.radius),
       ),
       child: m.Row(children: children),
@@ -819,9 +821,11 @@ List<PopupMenuItem<void>> alertOptions(Store store, String? chat) {
               children: [
                 Text(alertLevelNames[level] ?? alertUseDefault),
                 if (level == AlertLevel.everything)
-                  const Text(
-                    'Rings for every message',
-                    style: TextStyle(fontSize: 13, color: Lalia.textDim),
+                  Builder(
+                    builder: (context) => Text(
+                      'Rings for every message',
+                      style: Look.of(context).detail,
+                    ),
                   ),
               ],
             ),
@@ -935,13 +939,14 @@ class _ChatRowState extends State<ChatRow> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final chat = widget.chat;
     final s = store.state;
     final selected = s.activeChat == chat.id;
     final presence = chat.isDm ? s.directPresence(chat.id) : null;
     final style = _type(
       15,
-      s.dimmed(chat.id) || chat.archived ? Lalia.textFaint : Lalia.text,
+      s.dimmed(chat.id) || chat.archived ? look.textFaint : look.text,
       weight: selected ? FontWeight.w600 : null,
     );
     if (selected && !_wasSelected) {
@@ -971,10 +976,10 @@ class _ChatRowState extends State<ChatRow> {
           style: _type(
             15,
             chat.isDm
-                ? Lalia.dmNumber
+                ? look.dmNumber
                 : selected
-                ? Lalia.text
-                : Lalia.textDim,
+                ? look.text
+                : look.textDim,
           ),
         ),
         if (chat.isDm)
@@ -990,9 +995,9 @@ class _ChatRowState extends State<ChatRow> {
           SizedBox(
             width: Dot.size + 12,
             child: s.isDiscord(chat.id)
-                ? const Hint(
+                ? Hint(
                     'Imported from Discord · Incoming only',
-                    child: Glyph(Icons.south_west, size: 12, color: Lalia.soft),
+                    child: Glyph(Icons.south_west, size: 12, color: look.soft),
                   )
                 : null,
           ),
@@ -1022,6 +1027,7 @@ class _MoreRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final hidden = s.hiddenUnread;
     final attention =
@@ -1038,22 +1044,22 @@ class _MoreRow extends StatelessWidget {
         Glyph(
           s.moreExpanded ? Icons.expand_more : Icons.chevron_right,
           size: 16,
-          color: Lalia.textDim,
+          color: look.textDim,
         ),
         const SizedBox(width: 6),
         Expanded(
           child: _Line(
             'More channels ${s.more.length}',
-            _type(14, Lalia.textDim),
+            _type(14, look.textDim),
           ),
         ),
         if (attention)
-          const Padding(
+          Padding(
             padding: EdgeInsets.symmetric(horizontal: 5),
             child: Text(
               '!',
               style: TextStyle(
-                color: Lalia.problem,
+                color: look.problem,
                 fontWeight: FontWeight.bold,
               ),
             ),

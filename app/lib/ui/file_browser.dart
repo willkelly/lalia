@@ -36,6 +36,7 @@ class DownloadProgress extends StatelessWidget {
         if (s.completedDownload case final receipt?) _saved(context, receipt),
         if (q != null)
           _bar(
+            context,
             q.current.filename,
             q.index + 1,
             q.files.length,
@@ -47,6 +48,7 @@ class DownloadProgress extends StatelessWidget {
           ),
         if (batch != null)
           _bar(
+            context,
             batch.name,
             tree ? save?.done ?? 0 : batch.index + 1,
             tree ? save?.count ?? 0 : batch.files.length,
@@ -102,6 +104,7 @@ class DownloadProgress extends StatelessWidget {
   }
 
   Widget _bar(
+    BuildContext context,
     String name,
     int current,
     int count,
@@ -116,10 +119,10 @@ class DownloadProgress extends StatelessWidget {
       Row(
         children: [
           const SizedBox(width: 12),
-          const Glyph(
+          Glyph(
             Icons.downloading_outlined,
             size: 18,
-            color: Lalia.accent,
+            color: Look.of(context).accent,
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -127,8 +130,8 @@ class DownloadProgress extends StatelessWidget {
               '${count > 0 ? '$current of $count' : 'Downloading'} · \u2068$name\u2069',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Lalia.chrome,
+              style: TextStyle(
+                color: Look.of(context).chrome,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -195,6 +198,7 @@ class _FileBrowserState<T extends Object> extends State<FileBrowser<T>> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final rows = widget.entries
         .where((e) => widget.name(e).toLowerCase().contains(_filter))
         .toList();
@@ -258,10 +262,7 @@ class _FileBrowserState<T extends Object> extends State<FileBrowser<T>> {
                         ),
                       ),
                     if (rows.isEmpty && _filter.isNotEmpty)
-                      const Text(
-                        'No matches',
-                        style: TextStyle(color: Lalia.soft),
-                      ),
+                      Text('No matches', style: TextStyle(color: look.soft)),
                     // Keep a folder page together for keyboard navigation,
                     // including when its header fills the viewport.
                     if (rows.length <= folderPageSize) ...[
@@ -287,7 +288,7 @@ class _FileBrowserState<T extends Object> extends State<FileBrowser<T>> {
             children: [
               Text(
                 '${chosen.length} selected ·',
-                style: const TextStyle(color: Lalia.soft, fontSize: 13),
+                style: TextStyle(color: look.soft, fontSize: 13),
               ),
               TextButton(
                 onPressed: () => setState(_selected.clear),

@@ -23,10 +23,11 @@ String micWords(UiState s) => switch (s.mic) {
   MicShown.sending => 'Sending',
 };
 
-Color micColor(UiState s, {bool onlyShortcut = false}) {
-  if (s.mic == MicShown.sending) return Lalia.accent;
-  if (!onlyShortcut && s.outgoingProblem?.warning == true) return Lalia.warning;
-  return Lalia.text;
+Color micColor(BuildContext context, UiState s, {bool onlyShortcut = false}) {
+  final look = Look.of(context);
+  if (s.mic == MicShown.sending) return look.accent;
+  if (!onlyShortcut && s.outgoingProblem?.warning == true) return look.warning;
+  return look.text;
 }
 
 String? micProblem(UiState s) => switch (s.unheard) {
@@ -92,6 +93,7 @@ class TalkStatus extends StatelessWidget {
         ?warning,
       ].join(' · ');
       if (words.isEmpty) return const SizedBox.shrink();
+      final look = Look.of(context);
       if (pictureControls == false && !urgent(store)) {
         if (s.mic == MicShown.off) return const SizedBox.shrink();
         return IgnorePointer(
@@ -99,13 +101,13 @@ class TalkStatus extends StatelessWidget {
             liveRegion: true,
             label: words,
             child: ColoredBox(
-              color: Lalia.panelRaised,
+              color: look.panelRaised,
               child: Padding(
                 padding: const EdgeInsets.all(6),
                 child: Glyph(
                   micSign(s.mic),
                   size: 20,
-                  color: s.mic == MicShown.sending ? Lalia.accent : Lalia.text,
+                  color: s.mic == MicShown.sending ? look.accent : look.text,
                 ),
               ),
             ),
@@ -116,14 +118,14 @@ class TalkStatus extends StatelessWidget {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           if (pictureControls == false && s.mic != MicShown.off)
-            Glyph(micSign(s.mic), size: 20, color: Lalia.text),
+            Glyph(micSign(s.mic), size: 20, color: look.text),
           Semantics(
             liveRegion: true,
             identifier: 'voice:scope',
             child: Text(
               words,
               style: TextStyle(
-                color: micColor(s, onlyShortcut: onlyShortcut),
+                color: micColor(context, s, onlyShortcut: onlyShortcut),
                 fontSize: 14,
               ),
             ),
@@ -134,7 +136,7 @@ class TalkStatus extends StatelessWidget {
       );
       if (pictureControls == null) return row;
       return ColoredBox(
-        color: Lalia.panelRaised,
+        color: look.panelRaised,
         child: SingleChildScrollView(
           primary: false,
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

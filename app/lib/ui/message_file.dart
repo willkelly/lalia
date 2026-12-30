@@ -156,7 +156,7 @@ class FileName extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
-      final style = TextStyle(color: Lalia.text, fontSize: size);
+      final style = TextStyle(color: Look.of(context).text, fontSize: size);
       final painter = TextPainter(
         textDirection: Directionality.of(context),
         textScaler: MediaQuery.textScalerOf(context),
@@ -234,6 +234,7 @@ class FileWords extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final missing = switch (use?.state) {
       FileUseState.nobodyLeft || FileUseState.nobodyHasIt => own,
       _ => false,
@@ -247,7 +248,7 @@ class FileWords extends StatelessWidget {
       strutStyle: logStrut,
       style: TextStyle(
         fontSize: 13,
-        color: isFileProblem(use) ? Lalia.problem : Lalia.soft,
+        color: isFileProblem(use) ? look.problem : look.soft,
       ),
     );
     return Column(
@@ -280,8 +281,8 @@ class FileProgress extends StatelessWidget {
             child: LinearProgressIndicator(
               value: (use.done / use.file.size).clamp(0.0, 1.0),
               minHeight: 4,
-              color: Lalia.aqua,
-              backgroundColor: Lalia.line,
+              color: Look.of(context).aqua,
+              backgroundColor: Look.of(context).line,
             ),
           ),
         );
@@ -316,6 +317,7 @@ class WatchLines extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state, words = s.watchWords(film);
     final label = s.joinFilmLabel(film), said = '$label, $name';
     void press() => store.watchPosted(film);
@@ -325,7 +327,7 @@ class WatchLines extends StatelessWidget {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         if (words != null)
-          Text(words, style: const TextStyle(fontSize: 13, color: Lalia.soft)),
+          Text(words, style: TextStyle(fontSize: 13, color: look.soft)),
         if (s.canJoinFilm(film)) ...[
           button?.call(label, said, press) ??
               TextButton(
@@ -338,7 +340,7 @@ class WatchLines extends StatelessWidget {
               if (!isHere) '${byteSize(size)} to load.',
               s.joinFilmWords,
             ].join(' '),
-            style: const TextStyle(fontSize: 13, color: Lalia.textDim),
+            style: TextStyle(fontSize: 13, color: look.textDim),
           ),
         ],
       ],
@@ -383,6 +385,7 @@ class MessageFile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final use = this.use;
     final waits = use != null && use.item.isEmpty;
     final cleaned = use?.placeData == PlaceData.removed;
@@ -399,7 +402,7 @@ class MessageFile extends StatelessWidget {
         margin: const EdgeInsets.symmetric(vertical: 3),
         padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
         decoration: BoxDecoration(
-          border: Border.all(color: Lalia.line),
+          border: Border.all(color: look.line),
           borderRadius: BorderRadius.circular(Lalia.radius),
         ),
         child: Column(
@@ -443,10 +446,10 @@ class MessageFile extends StatelessWidget {
                       ),
                     )
                   else
-                    const Icon(
+                    Icon(
                       Icons.insert_drive_file_outlined,
                       size: 20,
-                      color: Lalia.soft,
+                      color: look.soft,
                     ),
                   const SizedBox(width: 10),
                   Expanded(

@@ -78,6 +78,7 @@ class DialogLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final dialog = store.state.dialog!;
     void close() => store.dispatch(
       dialog is ExtensionDialog
@@ -108,7 +109,7 @@ class DialogLayer extends StatelessWidget {
             ? 'Mentions now include ${d.name}.'
             : 'Were you ${d.name} on Discord?',
         440.0,
-        _writerChoice(store, d, close),
+        _writerChoice(context, store, d, close),
       ),
       NetworkSetupDialog(:final alerts) => (
         alerts ? 'Replacement alerts' : _devices(store.state),
@@ -323,7 +324,7 @@ class DialogLayer extends StatelessWidget {
           // technology, which in a browser means from the page itself.
           Positioned.fill(
             child: ModalBarrier(
-              color: Lalia.scrim,
+              color: look.scrim,
               semanticsLabel: 'Close',
               onDismiss: close,
             ),
@@ -346,12 +347,10 @@ class DialogLayer extends StatelessWidget {
                   margin: EdgeInsets.all(browser || calendar ? 8 : 16),
                   padding: EdgeInsets.all(browser || calendar ? 12 : 18),
                   decoration: BoxDecoration(
-                    color: calendar ? Lalia.bg : Lalia.dialog,
+                    color: calendar ? look.bg : look.dialog,
                     border: calendar
-                        ? const Border(
-                            left: BorderSide(color: Lalia.accent, width: 3),
-                          )
-                        : Border.all(color: Lalia.dialogLine),
+                        ? Border(left: BorderSide(color: look.accent, width: 3))
+                        : Border.all(color: look.dialogLine),
                     borderRadius: calendar
                         ? Lalia.tileCorners
                         : BorderRadius.circular(13),
@@ -375,7 +374,7 @@ class DialogLayer extends StatelessWidget {
                             Expanded(
                               child: Align(
                                 alignment: Alignment.centerLeft,
-                                child: body.breadcrumbs,
+                                child: body.breadcrumbs(context),
                               ),
                             )
                           else
@@ -385,10 +384,10 @@ class DialogLayer extends StatelessWidget {
                                 alignment: Alignment.centerLeft,
                                 child: Text(
                                   title,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 17,
                                     fontWeight: FontWeight.w600,
-                                    color: Lalia.chrome,
+                                    color: look.chrome,
                                   ),
                                 ),
                               ),
@@ -422,7 +421,13 @@ class DialogLayer extends StatelessWidget {
   }
 }
 
-Widget _writerChoice(Store store, WriterDialog d, VoidCallback close) {
+Widget _writerChoice(
+  BuildContext context,
+  Store store,
+  WriterDialog d,
+  VoidCallback close,
+) {
+  final look = Look.of(context);
   final s = store.state;
   final old = s.core.discordMe;
   return SingleChildScrollView(
@@ -437,7 +442,7 @@ Widget _writerChoice(Store store, WriterDialog d, VoidCallback close) {
           if (s.namesake(d.id, d.name))
             Text(
               'Discord ID: ${d.id}',
-              style: Lalia.time.copyWith(color: Lalia.dim),
+              style: Lalia.time.copyWith(color: look.dim),
             ),
           if (old != null && old != d.id)
             Text('This replaces ${s.discordName(old)}.'),
@@ -445,7 +450,7 @@ Widget _writerChoice(Store store, WriterDialog d, VoidCallback close) {
         if (s.writerError case final error?)
           Semantics(
             liveRegion: true,
-            child: Text(error, style: const TextStyle(color: Lalia.amber)),
+            child: Text(error, style: TextStyle(color: look.amber)),
           ),
         Wrap(
           alignment: WrapAlignment.end,
@@ -494,6 +499,7 @@ class _Settings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     Widget page(
       String id,
@@ -551,7 +557,7 @@ class _Settings extends StatelessWidget {
             if (s.writerError case final error?)
               Semantics(
                 liveRegion: true,
-                child: Text(error, style: const TextStyle(color: Lalia.amber)),
+                child: Text(error, style: TextStyle(color: look.amber)),
               ),
           ],
           if (s.core.hasStorageSettings && s.coreStopped == null)
@@ -592,7 +598,7 @@ class _Settings extends StatelessWidget {
               ),
             ),
             if (s.folderError case final error?)
-              Text(error, style: const TextStyle(color: Lalia.amber)),
+              Text(error, style: TextStyle(color: look.amber)),
           ],
           if (store.core case final FileRoom core) FileLimitSetting(core: core),
           page(
@@ -644,9 +650,9 @@ class _Settings extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               title: const Text('Message sound'),
               subtitle: s.silent && s.channelPrefs.messageSound
-                  ? const Text(
+                  ? Text(
                       'No sound: Lalia found no sound output on this computer.',
-                      style: TextStyle(color: Lalia.amber),
+                      style: TextStyle(color: look.amber),
                     )
                   : null,
               value: s.channelPrefs.messageSound,
@@ -665,7 +671,7 @@ class _Settings extends StatelessWidget {
             ),
           ],
           if (s.channelError case final error?)
-            Text(error, style: const TextStyle(color: Lalia.amber)),
+            Text(error, style: TextStyle(color: look.amber)),
           const Divider(),
           const LicensesButton(),
         ],
@@ -1043,15 +1049,21 @@ class _DeviceLinks extends StatelessWidget {
           links.isEmpty
               ? 'No peer devices to connect to here.'
               : 'These are links from this device. Messages can also arrive through other members.',
-          style: const TextStyle(color: Lalia.textDim),
+          style: TextStyle(color: Look.of(context).textDim),
         ),
         for (final MapEntry(key: endpoint, value: route) in links)
-          _link(endpoint, route, labels[endpoint]!),
+          _link(context, endpoint, route, labels[endpoint]!),
       ],
     );
   }
 
-  Widget _link(String endpoint, PeerRoute route, String title) {
+  Widget _link(
+    BuildContext context,
+    String endpoint,
+    PeerRoute route,
+    String title,
+  ) {
+    final look = Look.of(context);
     final connected = state.online && route.status == 'online';
     final path = !connected
         ? 'No link'
@@ -1068,10 +1080,10 @@ class _DeviceLinks extends StatelessWidget {
       title: Text(title),
       subtitle: Text(
         details.join(' · '),
-        style: TextStyle(color: connected ? Lalia.accent : Lalia.textDim),
+        style: TextStyle(color: connected ? look.accent : look.textDim),
       ),
       children: [
-        const Text('Endpoint', style: TextStyle(color: Lalia.textDim)),
+        Text('Endpoint', style: TextStyle(color: look.textDim)),
         SelectableText(
           endpoint,
           textDirection: TextDirection.ltr,
@@ -1217,6 +1229,7 @@ class _Overview extends StatelessWidget {
   }
 
   Widget _space(BuildContext context, UiState s, int i, bool target) {
+    final look = Look.of(context);
     final scale = lineScale(context);
     final sp = s.spaces[i];
     final activity = i != s.space && s.unreadIn(i) > 0;
@@ -1233,10 +1246,10 @@ class _Overview extends StatelessWidget {
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.fromLTRB(8, 2, 8, 6),
         decoration: BoxDecoration(
-          color: target ? Lalia.selected : null,
+          color: target ? look.selected : null,
           border: s.spaces.length == 2
               ? null
-              : Border.all(color: i == s.space ? Lalia.aqua : Lalia.dialogLine),
+              : Border.all(color: i == s.space ? look.aqua : look.dialogLine),
           borderRadius: BorderRadius.circular(9),
         ),
         child: Column(
@@ -1248,17 +1261,17 @@ class _Overview extends StatelessWidget {
                 child: m.Row(
                   children: [
                     if (activity) ...[
-                      const Dot(Lalia.amber),
+                      Dot(look.amber),
                       const SizedBox(width: 8),
                     ],
                     Expanded(
                       // The space that waits for a column has no name yet.
                       child: sp.columns.isEmpty
-                          ? const Text(
+                          ? Text(
                               'New space',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 13, color: Lalia.dim),
+                              style: TextStyle(fontSize: 13, color: look.dim),
                             )
                           : _SpaceName(store: store, space: i),
                     ),
@@ -1313,6 +1326,7 @@ class _Overview extends StatelessWidget {
     bool target, {
     required bool compact,
   }) {
+    final look = Look.of(context);
     final top = column.items.first.chat;
     final names = [for (final item in column.items) s.name(item.chat)];
     final targets = s.moveTargets(top);
@@ -1330,7 +1344,7 @@ class _Overview extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: m.Row(
         children: [
-          const Glyph(Icons.drag_indicator, size: 16, color: Lalia.dim),
+          Glyph(Icons.drag_indicator, size: 16, color: look.dim),
           const SizedBox(width: 4),
           if (column.items.length > 1)
             Expanded(
@@ -1338,7 +1352,7 @@ class _Overview extends StatelessWidget {
                 'Stack of ${column.items.length}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 12, color: Lalia.dim),
+                style: TextStyle(fontSize: 12, color: look.dim),
               ),
             ),
         ],
@@ -1346,7 +1360,7 @@ class _Overview extends StatelessWidget {
     );
     return Container(
       decoration: BoxDecoration(
-        color: target ? Lalia.selected : null,
+        color: target ? look.selected : null,
         borderRadius: Lalia.tileCorners,
       ),
       child: Column(
@@ -1411,7 +1425,7 @@ class _Overview extends StatelessWidget {
                       right: 0,
                       child: Hint.button(
                         'Close ${s.labelName(item.chat)}',
-                        const Glyph(Icons.close, size: 16, color: Lalia.soft),
+                        Glyph(Icons.close, size: 16, color: look.soft),
                         () => store.dispatch(CloseItem(item.chat)),
                         style: IconButton.styleFrom(
                           minimumSize: Size.square(buttonSize(context, 36)),
@@ -1432,6 +1446,7 @@ class _Overview extends StatelessWidget {
     String id, {
     required bool compact,
   }) {
+    final look = Look.of(context);
     final chat = s.chat(id);
     final name = s.name(id) ?? id;
     final active = id == s.activeChat;
@@ -1449,7 +1464,7 @@ class _Overview extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          border: Border.all(color: active ? Lalia.aqua : Lalia.dialogLine),
+          border: Border.all(color: active ? look.aqua : look.dialogLine),
           borderRadius: BorderRadius.circular(9),
         ),
         child: Column(
@@ -1460,13 +1475,13 @@ class _Overview extends StatelessWidget {
                 if (!compact)
                   Text(
                     '${two(s.numbers[id])}  ',
-                    style: Lalia.tabular.copyWith(color: Lalia.dim),
+                    style: Lalia.tabular.copyWith(color: look.dim),
                   ),
                 Expanded(
                   child: Text(
                     name,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 16, color: Lalia.chrome),
+                    style: TextStyle(fontSize: 16, color: look.chrome),
                   ),
                 ),
                 if (!compact) Marker(state: s, chat: id),
@@ -1477,7 +1492,7 @@ class _Overview extends StatelessWidget {
             const SizedBox(height: 4),
             Text(
               draft ?? kind,
-              style: const TextStyle(fontSize: 13, color: Lalia.soft),
+              style: TextStyle(fontSize: 13, color: look.soft),
             ),
             if (compact)
               FittedBox(
@@ -1524,6 +1539,7 @@ class _SpaceNameState extends State<_SpaceName> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final title = widget.store.state.spaceLabel(widget.space);
     return Semantics(
       identifier: ident('space-name', '${widget.space + 1}'),
@@ -1531,12 +1547,12 @@ class _SpaceNameState extends State<_SpaceName> {
       label: 'Space name',
       child: TextField(
         controller: _text,
-        style: const TextStyle(fontSize: 14, color: Lalia.chrome),
+        style: TextStyle(fontSize: 14, color: look.chrome),
         decoration: InputDecoration(
           isDense: true,
           border: InputBorder.none,
           hintText: '$title · Name it',
-          hintStyle: const TextStyle(color: Lalia.dim),
+          hintStyle: TextStyle(color: look.dim),
         ),
         onChanged: (name) =>
             widget.store.dispatch(RenameSpace(widget.space, name)),
@@ -1860,7 +1876,7 @@ class _PickerState extends State<_Picker> {
             child: Text(
               words,
               key: const ValueKey('progress'),
-              style: const TextStyle(fontSize: 13, color: Lalia.soft),
+              style: TextStyle(fontSize: 13, color: Look.of(context).soft),
             ),
           ),
       ],
@@ -1934,6 +1950,7 @@ class _PickerState extends State<_Picker> {
 
   /// Only one chat is searched. A press ends that.
   Widget _onlyIn(UiState s, String chat) {
+    final look = Look.of(context);
     final name = s.labelName(chat);
     return Pressable(
       label: 'Only in $name. Search all chats instead',
@@ -1946,10 +1963,10 @@ class _PickerState extends State<_Picker> {
           children: [
             Text(
               'Only in $name',
-              style: const TextStyle(fontSize: 13, color: Lalia.text),
+              style: TextStyle(fontSize: 13, color: look.text),
             ),
             const SizedBox(width: 4),
-            const Glyph(Icons.close, size: 14, color: Lalia.soft),
+            Glyph(Icons.close, size: 14, color: look.soft),
           ],
         ),
       ),
@@ -1957,6 +1974,7 @@ class _PickerState extends State<_Picker> {
   }
 
   Widget _filter(PickerFilter filter) {
+    final look = Look.of(context);
     final d = widget.dialog;
     final active = d.filter == filter;
     final label = switch (filter) {
@@ -1978,26 +1996,25 @@ class _PickerState extends State<_Picker> {
           vertical: 8,
         ),
         decoration: BoxDecoration(
-          color: active ? Lalia.accentTint : null,
+          color: active ? look.accentTint : null,
           borderRadius: Lalia.tileCorners,
         ),
         child: Text(
           label,
           style: TextStyle(
             fontSize: 13,
-            color: active ? Lalia.accent : Lalia.soft,
+            color: active ? look.accent : look.soft,
           ),
         ),
       ),
     );
   }
 
-  static const _marked = TextStyle(
-    color: Lalia.accent,
-    fontWeight: FontWeight.w600,
-  );
+  TextStyle get _marked =>
+      TextStyle(color: Look.of(context).accent, fontWeight: FontWeight.w600);
 
   Widget _match(UiState s, _Hit hit, bool selected) {
+    final look = Look.of(context);
     final chat = switch (hit.event) {
       PickerChoose(:final chat) => chat,
       _ => null,
@@ -2009,7 +2026,7 @@ class _PickerState extends State<_Picker> {
     return DecoratedBox(
       key: ValueKey(hit.id),
       decoration: BoxDecoration(
-        color: selected ? Lalia.accentTint : null,
+        color: selected ? look.accentTint : null,
         borderRadius: Lalia.tileCorners,
       ),
       child: Pressable(
@@ -2029,7 +2046,7 @@ class _PickerState extends State<_Picker> {
                   width: 17,
                   child: Center(
                     child: Dot(
-                      presence.connected ? Lalia.online : Lalia.textFaint,
+                      presence.connected ? look.online : look.textFaint,
                     ),
                   ),
                 )
@@ -2037,13 +2054,13 @@ class _PickerState extends State<_Picker> {
                 Glyph(
                   hit.icon,
                   size: 17,
-                  color: selected ? Lalia.accent : Lalia.dim,
+                  color: selected ? look.accent : look.dim,
                 ),
               const SizedBox(width: 10),
               if (chat != null) ...[
                 Text(
                   two(s.numbers[chat]),
-                  style: Lalia.tabular.copyWith(color: Lalia.dim),
+                  style: Lalia.tabular.copyWith(color: look.dim),
                 ),
                 const SizedBox(width: 10),
               ],
@@ -2062,7 +2079,7 @@ class _PickerState extends State<_Picker> {
                                 style: piece.marked
                                     ? _marked
                                     : piece.named
-                                    ? const TextStyle(color: Lalia.accent)
+                                    ? TextStyle(color: look.accent)
                                     : null,
                               )
                           else
@@ -2073,8 +2090,8 @@ class _PickerState extends State<_Picker> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: chat != null && s.dimmed(chat)
-                            ? Lalia.textFaint
-                            : Lalia.text,
+                            ? look.textFaint
+                            : look.text,
                       ),
                     ),
                     if (hit.detail.isNotEmpty)
@@ -2082,7 +2099,7 @@ class _PickerState extends State<_Picker> {
                         hit.detail,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 12, color: Lalia.dim),
+                        style: TextStyle(fontSize: 12, color: look.dim),
                       ),
                   ],
                 ),
@@ -2106,12 +2123,15 @@ class _Link extends StatelessWidget {
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const Text(
+      Text(
         'Check your default browser or copy this address.',
-        style: TextStyle(fontSize: 13, color: Lalia.soft),
+        style: TextStyle(fontSize: 13, color: Look.of(context).soft),
       ),
       const SizedBox(height: 10),
-      SelectableText(url, style: Lalia.mono.copyWith(color: Lalia.aqua)),
+      SelectableText(
+        url,
+        style: Lalia.mono.copyWith(color: Look.of(context).aqua),
+      ),
     ],
   );
 }

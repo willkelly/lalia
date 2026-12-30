@@ -9,6 +9,7 @@ class _EmptyGeneral extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = store.state;
     final writable = s.coreStopped == null && s.canSendText(generalChannel.id);
     final invite = writable && canOpenSetup && s.core.networkMemberCount == 1;
@@ -33,7 +34,7 @@ class _EmptyGeneral extends StatelessWidget {
             children: [
               Glyph(
                 disconnected ? Icons.cloud_off_outlined : Icons.forum_outlined,
-                color: Lalia.accent,
+                color: look.accent,
                 size: 32,
               ),
               Text(
@@ -50,7 +51,7 @@ class _EmptyGeneral extends StatelessWidget {
                       ? 'You can post now. Messages sync when a peer connects.'
                       : 'Everyone on this network can read this channel, including people who join later.',
                   textAlign: TextAlign.center,
-                  style: const TextStyle(color: Lalia.textDim, height: 1.4),
+                  style: TextStyle(color: look.textDim, height: 1.4),
                 ),
               if (invite || disconnected)
                 FilledButton.tonal(
@@ -740,7 +741,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
                 ? 'Loading messages…'
                 : 'This is the beginning of ${s.labelName(widget.chat)}.',
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 13, color: Lalia.soft),
+            style: TextStyle(fontSize: 13, color: Look.of(context).soft),
           ),
           if (failed)
             TextButton(
@@ -888,6 +889,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final s = widget.store.state;
     final rows = s.rowsOf(widget.chat);
     _updateTranscript(s, rows);
@@ -929,7 +931,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
                 ? 'Send a private message to ${s.labelName(widget.chat)}.'
                 : 'Private messages wait for a connection to this member.',
             textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 13, color: Lalia.soft),
+            style: TextStyle(fontSize: 13, color: look.soft),
           ),
         );
       }
@@ -937,11 +939,11 @@ class _LogState extends State<Log> with _TranscriptSelection {
         return Center(child: _loadNote(older: true));
       }
       if (s.isNative(widget.chat) && !s.listed(widget.chat)) {
-        return const Center(
+        return Center(
           child: Text(
             'Conversation unavailable. Your draft stays here.',
             textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: Lalia.soft),
+            style: TextStyle(fontSize: 13, color: look.soft),
           ),
         );
       }
@@ -954,7 +956,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
                 : page.loaded
                 ? 'No Discord messages'
                 : 'Loading Discord history…',
-            style: const TextStyle(fontSize: 13, color: Lalia.soft),
+            style: TextStyle(fontSize: 13, color: look.soft),
           ),
         );
       }
@@ -967,12 +969,12 @@ class _LogState extends State<Log> with _TranscriptSelection {
         );
       }
       // On one line, and smaller where the log has no room for that.
-      return const Center(
+      return Center(
         child: FittedBox(
           fit: BoxFit.scaleDown,
           child: Text(
             'Start the conversation',
-            style: TextStyle(fontSize: 12, color: Lalia.soft),
+            style: TextStyle(fontSize: 12, color: look.soft),
           ),
         ),
       );
@@ -994,6 +996,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
     }
 
     Widget half(int half) {
+      final look = Look.of(context);
       final before = half == 0;
       return SliverPadding(
         key: ValueKey(before),
@@ -1033,7 +1036,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
                       _ => 'History unavailable',
                     },
                     strutStyle: logStrut,
-                    style: const TextStyle(fontSize: 13, color: Lalia.soft),
+                    style: TextStyle(fontSize: 13, color: look.soft),
                   ),
                 );
               } else {
@@ -1057,7 +1060,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
               final content = inset(
                 ColoredBox(
                   color: position == match
-                      ? Lalia.accentTint
+                      ? look.accentTint
                       : Colors.transparent,
                   child: message,
                 ),
@@ -1084,15 +1087,12 @@ class _LogState extends State<Log> with _TranscriptSelection {
                             null => 'Earlier message history unavailable',
                           },
                           strutStyle: logStrut,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            color: Lalia.soft,
-                          ),
+                          style: TextStyle(fontSize: 13, color: look.soft),
                         ),
                       ),
                     ),
                   if (i == 0) ?note(true),
-                  if (day != null) inset(_dateDivider(day)),
+                  if (day != null) inset(_dateDivider(context, day)),
                   if (margin == 0)
                     content
                   else

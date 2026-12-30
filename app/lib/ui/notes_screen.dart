@@ -14,8 +14,6 @@ import 'pane.dart' show Glyph, clock;
 import 'sidebar.dart' show Pressable;
 import 'theme.dart';
 
-const _detail = TextStyle(fontSize: 13, color: Lalia.soft);
-
 /// The notes of one chat: the list, or one note to write in.
 class NotesScreen extends StatefulWidget {
   const NotesScreen({
@@ -93,6 +91,7 @@ class _NoteList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final list = desk.list;
     // The core gives the oldest first, as for messages.
     final rows = [...?list?.rows.reversed];
@@ -126,15 +125,15 @@ class _NoteList extends StatelessWidget {
             list.problem == null &&
             rows.isEmpty &&
             desk.unsavedNew.isEmpty)
-          const Padding(
+          Padding(
             padding: EdgeInsets.all(Lalia.pad),
-            child: Text('No notes yet.', style: _detail),
+            child: Text('No notes yet.', style: look.detail),
           ),
         if (list?.more ?? false)
           TextButton(onPressed: desk.more, child: const Text('Older notes')),
         if (deleted.isNotEmpty)
           ExpansionTile(
-            title: const Text('Deleted notes', style: _detail),
+            title: Text('Deleted notes', style: look.detail),
             children: [for (final row in deleted) _entry(row)],
           ),
       ],
@@ -202,9 +201,9 @@ class _Entry extends StatelessWidget {
             title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 15, color: Lalia.text),
+            style: TextStyle(fontSize: 15, color: Look.of(context).text),
           ),
-          Text(detail, style: _detail),
+          Text(detail, style: Look.of(context).detail),
         ],
       ),
     ),
@@ -225,7 +224,10 @@ class _Line extends StatelessWidget {
     liveRegion: true,
     child: Padding(
       padding: const EdgeInsets.all(Lalia.gap),
-      child: Text(text, style: _detail.copyWith(color: Lalia.amber)),
+      child: Text(
+        text,
+        style: Look.of(context).detail.copyWith(color: Look.of(context).amber),
+      ),
     ),
   );
 }
@@ -269,7 +271,7 @@ class _OpenNote extends StatelessWidget {
                   DateTime.now(),
                 ),
                 null => '',
-              }, style: _detail),
+              }, style: Look.of(context).detail),
             ),
             if (!note.canType) _copy(note.text, 'Copy text'),
             if (key != null && body != null && !note.deleted && !note.closed)
@@ -364,9 +366,9 @@ class _Piece extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.fromLTRB(Lalia.pad, 0, Lalia.pad, Lalia.gap),
-    decoration: const BoxDecoration(
-      color: Lalia.panelRaised,
-      border: Border(left: BorderSide(color: Lalia.amber, width: 3)),
+    decoration: BoxDecoration(
+      color: Look.of(context).panelRaised,
+      border: Border(left: BorderSide(color: Look.of(context).amber, width: 3)),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -374,7 +376,7 @@ class _Piece extends StatelessWidget {
         Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            Text(title, style: _detail),
+            Text(title, style: Look.of(context).detail),
             _copy(text, 'Copy'),
             ...actions,
           ],

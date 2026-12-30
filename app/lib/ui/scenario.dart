@@ -93,6 +93,7 @@ class _ScenarioBarState extends State<ScenarioBar> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     // The copy Mira is saving at the local member's request: the
     // sample's if she is, else the first.
     final saving = [
@@ -157,9 +158,9 @@ class _ScenarioBarState extends State<ScenarioBar> {
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-      decoration: const BoxDecoration(
-        color: Lalia.titleBar,
-        border: Border(top: BorderSide(color: Lalia.line)),
+      decoration: BoxDecoration(
+        color: look.titleBar,
+        border: Border(top: BorderSide(color: look.line)),
       ),
       child: m.Row(
         children: [
@@ -176,7 +177,7 @@ class _ScenarioBarState extends State<ScenarioBar> {
                 fontFeatures: Lalia.privateFonts ? Lalia.capitals : null,
                 fontSize: 11,
                 letterSpacing: 1.1,
-                color: Lalia.soft,
+                color: look.soft,
               ),
             ),
           ),

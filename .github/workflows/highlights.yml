@@ -51,11 +51,11 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfido2-dev libsqlite3-dev nasm
+          sudo apt-get install -y libfido2-dev nasm
       - name: Fetch both locked workspaces
         shell: bash
         run: |
-          rustup toolchain install 1.98.1 --profile minimal
+          rustup toolchain install 1.98.1 --profile minimal ${{ runner.os == 'Linux' && '--component clippy' || '' }}
           rustup default 1.98.1
           cargo fetch --locked
           cargo fetch --locked --manifest-path experiments/highlights/Cargo.toml

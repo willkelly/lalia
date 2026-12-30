@@ -148,7 +148,7 @@ void main() {
     'Concourse distinguishes lowercase l without changing capital I',
     () async {
       const tail = FontFeature.enable('ss15');
-      final theme = Lalia.theme();
+      final theme = Look.standard.theme();
       for (final style in [
         Lalia.sans,
         theme.textTheme.bodyMedium!,

@@ -14,11 +14,11 @@ import 'support/fonts.dart';
 
 void main() {
   test('every font the theme names is bundled', () {
-    final text = Lalia.theme().textTheme;
+    final text = Look.standard.theme().textTheme;
     final styles = [
       Lalia.mono, Lalia.sans, Lalia.document, Lalia.code,
       text.bodyLarge!, text.bodyMedium!, text.titleLarge!, //
-      text.labelLarge!, Lalia.theme().primaryTextTheme.bodyMedium!,
+      text.labelLarge!, Look.standard.theme().primaryTextTheme.bodyMedium!,
     ];
     for (final style in styles) {
       final named = [style.fontFamily, ...?style.fontFamilyFallback];
@@ -50,7 +50,7 @@ void main() {
     const title = 'Meetup notes · #dev';
     await tester.pumpWidget(
       MaterialApp(
-        theme: Lalia.theme(),
+        theme: Look.standard.theme(),
         home: const Center(child: Hint(title, child: Text('Notes'))),
       ),
     );
@@ -70,7 +70,10 @@ void main() {
     await tester.pumpAndSettle();
     for (final emoji in reactionChoices) {
       expect(find.text(emoji), findsOneWidget);
-      for (final style in [Lalia.mono, Lalia.theme().textTheme.bodyMedium!]) {
+      for (final style in [
+        Lalia.mono,
+        Look.standard.theme().textTheme.bodyMedium!,
+      ]) {
         final named = [?style.fontFamily, ...?style.fontFamilyFallback];
         expect(emoji.runes.every((r) => drawable(r, named)), isTrue);
       }
@@ -105,7 +108,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: Lalia.theme(),
+        theme: Look.standard.theme(),
         home: const Text('–', style: TextStyle(fontFamily: 'monospace')),
       ),
     );

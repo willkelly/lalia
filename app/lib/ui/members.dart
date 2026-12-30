@@ -113,6 +113,7 @@ class PeopleColumn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final available =
         state.core.networkId != null &&
         !state.core.simulated &&
@@ -123,7 +124,7 @@ class PeopleColumn extends StatelessWidget {
       container: true,
       explicitChildNodes: true,
       child: Material(
-        color: Lalia.side,
+        color: look.side,
         borderRadius: Lalia.tileCorners,
         clipBehavior: Clip.antiAlias,
         child: Column(
@@ -176,7 +177,7 @@ class PeopleColumn extends StatelessWidget {
                         presence: link,
                         maxLines: 2,
                         style: Lalia.tabular.copyWith(
-                          color: Lalia.nick(entry.identity, local: entry.own),
+                          color: look.nick(entry.identity, local: entry.own),
                           fontSize: 15,
                         ),
                       ),
@@ -221,7 +222,6 @@ class _MemberListState extends State<MemberList> {
   // Keep the input mounted if the keyboard changes which sliver hosts it.
   final _headerKey = GlobalKey();
   late List<_Entry> _entries = _directory(widget.state);
-  static const _detail = TextStyle(fontSize: 13, color: Lalia.textDim);
   final _saved = <FriendProfile, ({UiState state, List<_Entry> entries})>{};
   final _unavailable = <FriendProfile>{};
   bool _loading = false;
@@ -387,6 +387,7 @@ class _MemberListState extends State<MemberList> {
 
   @override
   Widget build(BuildContext context) {
+    final look = Look.of(context);
     final state = widget.state;
     final legacy = state.core.networkMembers == null;
     final directory = widget.directory;
@@ -427,7 +428,7 @@ class _MemberListState extends State<MemberList> {
             ? const BoxConstraints.expand()
             : BoxConstraints(maxHeight: 450 * lineScale(context)),
         child: Material(
-          color: Lalia.dialog,
+          color: look.dialog,
           child: LayoutBuilder(
             builder: (context, box) => CustomScrollView(
               key: ObjectKey(review),
@@ -459,7 +460,9 @@ class _MemberListState extends State<MemberList> {
                                 liveRegion: true,
                                 child: Text(
                                   error,
-                                  style: _detail.copyWith(color: Lalia.problem),
+                                  style: look.detail.copyWith(
+                                    color: look.problem,
+                                  ),
                                 ),
                               ),
                             ..._blockStatus(),
@@ -473,20 +476,22 @@ class _MemberListState extends State<MemberList> {
                                       : 'Add network…',
                                 ),
                               ),
-                              const Text(
+                              Text(
                                 'Choose a Lalia profile folder. Added networks are remembered on this computer.',
-                                style: _detail,
+                                style: look.detail,
                               ),
                               if (_problem case final message?)
                                 Text(
                                   message,
-                                  style: _detail.copyWith(color: Lalia.problem),
+                                  style: look.detail.copyWith(
+                                    color: look.problem,
+                                  ),
                                 ),
                               if (_saved.isNotEmpty &&
                                   widget.switchNetwork == null)
-                                const Text(
+                                Text(
                                   'End the call or playback before switching networks.',
-                                  style: _detail,
+                                  style: look.detail,
                                 ),
                               if (widget.networks!.currentShortcut
                                   case final profile?)
@@ -502,13 +507,13 @@ class _MemberListState extends State<MemberList> {
                                 Text(
                                   'Current network · '
                                   '${_entries.first.name}',
-                                  style: _detail,
+                                  style: look.detail,
                                 ),
                             ],
                             if (query.isEmpty && legacy)
                               Text(
                                 'This device may also list former members.',
-                                style: _detail,
+                                style: look.detail,
                               ),
                             const Divider(),
                           ],
@@ -541,6 +546,7 @@ class _MemberListState extends State<MemberList> {
   }
 
   Iterable<Widget> _sources() sync* {
+    final look = Look.of(context);
     final sources = widget.state.core.blockSources;
     for (final (i, source) in sources.entries.indexed) {
       final label = switch (source.value) {
@@ -552,7 +558,7 @@ class _MemberListState extends State<MemberList> {
       };
       yield Text(
         '${sources.length == 1 ? 'Other device' : 'Device ${i + 1}'} · $label',
-        style: _detail,
+        style: look.detail,
       );
       if (widget.state.core.blockWait(source.key) case final wait?
           when widget.directory.review == null &&
@@ -569,13 +575,14 @@ class _MemberListState extends State<MemberList> {
         );
         yield Text(
           'Checking will resume when this device reconnects.',
-          style: _detail,
+          style: look.detail,
         );
       }
     }
   }
 
   List<Widget> _blockStatus() {
+    final look = Look.of(context);
     final state = widget.state;
     final core = state.core;
     final directory = widget.directory;
@@ -592,7 +599,7 @@ class _MemberListState extends State<MemberList> {
           checking
               ? 'Checking blocks on your other devices…'
               : 'Accounts marked “Blocked after reset” need your review.',
-          style: _detail,
+          style: look.detail,
         ),
         if (checking) ..._sources(),
         if (core.canContinueBlocks || returned != null)
@@ -621,7 +628,7 @@ class _MemberListState extends State<MemberList> {
             'partial' => 'Block sync incomplete. Check the network warning.',
             'mirrored' => 'Block settings saved and synced.',
             _ => 'Block settings saved on this device.',
-          }, style: _detail),
+          }, style: look.detail),
         ),
     ];
   }
@@ -691,7 +698,10 @@ class _MemberListState extends State<MemberList> {
       ),
       for (final (label, accounts) in groups) ...[
         SliverToBoxAdapter(
-          child: Text('$label (${accounts.length})', style: _detail),
+          child: Text(
+            '$label (${accounts.length})',
+            style: Look.of(context).detail,
+          ),
         ),
         SliverList.builder(
           itemCount: accounts.length,
@@ -730,7 +740,7 @@ class _MemberListState extends State<MemberList> {
 
   Widget _header() => Material(
     key: _headerKey,
-    color: Lalia.dialog,
+    color: Look.of(context).dialog,
     child: Column(
       children: [
         Semantics(
@@ -749,7 +759,7 @@ class _MemberListState extends State<MemberList> {
             decoration: InputDecoration(
               isDense: true,
               filled: true,
-              fillColor: Lalia.panel,
+              fillColor: Look.of(context).panel,
               border: const OutlineInputBorder(),
               prefixIcon: const Glyph(Icons.search, size: 18),
               hintText: widget.directory.friends
@@ -791,7 +801,7 @@ class _MemberListState extends State<MemberList> {
                 if (!saved.state.core.directMessages) 'Messages unavailable',
               ],
             ].join(' · '),
-            style: _detail,
+            style: Look.of(context).detail,
           ),
         ),
         TextButton(
@@ -804,6 +814,7 @@ class _MemberListState extends State<MemberList> {
   }
 
   Widget _row(_Entry entry, [FriendProfile? profile]) {
+    final look = Look.of(context);
     final directory = widget.directory;
     final state = profile == null ? widget.state : _saved[profile]!.state;
     String scoped(String id) => profile == null
@@ -861,14 +872,14 @@ class _MemberListState extends State<MemberList> {
                     style: Lalia.tabular.copyWith(
                       fontSize: 15,
                       fontWeight: FontWeight.w600,
-                      color: Lalia.nick(entry.identity, local: entry.own),
+                      color: look.nick(entry.identity, local: entry.own),
                     ),
                   ),
                   subtitle: Text(
                     summary,
                     style: presence?.connected == true
-                        ? _detail.copyWith(color: Lalia.online)
-                        : _detail,
+                        ? look.detail.copyWith(color: look.online)
+                        : look.detail,
                   ),
                   trailing: Glyph(
                     open ? Icons.expand_less : Icons.expand_more,
@@ -904,11 +915,11 @@ class _MemberListState extends State<MemberList> {
           ],
         ),
         if (entry.keepsFiles)
-          const Padding(
+          Padding(
             padding: EdgeInsets.symmetric(horizontal: Lalia.gap),
             child: Text(
               'Keeps files people send, even after the message is deleted.',
-              style: _detail,
+              style: look.detail,
             ),
           ),
         if (open) ...[
@@ -930,7 +941,7 @@ class _MemberListState extends State<MemberList> {
               child: TextButton(
                 style: blocked
                     ? null
-                    : TextButton.styleFrom(foregroundColor: Lalia.textDim),
+                    : TextButton.styleFrom(foregroundColor: look.textDim),
                 onPressed:
                     widget.state.coreStopped == null &&
                         widget.state.core.networkReadOnly == null &&
@@ -956,7 +967,7 @@ class _MemberListState extends State<MemberList> {
                   showIds ? Icons.expand_less : Icons.expand_more,
                   size: 18,
                 ),
-                label: const Text('Account and device IDs', style: _detail),
+                label: Text('Account and device IDs', style: look.detail),
               ),
             ),
           if (showIds) ...[
@@ -985,7 +996,7 @@ class _MemberListState extends State<MemberList> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: _detail),
+        Text(label, style: Look.of(context).detail),
         SelectableText(
           id,
           textDirection: TextDirection.ltr,
