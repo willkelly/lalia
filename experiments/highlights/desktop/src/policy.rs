@@ -4,6 +4,7 @@ use std::io;
 pub(super) const FULL: u32 = 0x1f01ff;
 pub(super) const READ_EXECUTE: u32 = 0x1200a9;
 const INHERITED: u8 = 0x10;
+const CRITICAL: u8 = 0x20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
@@ -65,7 +66,9 @@ impl Descriptor {
         for (i, entry) in self.entries.iter().enumerate() {
             if entry.sid == package {
                 require(index.replace(i).is_none())?;
-                let flags = if inherited { INHERITED | 3 } else { 3 };
+                // Windows marks the package ACE critical both at creation
+                // and after restriction. Only the children inherit it.
+                let flags = CRITICAL | 3 | if inherited { INHERITED } else { 0 };
                 require(entry.flags == flags)?;
                 require(matches!(entry.mask, FULL | READ_EXECUTE))?;
             } else if entry.sid.get(2..8) == Some(&[0, 0, 0, 0, 0, 15]) {
@@ -88,6 +91,7 @@ mod tests {
             let mut actual = expected.clone();
             expected.verify(&actual).unwrap();
             assert_eq!(actual.entries.len(), 3);
+            assert!(actual.entries.iter().all(|entry| entry.flags == 0));
             assert_eq!(
                 actual.entries[0].mask & 0xc0000,
                 0,
@@ -123,28 +127,73 @@ mod tests {
         }
     }
 
+    // Windows 11, diagnostic run after installation 80. The 24 observed
+    // DACLs reduce to these seven distinct allow ACEs. Private user and
+    // package subauthorities were replaced with 11 and 22 respectively.
+    fn ace(hex: &str) -> Entry {
+        let b: Vec<_> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(b[0], 0);
+        assert_eq!(usize::from(u16::from_le_bytes([b[2], b[3]])), b.len());
+        assert_eq!(16 + 4 * usize::from(b[9]), b.len());
+        Entry {
+            flags: b[1],
+            mask: u32::from_le_bytes(b[4..8].try_into().unwrap()),
+            sid: b[8..].to_vec(),
+        }
+    }
+
     #[test]
     fn only_the_single_propagating_package_grant_may_change() {
-        let sid = [1, 2, 0, 0, 0, 0, 0, 15, 2, 0, 0, 0, 1, 0, 0, 0];
-        let mut descriptor = Object::Process.descriptor(b"user");
-        descriptor.entries.push(Entry {
-            flags: 3,
-            mask: FULL,
-            sid: sid.to_vec(),
-        });
-        assert_eq!(descriptor.package(&sid, false).unwrap(), 3);
-        assert!(descriptor.package(&sid, true).is_err());
-        descriptor.entries[3].flags |= INHERITED;
-        descriptor.entries[3].mask = READ_EXECUTE;
-        assert_eq!(descriptor.package(&sid, true).unwrap(), 3);
-        descriptor.entries.push(descriptor.entries[3].clone());
-        assert!(descriptor.package(&sid, true).is_err());
-        descriptor.entries[4].sid[12] = 2;
-        assert!(descriptor.package(&sid, true).is_ok());
-        descriptor.entries[4].mask |= 2;
-        assert!(descriptor.package(&sid, true).is_err());
-        descriptor.entries.pop();
-        descriptor.entries[3].mask |= 2;
-        assert!(descriptor.package(&sid, true).is_err());
+        let system = ace("00131400ff011f00010100000000000512000000");
+        let admins = ace("00131800ff011f0001020000000000052000000020020000");
+        let user = ace("00132400ff011f0001050000000000051500000011111111111111111111111111111111");
+        let root = Descriptor {
+            owner: user.sid.clone(),
+            protected: false,
+            entries: vec![system, admins, user],
+        };
+        // Both retained registrations matched the fresh one. All four
+        // children were identical at each checkpoint.
+        for (ac, child, mask) in [
+            (
+                "00233000ff011f00010800000000000f0200000022222222222222222222222222222222222222222222222222222222",
+                "00333000ff011f00010800000000000f0200000022222222222222222222222222222222222222222222222222222222",
+                FULL,
+            ),
+            (
+                "00233000a9001200010800000000000f0200000022222222222222222222222222222222222222222222222222222222",
+                "00333000a9001200010800000000000f0200000022222222222222222222222222222222222222222222222222222222",
+                READ_EXECUTE,
+            ),
+        ] {
+            let sid = ace(ac).sid;
+            assert!(root.package(&sid, false).is_err());
+            for (hex, inherited) in [(ac, false), (child, true)] {
+                let mut d = root.clone();
+                d.entries.insert(0, ace(hex));
+                let i = d.package(&sid, inherited).expect("Windows package grant");
+                assert_eq!(i, 0);
+                assert_eq!(d.entries[i].mask, mask);
+                assert!(d.package(&sid, !inherited).is_err());
+                for bit in 0..8 {
+                    let mut altered = d.clone();
+                    altered.entries[i].flags ^= 1 << bit;
+                    assert!(altered.package(&sid, inherited).is_err(), "changed flag");
+                }
+                let mut altered = d.clone();
+                altered.entries[i].mask ^= 2;
+                assert!(altered.package(&sid, inherited).is_err(), "changed mask");
+                d.entries.push(d.entries[i].clone());
+                assert!(d.package(&sid, inherited).is_err(), "duplicate grant");
+                d.entries[4].sid[12] ^= 1;
+                d.entries[4].mask = READ_EXECUTE;
+                assert_eq!(d.package(&sid, inherited).unwrap(), i);
+                d.entries[4].mask |= 2;
+                assert!(d.package(&sid, inherited).is_err(), "foreign write");
+            }
+        }
     }
 }

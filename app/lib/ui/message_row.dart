@@ -83,16 +83,27 @@ class _ExtensionMarkState extends State<_ExtensionMark> {
   }
 }
 
+// Flutter can give the empty last line the height of the preceding widget.
+// Only layout stops here. The reader and clipboard keep every typed place.
+int _drawnEnd(String text) {
+  var end = text.length;
+  while (end > 0 && _lineBreak.matchAsPrefix(text, end - 1) != null) {
+    end--;
+  }
+  return end;
+}
+
 // No member lookup, menu, link parser or file card. Both brackets stay
 // outside the name's ellipsis and bidi context, even in a narrow pane.
 Widget _discordLine(
   BuildContext context,
-  Row row,
+  MessageLine line,
   DiscordImport discord,
   TextStyle chat,
-  _LogEntry entry,
   String time,
 ) {
+  final row = line.row;
+  final entry = line._entry;
   final look = Look.of(context);
   final detail = look.detail;
   final name = outsideLabel(discord.authorName, 'Unknown');
@@ -155,10 +166,10 @@ Widget _discordLine(
                 strutStyle: logStrut,
                 style: TextStyle(fontSize: 13, color: look.amber),
               ),
-            if (row.text.isNotEmpty)
+            if (line._body.isNotEmpty)
               ClipRect(
                 child: Text(
-                  row.text,
+                  line._body,
                   key: entry.body,
                   strutStyle: logStrut,
                   style:
@@ -182,7 +193,7 @@ Widget _discordLine(
 }
 
 class MessageLine extends StatefulWidget {
-  const MessageLine._({
+  MessageLine._({
     super.key,
     required this.store,
     required this.row,
@@ -190,7 +201,8 @@ class MessageLine extends StatefulWidget {
     this.previous,
     required _LogEntry entry,
     required List<_Inset> parts,
-  }) : _entry = entry,
+  }) : _body = row.text.substring(0, _drawnEnd(row.text)),
+       _entry = entry,
        _parts = parts;
 
   /// Brings the given post into view even if its display ID has changed.
@@ -199,6 +211,7 @@ class MessageLine extends StatefulWidget {
   final Store store;
   final Row row;
   final Row? previous;
+  final String _body;
   final _LogEntry _entry;
   final List<_Inset> _parts;
 
@@ -211,7 +224,7 @@ class _MessageLineState extends State<MessageLine> {
   Row get row => widget.row;
   TextStyle _styleFor(String text) =>
       Lalia.caseFor(Lalia.chat(store.state.channelPrefs.variableWidth), text);
-  TextStyle get _chat => _styleFor(row.text);
+  TextStyle get _chat => _styleFor(widget._body);
   // Crossing the log should only rebuild the menu glyph, not the message.
   final _hovered = ValueNotifier(false);
 
@@ -265,7 +278,7 @@ class _MessageLineState extends State<MessageLine> {
     final time = clock(row.ts, store.calendarOffset);
     widget._entry.fadingNick = false;
     if (row.discord case final discord?) {
-      return _discordLine(context, row, discord, _chat, widget._entry, time);
+      return _discordLine(context, widget, discord, _chat, time);
     }
     final s = store.state;
     final scale = lineScale(context);
@@ -295,7 +308,7 @@ class _MessageLineState extends State<MessageLine> {
     final bare = file != null || blank;
     final prefs = s.channelPrefs;
     final theme = look.paragraph;
-    final flow = !bare && prefs.variableWidth && row.text.length <= 4096
+    final flow = !bare && prefs.variableWidth && widget._body.length <= 4096
         ? (
             straight: prefs.lines[LineChoice.straightEdge] ?? theme.straight,
             hyphens: prefs.lines[LineChoice.hyphens] ?? theme.hyphens,
@@ -422,12 +435,14 @@ class _MessageLineState extends State<MessageLine> {
               return room < FileCard.maxWidth * scale + (showTime ? 8 : 4) * em;
             }
             if (room >= 28 * em) return false;
+            final text = identical(post, row)
+                ? widget._body
+                : post.text.substring(0, _drawnEnd(post.text));
             return code != null ||
                 excerpt != null ||
-                post.text.length > 2 * room / em ||
-                (room < 15 * em &&
-                    post.text.length + nickText.length > room / em) ||
-                _lineBreak.hasMatch(post.text);
+                text.length > 2 * room / em ||
+                (room < 15 * em && text.length + nickText.length > room / em) ||
+                _lineBreak.hasMatch(text);
           }
 
           final above = crowded(row);
@@ -908,7 +923,7 @@ class _MessageLineState extends State<MessageLine> {
         ),
       );
     }
-    if (body) plain(row.text.length);
+    if (body) plain(widget._body.length);
     // WidgetSpan scales its child with the surrounding text.
     if (row.edited) {
       spans.add(

@@ -23,7 +23,9 @@ use lalia_core::STORE_FORM;
 use lalia_core::sync::{Confirmation, JobKind, Need, Position};
 use lalia_proto::ids::{AudienceId, DeviceId, EntryHash, KeyId, NetworkId};
 use lalia_proto::seal::entry_envelope_hash;
-use lalia_proto::sender_keys::{PersistedKeyBook, PersistedSenderKey};
+use lalia_proto::sender_keys::{
+    CryptoError, PersistedKeyBook, PersistedSenderKey, SenderKeyEffect, SenderKeyState,
+};
 use lalia_proto::sync::Session;
 use lalia_proto::trust::{self, Event, Readers, Trust};
 use lalia_proto::wire::SignedEnvelope;
@@ -437,6 +439,111 @@ fn enrollment_warnings_keep_good_peers_and_cannot_create_a_path() {
         h.step(Reopen);
     }
     trace.emit("share-enrollment");
+}
+
+#[test]
+fn a_wrong_key_cannot_occupy_a_real_key_id() {
+    use lalia_proto::sender_keys::{SymmetricKey, seal_key_wrap};
+
+    let mut trace = Trace::default();
+    let mut h = History::new(&mut trace);
+    h.step(Roster(Head::new()));
+    h.step(Join(Group, W));
+    let trust = &h.seen.trust;
+    let a = Group.a();
+    // The third member shares the second member's key with the first.
+    let key = Key(2, 11);
+    let wrong = seal_key_wrap(
+        &seed_sk(3),
+        network(),
+        a,
+        id(key.0),
+        key.k(),
+        &SymmetricKey::from_bytes([12; 32]),
+        id(W),
+        seed_enc_pub(W),
+        [13; 32],
+    )
+    .unwrap();
+    assert!(trust.effective(&trust.control(a, &wrong).unwrap()));
+    let mut receiver = SenderKeyState::new_device(seed_sk(W), seed_enc(W));
+    let before = receiver.export_persisted_key_book();
+    let effect = receiver.open_sync_wrap(trust, a, &wrong);
+    assert_eq!(
+        effect,
+        SenderKeyEffect::Rejected(CryptoError::KeyIdCommitmentMismatch)
+    );
+    assert_eq!(receiver.export_persisted_key_book(), before);
+
+    let right = Wrap::new(3, W, key, 14).signed(Group);
+    assert_eq!(
+        receiver.open_sync_wrap(trust, a, &right),
+        SenderKeyEffect::KeyInstalled {
+            audience_id: a,
+            sender_device: id(key.0),
+            key_id: key.k(),
+        }
+    );
+    assert_eq!(*receiver.export_persisted_keys()[0].key_bytes, [key.1; 32]);
+}
+
+#[test]
+fn old_private_keys_require_the_enrolled_device() {
+    use lalia_proto::roster::{DeviceKind, RosterBody, sign_roster};
+    use lalia_proto::sender_keys::open_key_wrap;
+
+    let mut trace = Trace::default();
+    let rooms = [(Direct, Key(W, 11)), (Group, Key(W, 12))];
+    // The same enrollment, another key, another participant, an absent person.
+    for (person, encryption, valid) in [(2, 2, true), (2, 7, false), (1, 2, false), (5, 2, false)] {
+        let mut h = History::new(&mut trace);
+        h.step(Roster(Head::new()));
+        for (r, _) in rooms {
+            h.step(Join(r, W));
+        }
+        h.step(Install(rooms.map(|(r, k)| (r, k, false)).into()));
+        for (r, key) in rooms {
+            assert!(h.seen.saved(r, 2));
+            assert!(h.seen.missing[&r].contains(&key.need(2)));
+        }
+
+        // The service signs the new roster. Device 2's own proof stays the same.
+        let mut next = h.m.head.next();
+        let mut body: RosterBody = lalia_proto::wire::decode(&next.signed().payload).unwrap();
+        let d = body
+            .devices
+            .iter_mut()
+            .find(|d| d.device_id == id(2))
+            .unwrap();
+        let DeviceKind::MemberDevice {
+            member_id, enc_key, ..
+        } = &mut d.kind
+        else {
+            unreachable!()
+        };
+        *member_id = seed_member(person);
+        *enc_key = seed_enc_pub(encryption);
+        if !valid {
+            next = next.with(2, Missing);
+        }
+        h.signed_roster(sign_roster(&seed_sk(SERVICE), &body).unwrap(), next);
+        h.step(Reopen);
+
+        let mut keys = SenderKeyState::new_device(seed_sk(W), seed_enc(W));
+        keys.restore_persisted_key_book(h.seen.book.clone());
+        for (r, key) in rooms {
+            let need = key.need(2);
+            assert_eq!(h.seen.missing[&r].contains(&need), valid);
+            // Even a request left over from the first roster must be checked again.
+            let wrap = keys.share_wrap(&h.seen.trust, r.a(), need, [key.1 + 10; 32]);
+            if valid {
+                let (_, opened) = open_key_wrap(&seed_enc(2), id(2), &wrap.unwrap()).unwrap();
+                assert_eq!(opened.as_bytes(), &[key.1; 32]);
+            } else {
+                assert_eq!(wrap, Err(CryptoError::UnauthorizedWrapper));
+            }
+        }
+    }
 }
 
 #[test]

@@ -1598,7 +1598,7 @@ void main() {
       _snapshot([
         {
           ..._post,
-          'text': body,
+          'text': '$body\r\n\n',
           'disputed': true,
           'edited': true,
           'attachments': [

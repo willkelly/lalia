@@ -60,7 +60,7 @@ void main() {
   property(
     'the pieces partition whole messages before and after hiding spoilers',
     (tc) {
-      final text = tc
+      final body = tc
           .draw(
             lists(
               sampled([
@@ -81,6 +81,7 @@ void main() {
             ),
           )
           .join();
+      final text = body + tc.draw(sampled(['', '\n', '\r\n', '\n\n']));
       for (final hide in [false, true]) {
         var at = 0;
         final closed = spoilers(text).toList();

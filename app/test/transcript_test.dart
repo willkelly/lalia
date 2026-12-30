@@ -625,7 +625,7 @@ void main() {
         },
       );
       const code = 'a\ttrain\nnext line';
-      const body = 'begin `inline` ```dart\n$code\n``` end';
+      const body = 'begin `inline` ```dart\n$code\n```\n';
       say(store, chat, 'code', body);
       await t.pumpAndSettle();
       final block = find.descendant(
@@ -1096,10 +1096,15 @@ void main() {
         },
       );
       var serial = 0;
-      Future<void> select(String word, bool reverse, int prefix) async {
+      Future<void> select(
+        String word,
+        bool reverse,
+        int prefix,
+        String end,
+      ) async {
         final id = 'word${serial++}';
         final left = 'left ' * prefix;
-        final body = '$left$word end\n\nlast line';
+        final body = '$left$word end\n\nlast line$end';
         say(store, chat, id, body);
         await t.pumpAndSettle();
         final text = find.descendant(
@@ -1133,7 +1138,7 @@ void main() {
         expect(copied, body.substring(start.start, body.indexOf(' line')));
       }
 
-      await select('こんにちは', false, 4);
+      await select('こんにちは', false, 4, '\r\n\n');
       await checkProperty(
         (tc) => select(
           tc.draw(
@@ -1148,6 +1153,7 @@ void main() {
           ),
           tc.draw(booleans()),
           tc.draw(integers(min: 1, max: 6)),
+          tc.draw(sampled(['', '\n', '\r\n', '\n\n'])),
         ),
         testCases: 18,
       );

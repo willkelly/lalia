@@ -61,6 +61,58 @@ Future<BookParagraph> _draw(
 }
 
 void main() {
+  testWidgets('final line breaks add no height to a message', (t) async {
+    await t.runAsync(loadBundledFonts);
+    final store = await pumpApp(t, size: const Size(960, 9000));
+    const block = 'C:\n```\none\ntwo\nthree\nfour\n```';
+    const cases = {
+      'code': block,
+      'plain': 'a few words',
+      'spoiler': 'a ||hidden word||',
+      'link': 'a https://a.example/',
+      'emoji': 'a 🌱',
+      'quote': '> quoted words',
+      'list': '- list item',
+      'quotedCode': '>>> quoted words\n$block',
+      'afterQuote': '> a line\nlast ||secret||',
+      'afterList': '1. first\nsee https://a.example/',
+      'afterCode': '$block\n\nmore text',
+      'middle': 'one\n\nmore text',
+      'spaces': 'one\n \t',
+    };
+    const endings = ['', '\n', '\r\n\n', '\r\u0085\u2028\u2029'];
+    for (final MapEntry(:key, :value) in cases.entries) {
+      for (final (j, end) in endings.indexed) {
+        say(store, chat, '$key-$j', '$value$end');
+      }
+    }
+    final errors = <String>[];
+    for (final on in [true, false]) {
+      for (final option in LineChoice.values) {
+        store.dispatch(SetLineChoice(store.state.channelScope, option, on));
+      }
+      for (final width in [960.0, 390.0]) {
+        t.view.physicalSize = Size(width, 9000);
+        await t.pumpAndSettle();
+        double height(String key, [int j = 0]) =>
+            t.getSize(byId('msg:$chat:$key-$j')).height;
+        for (final key in cases.keys) {
+          final heights = [
+            for (var j = 0; j < endings.length; j++) height(key, j),
+          ];
+          if (heights.toSet().length != 1) {
+            errors.add('book=$on width=$width $key: $heights');
+          }
+        }
+        final pitch = height('plain');
+        expect(height('afterCode'), greaterThan(height('code') + pitch));
+        expect(height('middle'), greaterThan(2 * pitch));
+        expect(height('spaces'), greaterThan(pitch));
+      }
+    }
+    expect(errors, isEmpty);
+  });
+
   testWidgets(
     'hyphenate prose inside punctuation but leave technical runs intact',
     (t) async {
@@ -537,7 +589,8 @@ void main() {
           ]),
         );
         final key = 'flow${id++}';
-        say(store, chat, key, '$_words $tag$word$tag and the $_words');
+        final end = tc.draw(sampled(['', '\n', '\r\n', '\n\n']));
+        say(store, chat, key, '$_words $tag$word$tag and the $_words$end');
         for (final on in [true, false]) {
           for (final option in LineChoice.values) {
             store.dispatch(SetLineChoice(store.state.channelScope, option, on));

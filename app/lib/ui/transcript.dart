@@ -671,7 +671,7 @@ mixin _TranscriptSelection on State<Log> {
       }
       offset += inset.end - inset.start - inset.drawnLength;
     }
-    return min(offset, row.text.length);
+    return min(offset, _drawnEnd(row.text));
   }
 
   String _nick(Row row) => switch (row.discord) {
@@ -692,7 +692,7 @@ mixin _TranscriptSelection on State<Log> {
     final partAtPoint = _atHeight(entry, point);
     if (partAtPoint == null) return null;
     final (base, body) = partAtPoint;
-    var length = row.text.length;
+    var length = _drawnEnd(row.text);
     final parts = _insets(widget.store, row);
     for (final part in parts) {
       final _Inset(:start, :end, :link, :code) = part;
@@ -985,24 +985,28 @@ mixin _TranscriptSelection on State<Log> {
     required MessageLine child,
   }) => CustomPaint(
     key: entry.key,
-    foregroundPainter: _Highlight(_range, entry, index, child._parts, color),
+    foregroundPainter: _Highlight(_range, entry, index, child, color),
     child: child,
   );
 }
 
 class _Highlight extends CustomPainter {
-  _Highlight(this.range, this.entry, this.index, this.insets, this.color)
-    : super(repaint: range);
+  _Highlight(this.range, this.entry, this.index, MessageLine line, this.color)
+    : insets = line._parts,
+      bodyEnd = line._body.length,
+      super(repaint: range);
   final ValueNotifier<_Span?> range;
   final _LogEntry entry;
   final int index;
   final List<_Inset> insets;
+  final int bodyEnd;
   final Color color;
 
   @override
   bool shouldRepaint(_Highlight old) =>
       old.color != color ||
       old.index != index ||
+      old.bodyEnd != bodyEnd ||
       old.range != range ||
       !listEquals(old.insets, insets);
 
@@ -1107,6 +1111,9 @@ class _Highlight extends CustomPainter {
       removed += length - inset.drawnLength;
       at = start + length;
     }
-    prose(max(at, selection.start) - removed, selection.end - removed);
+    prose(
+      max(at, selection.start) - removed,
+      min(bodyEnd, selection.end) - removed,
+    );
   }
 }

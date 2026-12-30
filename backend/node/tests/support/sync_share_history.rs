@@ -403,6 +403,16 @@ impl<'a> History<'a> {
     pub fn step(&mut self, input: Input) {
         self.turn(input, Finish::Apply, None);
     }
+    /// A signed roster can contain a device the model expects to be skipped.
+    pub fn signed_roster(&mut self, signed: SignedEnvelope, expected: Head) {
+        self.now += 1;
+        self.submit_event(
+            Roster(expected),
+            Some(Event::Roster(signed)),
+            Finish::Apply,
+            None,
+        );
+    }
     pub fn fail(&mut self, input: Input) {
         self.turn(input, Finish::Rollback, None);
     }
@@ -708,6 +718,15 @@ impl<'a> History<'a> {
     }
     fn submit(&mut self, input: Input, finish: Finish, held: Option<&TxPlan>) {
         let event = input.event();
+        self.submit_event(input, event, finish, held);
+    }
+    fn submit_event(
+        &mut self,
+        input: Input,
+        event: Option<Event>,
+        finish: Finish,
+        held: Option<&TxPlan>,
+    ) {
         let outputs: Vec<_> = if let Share(r) = input {
             self.outputs(r)
         } else {

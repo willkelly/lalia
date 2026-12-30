@@ -40,6 +40,8 @@ PROFILES = [
      "require(self.entries.len() == actual.entries.len())", "altered entry"),
     ("owner-write-dac", DESCRIPTORS, "Self::Thread => 0x120842",
      "Self::Thread => 0x160842", "owner can change rights"),
+    ("ignore-critical", DESCRIPTORS, "entry.flags == flags",
+     "entry.flags | CRITICAL == flags", "changed flag"),
     ("unsaved-name", PROFILE, "self.system.save(record)?;", "", "missing intent"),
     ("occupied-name", PROFILE, "|| self.system.lookup(name)?.is_some()", "", "adopted existing name"),
     ("create-collision", PROFILE, "self.system.register(name)?;",

@@ -1034,13 +1034,15 @@ void main() {
     'hover and Tab reveal the menu without displacing time or text',
     (tester) async {
       final store = await pumpApp(tester);
-      say(store, '#general', 'm', '    first\n    second\n');
+      const words = '    first\n    second';
+      say(store, '#general', 'm', '$words\n');
       _react(store, 'm', '👍');
       await tester.pumpAndSettle();
       const actions = 'actions:#general:m';
       final time = find.text(clock(1));
-      final text = find.textContaining('    first\n    second\n');
+      final text = find.textContaining(words);
       final before = tester.getRect(text);
+      expect(before.height, 2 * lineHeight);
       final stamp = tester.getRect(time);
       expect(
         tester.getTopLeft(byId('reaction:#general:m:👍')).dy,

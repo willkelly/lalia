@@ -357,7 +357,7 @@ void main() {
     expect(find.textContaining('<Ada>'), findsNothing);
 
     // Without a text and with nothing unknown it says that it is empty.
-    for (final blank in ['', ' \n ']) {
+    for (final blank in ['', ' \n ', '\r\n\n']) {
       for (final newer in [false, true]) {
         await show([
           first,

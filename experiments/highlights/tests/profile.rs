@@ -864,6 +864,27 @@ fn reconcile_an_interrupted_first_install_or_last_unlink() {
     let mut fresh = Owner::new(Fake::default());
     fresh.reconcile(true).unwrap();
     assert!(fresh.system().disk.is_none());
+
+    // Interrupt the installation check immediately after Windows creates
+    // the profile, then immediately after the grant has been restricted.
+    for (at, state) in [(5, Access::Registered), (6, Access::Narrowed)] {
+        let mut host = Owner::new(Fake::default());
+        let fault = Calls {
+            at,
+            fault: Fault::After,
+            ..Calls::default()
+        };
+        assert_eq!(
+            apply(&mut host, Action::Check, fault),
+            Err(Failure::Interrupted)
+        );
+        assert_eq!(host.system().windows[&1], state);
+        assert_eq!(host.system().record().current, Some(1));
+        host.reconcile(true).unwrap();
+        assert_eq!(host.system().calls.removals, [1]);
+        assert!(host.system().windows.is_empty());
+        assert_eq!(host.system().record(), &Record::default());
+    }
 }
 
 #[test]
