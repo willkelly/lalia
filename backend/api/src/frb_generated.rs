@@ -1080,6 +1080,7 @@ fn wire__crate__api__do_edit_post_impl(
             let api_op_id = <String>::sse_decode(&mut deserializer);
             let api_target_ui_id_hex = <String>::sse_decode(&mut deserializer);
             let api_text = <String>::sse_decode(&mut deserializer);
+            let api_outside_code = <String>::sse_decode(&mut deserializer);
             let api_base_fp_hex = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
@@ -1090,6 +1091,7 @@ fn wire__crate__api__do_edit_post_impl(
                         api_op_id,
                         api_target_ui_id_hex,
                         api_text,
+                        api_outside_code,
                         api_base_fp_hex,
                     )?;
                     std::result::Result::Ok(output_ok)
@@ -2592,6 +2594,7 @@ fn wire__crate__api__do_send_poll_impl(
             let api_chat_id_hex = <String>::sse_decode(&mut deserializer);
             let api_client_msg_id = <String>::sse_decode(&mut deserializer);
             let api_question = <String>::sse_decode(&mut deserializer);
+            let api_outside_code = <String>::sse_decode(&mut deserializer);
             let api_choices = <Vec<String>>::sse_decode(&mut deserializer);
             let api_several = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
@@ -2602,6 +2605,7 @@ fn wire__crate__api__do_send_poll_impl(
                         api_chat_id_hex,
                         api_client_msg_id,
                         api_question,
+                        api_outside_code,
                         api_choices,
                         api_several,
                     )?;
@@ -2637,6 +2641,7 @@ fn wire__crate__api__do_send_post_impl(
             let api_chat_id_hex = <String>::sse_decode(&mut deserializer);
             let api_client_msg_id = <String>::sse_decode(&mut deserializer);
             let api_text = <String>::sse_decode(&mut deserializer);
+            let api_outside_code = <String>::sse_decode(&mut deserializer);
             let api_reply_to_ui_id_hex = <Option<String>>::sse_decode(&mut deserializer);
             let api_files = <Vec<crate::api::files::LookedFileDto>>::sse_decode(&mut deserializer);
             deserializer.end();
@@ -2647,6 +2652,7 @@ fn wire__crate__api__do_send_post_impl(
                         api_chat_id_hex,
                         api_client_msg_id,
                         api_text,
+                        api_outside_code,
                         api_reply_to_ui_id_hex,
                         api_files,
                     )?;

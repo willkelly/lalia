@@ -236,6 +236,7 @@ fn end_to_end_fido2_enroll_device_loss_and_recover_through_api() {
         dm.dm_id_hex.clone(),
         "will-dm-1".into(),
         "top secret dm before device loss".into(),
+        "top secret dm before device loss".into(),
         None,
         Vec::new(),
     )
@@ -268,6 +269,7 @@ fn end_to_end_fido2_enroll_device_loss_and_recover_through_api() {
         will_new.session_id,
         will_new.default_chat_id_hex.clone(),
         "own".into(),
+        "from the new device".into(),
         "from the new device".into(),
         None,
         Vec::new(),
@@ -395,6 +397,7 @@ fn v1_v2_v3_quiet_resizes_stale_show_ignored_hide_drops_cache_and_close_ends_the
         will.session_id,
         will.default_chat_id_hex.clone(),
         "quiet-post-1".into(),
+        "hello quiet".into(),
         "hello quiet".into(),
         None,
         Vec::new(),
@@ -534,6 +537,7 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
         will1.default_chat_id_hex.clone(),
         "11".repeat(16),
         "one".into(),
+        "one".into(),
         None,
         Vec::new(),
     )
@@ -577,6 +581,7 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
         will2.default_chat_id_hex.clone(),
         "11".repeat(16),
         "one".into(),
+        "one".into(),
         None,
         Vec::new(),
     )
@@ -592,11 +597,13 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
     // `state_rev` and emit a frame on the single watch stream without caching the hidden DM.
     let mut last_rev = f1.state_rev;
     for i in 0..24u32 {
+        let words = format!("hidden msg {i}");
         let c = do_send_post(
             will2.session_id,
             dm.dm_id_hex.clone(),
             format!("hidden-dm-{i}"),
-            format!("hidden msg {i}"),
+            words.clone(),
+            words,
             None,
             Vec::new(),
         )
@@ -678,6 +685,7 @@ fn w2_w4_w5_restart_resend_hidden_chat_commits_and_bad_chat_isolation() {
         will2.default_chat_id_hex.clone(),
         "post-two".into(),
         "two".into(),
+        "two".into(),
         None,
         Vec::new(),
     )
@@ -741,6 +749,7 @@ fn a_damaged_receipt_is_a_conflict_without_an_item() {
             chat.clone(),
             "one".into(),
             "text".into(),
+            "text".into(),
             None,
             Vec::new(),
         )
@@ -783,7 +792,16 @@ fn a_read_covers_the_page_that_was_shown() {
     };
     let post = |n: u8| {
         let (id, text) = (format!("post-{n}"), format!("text {n}"));
-        let sent = do_send_post(bob.session_id, chat.clone(), id, text, None, Vec::new()).unwrap();
+        let sent = do_send_post(
+            bob.session_id,
+            chat.clone(),
+            id,
+            text.clone(),
+            text,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
         assert_eq!(sent.refusal, None);
     };
     let read = |personal: &str, page: &WindowDto, row: &ItemRowDto| {

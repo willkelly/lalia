@@ -143,6 +143,7 @@ fn leaves_in_the_middle(stays: bool, from: Leaving) {
         chat.clone(),
         "x".into(),
         String::new(),
+        String::new(),
         None,
         looked(a, vec![file]).unwrap(),
     )
@@ -210,6 +211,7 @@ fn a_member_can_only_get_files() {
         a,
         chat,
         "x".into(),
+        String::new(),
         String::new(),
         None,
         looked(a, vec![file]).unwrap(),

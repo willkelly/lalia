@@ -1,8 +1,21 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart'
-    show CustomPaint, Focus, InkWell, Paint, Scrollable, ScrollableState, Text;
+    show
+        CustomPaint,
+        Focus,
+        FocusManager,
+        FocusNode,
+        IconButton,
+        Icons,
+        InkWell,
+        Paint,
+        Scrollable,
+        ScrollableState,
+        Scrollbar,
+        Text;
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/services.dart';
@@ -598,6 +611,239 @@ void main() {
   });
 
   testWidgets(
+    'code keeps tabs and lines when selected, and its menu keeps the marks',
+    (t) async {
+      final store = await pumpApp(t);
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      const code = 'a\ttrain\nnext line';
+      const body = 'begin `inline` ```dart\n$code\n``` end';
+      say(store, chat, 'code', body);
+      await t.pumpAndSettle();
+      final block = find.descendant(
+        of: byId('msg:$chat:code'),
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is Text &&
+              w.textSpan?.toPlainText(includeSemanticsLabels: false) ==
+                  'a       train\nnext line',
+        ),
+      );
+      expect(block, findsOneWidget);
+      await t.tap(block);
+      await t.pump();
+      await t.tap(byHint('Copy'));
+      await t.pumpAndSettle();
+      expect(copied, code);
+      final word = glyph(t, block, 10);
+      await clickAt(t, word);
+      await clickAt(t, word);
+      await copy(t);
+      expect(copied, 'train');
+      await t.pump(kDoubleTapTimeout);
+      final paragraph = t.renderObject<RenderParagraph>(block);
+      Offset edge(int at, bool after) {
+        final box = paragraph
+            .getBoxesForSelection(
+              TextSelection(baseOffset: at, extentOffset: at + 1),
+            )
+            .single
+            .toRect();
+        return paragraph.localToGlobal(
+          after
+              ? box.centerRight - const Offset(1, 0)
+              : box.centerLeft + const Offset(1, 0),
+        );
+      }
+
+      final a = edge(0, false);
+      final b = edge(17, true);
+      for (final (from, to) in [(a, b), (b, a)]) {
+        await drag(t, from, to);
+        await copy(t);
+        expect(copied, 'a\ttrain\nnext');
+      }
+      await t.tap(byId('actions:$chat:code'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Copy text'));
+      await t.pumpAndSettle();
+      expect(copied, body);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets(
+    'Copy code overlays the corner and yields to selection',
+    (t) async {
+      final store = await pumpApp(t);
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      final code = '${'0123456789' * 20}\nend\t ';
+      say(store, chat, 'code', '```\n$code\n```');
+      await t.pumpAndSettle();
+      final row = byId('msg:$chat:code');
+      Finder inside(Finder f) => find.descendant(of: row, matching: f);
+      final viewport = inside(find.byType(Scrollable));
+      final bounds = t.getRect(viewport);
+      final bar = inside(find.byType(Scrollbar));
+      final first = t.getRect(row);
+      final icon = inside(find.byIcon(Icons.copy));
+      final button = inside(byHint('Copy'));
+      expect(t.getSize(bar).width, bounds.width);
+      expect(button.hitTestable(), findsNothing);
+      final semantics = t.getSemantics(find.bySemanticsLabel('Copy code'));
+      expect(
+        semantics.getSemanticsData().hasAction(SemanticsAction.tap),
+        isTrue,
+      );
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      final left = bounds.topLeft + const Offset(1, 10);
+      final right = bounds.topRight + const Offset(-10, 10);
+      await mouse.addPointer(location: left);
+      await mouse.moveTo(right);
+      await t.pumpAndSettle();
+      expect(button.hitTestable(), findsOneWidget);
+      expect(t.getRect(button).contains(right), isTrue);
+      expect(t.getRect(row), first);
+      expect(t.getRect(viewport), bounds);
+      await mouse.down(right);
+      await mouse.up();
+      await t.pumpAndSettle();
+      expect(copied, code);
+      expect(inside(find.byIcon(Icons.check)), findsOneWidget);
+      await mouse.moveTo(Offset.zero);
+      await t.pumpAndSettle();
+      expect(icon, findsOneWidget);
+      expect(button.hitTestable(), findsNothing);
+      final text = inside(
+        find.byWidgetPredicate(
+          (w) =>
+              w is Text &&
+              w.textSpan?.toPlainText().startsWith('Code\n') == true,
+        ),
+      );
+      final paragraph = t.renderObject<RenderParagraph>(text);
+      final end = paragraph
+          .getPositionForOffset(paragraph.globalToLocal(right))
+          .offset;
+      expect(end, greaterThan(10));
+      for (final (from, to) in [(left, right), (right, left)]) {
+        copied = null;
+        await mouse.moveTo(from);
+        await t.pumpAndSettle();
+        expect(button.hitTestable(), findsOneWidget);
+        await mouse.down(from);
+        await mouse.moveTo(to);
+        await t.pump();
+        expect(button.hitTestable(), findsNothing);
+        await mouse.up();
+        await t.pumpAndSettle();
+        expect(copied, isNull);
+        await copy(t);
+        expect(copied, code.substring(0, end));
+      }
+      await mouse.removePointer();
+      await t.pumpAndSettle();
+      copied = null;
+      final seen = <FocusNode?>{};
+      while (!Focus.of(t.element(icon)).hasPrimaryFocus) {
+        expect(seen.add(FocusManager.instance.primaryFocus), isTrue);
+        await t.sendKeyEvent(LogicalKeyboardKey.tab);
+        await t.pumpAndSettle();
+      }
+      expect(button.hitTestable(), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(copied, code);
+      expect(inside(find.byIcon(Icons.check)), findsOneWidget);
+      await t.sendKeyEvent(LogicalKeyboardKey.tab);
+      await t.pumpAndSettle();
+      expect(icon, findsOneWidget);
+      expect(button.hitTestable(), findsNothing);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets('a finger taps code to show Copy, swipes only scroll', (t) async {
+    final store = await pumpApp(t);
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      },
+    );
+    final code = 'x\t${'a' * 200} ';
+    say(store, chat, 'code', '```\n$code\n```');
+    say(store, chat, 'second', '```\ny\n```');
+    await t.pumpAndSettle();
+    Finder inRow(String id, Finder f) =>
+        find.descendant(of: byId('msg:$chat:$id'), matching: f);
+    final view = inRow('code', find.byType(Scrollable));
+    final button = inRow('code', byHint('Copy'));
+    final second = inRow('second', byHint('Copy'));
+    await t.drag(view, const Offset(-90, 0));
+    await t.pumpAndSettle();
+    expect(t.state<ScrollableState>(view).position.pixels, greaterThan(0));
+    expect(button.hitTestable(), findsNothing);
+    await t.longPress(view);
+    await t.pumpAndSettle();
+    expect(button.hitTestable(), findsNothing);
+    await t.tap(view);
+    await t.pumpAndSettle();
+    expect(button.hitTestable(), findsOneWidget);
+    expect(
+      t
+          .getSize(
+            find.descendant(of: button, matching: find.byType(IconButton)),
+          )
+          .shortestSide,
+      greaterThanOrEqualTo(44),
+    );
+    expect(copied, isNull);
+    await t.tap(button);
+    await t.pumpAndSettle();
+    expect(copied, code);
+    expect(inRow('code', find.byIcon(Icons.check)), findsOneWidget);
+    await t.tap(inRow('second', find.byType(Scrollable)));
+    await t.pumpAndSettle();
+    expect(button.hitTestable(), findsNothing);
+    expect(second.hitTestable(), findsOneWidget);
+    await t.tap(composer(chat));
+    await t.pumpAndSettle();
+    expect(second.hitTestable(), findsNothing);
+    await t.tap(view);
+    await t.pumpAndSettle();
+    expect(button.hitTestable(), findsOneWidget);
+    final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    await mouse.moveTo(t.getCenter(inRow('second', find.byType(Scrollable))));
+    await t.pumpAndSettle();
+    expect(button.hitTestable(), findsNothing);
+    expect(second.hitTestable(), findsOneWidget);
+    await mouse.removePointer();
+    await t.pumpAndSettle();
+    expect(second.hitTestable(), findsNothing);
+  });
+
+  testWidgets(
     'mirrored signs use current names without opening links or spoilers',
     (t) async {
       final store = await pumpApp(
@@ -648,7 +894,6 @@ void main() {
 
       const name = '@A||https://example.org/‹#7›';
       const safe = '@A∣∣https://example.org/‹#7›';
-      const shown = 'hi $safe ||@secret|| `<@1>` @role :fox: in 1 minute';
       await show({});
       expect(textIn('msg:$chat:one', '@…'), findsOneWidget);
       await show({'1': null});
@@ -656,9 +901,7 @@ void main() {
       await show({'1': 'A||https://example.org/\u2069<#7>', '2': 'secret'});
       expect(textIn('msg:$chat:answer', '<@1>'), findsOneWidget);
       expect(
-        find.textContaining(
-          'hi $name (spoiler) `<@1>` @role :fox: in 1 minute',
-        ),
+        find.textContaining('hi $name (spoiler) <@1> @role :fox: in 1 minute'),
         findsOneWidget,
       );
       expect(find.textContaining('secret'), findsNothing);
@@ -685,7 +928,7 @@ void main() {
       expect(copied, safe);
       await clickAt(t, point);
       await copy(t);
-      expect(copied, shown);
+      expect(copied, body);
       await t.pump(kDoubleTapTimeout);
       await t.tap(byId('spoiler:$chat:one:${'hi <@!1> '.length}'));
       await t.pumpAndSettle();
@@ -694,7 +937,7 @@ void main() {
       await t.pumpAndSettle();
       await t.tap(find.text('Copy text'));
       await t.pumpAndSettle();
-      expect(copied, shown);
+      expect(copied, body);
       expect(store.state.core.rows.first.text, body);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
@@ -1146,9 +1389,9 @@ void main() {
       );
       for (final (from, to, copied) in [
         ('aa', 'ee', 'aa ||bb https://example.org/|| cc ||dd|| '),
-        ('bb', 'cc', 'bb https://example.org/|| '),
+        ('bb', 'cc', '||bb https://example.org/|| '),
         ('cc', 'ee', 'cc ||dd|| '),
-        ('dd', 'ee', 'dd|| '),
+        ('dd', 'ee', '||dd|| '),
       ]) {
         await drag(t, at(from), at(to));
         final row = find
@@ -1395,6 +1638,124 @@ void main() {
       expect(unpainted(t, name), isTrue);
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  testWidgets('inline code keeps Unicode and tabs across a change of width', (
+    t,
+  ) async {
+    final store = await pumpApp(t);
+    String? copied;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') copied = call.arguments['text'];
+        return null;
+      },
+    );
+    const word = 'e\u0301clair';
+    const code = '👩🏾‍💻\t$word';
+    const drawn = 'abc 👩🏾‍💻       $word end';
+    say(store, chat, 'inline', 'abc `$code` end');
+    await t.pumpAndSettle();
+    final body = find.descendant(
+      of: byId('msg:$chat:inline'),
+      matching: find.textContaining('abc ', findRichText: true),
+    );
+    final middle = glyph(t, body, drawn.indexOf('clair') + 2);
+    await clickAt(t, middle);
+    await clickAt(t, middle);
+    await copy(t);
+    expect(copied, word);
+    await t.pump(kDoubleTapTimeout);
+    final a = glyph(t, body, 3) + const Offset(2, 0);
+    final b = glyph(t, body, drawn.indexOf(' end')) - const Offset(2, 0);
+    await drag(t, b, a);
+    for (final width in [900.0, 380.0, 620.0]) {
+      t.view.physicalSize = Size(width, 660);
+      await t.pumpAndSettle();
+      copied = null;
+      await copy(t);
+      expect(copied, code);
+    }
+  });
+
+  testWidgets(
+    'only the code scrolls sideways, keeping its place until edited',
+    (t) async {
+      final store = await pumpApp(t, size: const Size(800, 490));
+      for (var i = 0; i < 75; i++) {
+        say(store, chat, 'm$i', 'Earlier message $i');
+      }
+      final code = '```dart\n${'0123456789' * 24}\n```';
+      say(store, chat, 'short', '```dart\nx\n```');
+      say(store, chat, 'wide', code);
+      await t.pumpAndSettle();
+      final log = find.byType(Log);
+      final wide = byId('msg:$chat:wide');
+      final inside = find.descendant(
+        of: wide,
+        matching: find.byType(Scrollable),
+      );
+      ScrollableState scroll() => t.state<ScrollableState>(inside);
+      final first = scroll();
+      expect(first.position.maxScrollExtent, greaterThan(400));
+      expect(t.getRect(wide).right, lessThanOrEqualTo(t.getRect(log).right));
+      Finder bar(String id) => find.descendant(
+        of: byId('msg:$chat:$id'),
+        matching: find.byType(Scrollbar),
+      );
+      final thumb = paints..rrect(color: Look.standard.track);
+      expect(bar('short'), isNot(thumb));
+      expect(bar('wide'), thumb);
+      final start = t.getBottomLeft(bar('wide')) + const Offset(12, -5);
+      expect(start.dy, greaterThan(t.getBottomLeft(inside).dy));
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: start);
+      await mouse.moveTo(start);
+      await t.pumpAndSettle();
+      await mouse.down(start);
+      await mouse.moveBy(const Offset(10, 0));
+      await mouse.moveBy(const Offset(40, 0));
+      await mouse.up();
+      await mouse.removePointer();
+      await t.pumpAndSettle();
+      final moved = first.position.pixels;
+      expect(moved, greaterThan(0));
+      final top = t.getTopLeft(wide).dy;
+      await t.sendEventToBinding(
+        PointerScrollEvent(
+          position: t.getCenter(inside),
+          scrollDelta: const Offset(0, -25),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(wide).dy, greaterThan(top));
+      expect(first.position.pixels, moved);
+      final vertical = await toFirstRow(t, log);
+      expect(first.mounted, isFalse);
+      store.dispatch(const JumpToLatest(chat));
+      await t.pumpAndSettle();
+      expect(vertical.pixels, greaterThan(vertical.minScrollExtent));
+      expect(scroll().position.pixels, moved);
+      final core = store.state.core;
+      store.dispatch(
+        CoreSnapshot(
+          Snapshot.fromJson({
+            ...core.toJson(),
+            'rev': core.rev + 1,
+            'rows': [
+              for (final row in core.rows)
+                {
+                  ...row.toJson(),
+                  if (row.id == 'wide') 'text': '$code changed',
+                },
+            ],
+          }),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(scroll().position.pixels, 0);
+    },
   );
 
   testWidgets('reflow keeps the reading position and selected source text', (

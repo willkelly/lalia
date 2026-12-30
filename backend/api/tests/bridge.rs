@@ -98,6 +98,7 @@ fn a_person_reads_the_bridge_and_the_bridge_holds_nothing_else() {
         general.clone(),
         "p".into(),
         PRIVATE.into(),
+        PRIVATE.into(),
         None,
         Vec::new(),
     )
@@ -755,6 +756,7 @@ fn private_mentions(path: &std::path::Path, session: u64, app: &mut App, chat: A
         friend.session_id,
         general.clone(),
         "native".into(),
+        "@Person".into(),
         "@Person".into(),
         None,
         vec![],

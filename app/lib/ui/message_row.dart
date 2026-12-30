@@ -293,6 +293,26 @@ class _MessageLineState extends State<MessageLine> {
     final empty = blank && row.files.isEmpty && notes.isEmpty;
     // Something else stands in for the text.
     final bare = file != null || blank;
+    final prefs = s.channelPrefs;
+    final theme = look.paragraph;
+    final flow = !bare && prefs.variableWidth && row.text.length <= 4096
+        ? (
+            straight: prefs.lines[LineChoice.straightEdge] ?? theme.straight,
+            hyphens: prefs.lines[LineChoice.hyphens] ?? theme.hyphens,
+            lines: theme.lines,
+            width: theme.width,
+          )
+        : null;
+    // Flutter rounds each line to whole logical pixels. Give the text and
+    // its inline children that same pitch before they compute baselines.
+    final em = MediaQuery.textScalerOf(context).scale(_logFontSize);
+    final strut = flow == null || flow.lines == logStrut.height || em == 0
+        ? logStrut
+        : StrutStyle(
+            fontSize: _logFontSize,
+            height: (em * flow.lines).round() / em,
+            forceStrutHeight: true,
+          );
     final names = !bare && row.text.contains('@')
         ? _visibleNames().toList()
         : const <MentionRange>[];
@@ -351,7 +371,7 @@ class _MessageLineState extends State<MessageLine> {
         nickText,
         key: widget._entry.nick,
         maxLines: network ? 2 : 1,
-        strutStyle: logStrut,
+        strutStyle: strut,
         overflow: TextOverflow.ellipsis,
         style: nickStyle,
       ),
@@ -371,7 +391,7 @@ class _MessageLineState extends State<MessageLine> {
                   fit: BoxFit.scaleDown,
                   child: Text(
                     code,
-                    strutStyle: logStrut,
+                    strutStyle: strut,
                     style: Lalia.mono.copyWith(fontSize: 12, color: look.dim),
                   ),
                 ),
@@ -391,8 +411,6 @@ class _MessageLineState extends State<MessageLine> {
       explicitChildNodes: true,
       child: LayoutBuilder(
         builder: (context, box) {
-          final scaler = MediaQuery.textScalerOf(context);
-          final em = scaler.scale(_logFontSize);
           final showTime =
               time.isNotEmpty && box.maxWidth - menuWidth >= 16 * em;
           final timeMenu = showTime && !touchTargets(context);
@@ -439,7 +457,7 @@ class _MessageLineState extends State<MessageLine> {
                 );
           final stamp = Text(
             time,
-            strutStyle: logStrut,
+            strutStyle: strut,
             style: _stampStyle(look.stamp(called: called, edited: edited)),
           );
           final menu = _menu(
@@ -516,7 +534,15 @@ class _MessageLineState extends State<MessageLine> {
                           ),
                         ),
                       ),
-                    if (!bare) _text(label, unsent, scale, names: names),
+                    if (!bare)
+                      _text(
+                        label,
+                        unsent,
+                        scale,
+                        names: names,
+                        flow: flow,
+                        strut: strut,
+                      ),
                     ?block,
                     for (final (part, named) in row.files.indexed)
                       if (showsPicture(store, named))
@@ -618,7 +644,7 @@ class _MessageLineState extends State<MessageLine> {
 
   /// The button of the spoiler that begins at [start]. It is there in both
   /// states, so that the keyboard stays on it.
-  WidgetSpan _spoiler(int start) {
+  WidgetSpan _spoiler(int start, StrutStyle strut) {
     final look = Look.of(context);
     final open = store.state.spoilerOpen(row, start);
     return WidgetSpan(
@@ -635,6 +661,7 @@ class _MessageLineState extends State<MessageLine> {
               child: MediaQuery.withNoTextScaling(
                 child: Text(
                   open ? ' Hide ' : ' Spoiler ',
+                  strutStyle: strut,
                   key: widget._entry.insets.putIfAbsent(start, GlobalKey.new),
                   maxLines: 1,
                   style: _chat.copyWith(
@@ -661,11 +688,35 @@ class _MessageLineState extends State<MessageLine> {
     bool unsent,
     double scale, {
     bool body = true,
+    ParagraphStyle? flow,
+    StrutStyle strut = logStrut,
     List<MentionRange> names = const [],
   }) {
     final look = Look.of(context);
     final spans = <InlineSpan>[];
     final insets = body ? widget._parts : const <_Inset>[];
+    final styles = <MessageStyle>[];
+    TextStyle? styled(TextStyle? base) {
+      if (styles.isEmpty) return base;
+      final both = styles.contains(MessageStyle.both);
+      final decoration = [
+        ?base?.decoration,
+        if (styles.contains(MessageStyle.strike)) TextDecoration.lineThrough,
+        if (styles.contains(MessageStyle.underline)) TextDecoration.underline,
+      ];
+      return (base ?? const TextStyle()).copyWith(
+        fontWeight: both || styles.contains(MessageStyle.bold)
+            ? FontWeight.bold
+            : null,
+        fontStyle: both || styles.contains(MessageStyle.italic)
+            ? FontStyle.italic
+            : null,
+        decoration: decoration.isEmpty
+            ? null
+            : TextDecoration.combine(decoration),
+      );
+    }
+
     final open = [
       for (final spoiler in spoilers(row.text))
         if (store.state.spoilerOpen(row, spoiler.start)) spoiler,
@@ -674,6 +725,7 @@ class _MessageLineState extends State<MessageLine> {
     var at = 0;
     var name = 0;
     void write(int end, TextStyle? style) {
+      style = styled(style);
       while (name < names.length && names[name].range.end <= end) {
         final (range: match, :mine) = names[name++];
         if (at < match.start) {
@@ -682,7 +734,7 @@ class _MessageLineState extends State<MessageLine> {
           );
         }
         spans.add(
-          TextSpan(
+          BookAtom(
             text: match.textInside(row.text),
             style: TextStyle(
               color: Look.of(context).accent,
@@ -713,12 +765,45 @@ class _MessageLineState extends State<MessageLine> {
       final _Inset(:start, :end, :link, :label, :closing) = inset;
       plain(start);
       at = end;
+      if (inset.mark case final mark?) {
+        if (mark.style case final style?) {
+          if (mark.close) {
+            styles.removeLast();
+          } else {
+            styles.add(style);
+          }
+        } else if (mark.line != null) {
+          spans.add(_Margin(mark, label!));
+        }
+        continue;
+      }
+      if (inset.code case final code?) {
+        if (code.block) {
+          widget._entry.code ??= _CodePlaces(row.text);
+          spans.add(
+            WidgetSpan(
+              child: MediaQuery.withNoTextScaling(
+                child: _CodeBlock(widget._entry, start, code),
+              ),
+            ),
+          );
+        } else {
+          spans.add(
+            BookAtom(
+              text: code.drawn,
+              semanticsLabel: code.original,
+              style: Lalia.code.copyWith(backgroundColor: look.panelRaised),
+            ),
+          );
+        }
+        continue;
+      }
       if (closing) {
         spans.add(const WidgetSpan(child: SizedBox.shrink()));
         continue;
       }
       if (label == null) {
-        spans.add(_spoiler(start));
+        spans.add(_spoiler(start, strut));
         continue;
       }
       if (link == null) {
@@ -729,21 +814,24 @@ class _MessageLineState extends State<MessageLine> {
             child: MediaQuery.withNoTextScaling(
               child: Text(
                 label,
+                strutStyle: strut,
                 key: widget._entry.insets.putIfAbsent(start, GlobalKey.new),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: _styleFor(label).copyWith(
-                  fontSize: _logFontSize,
-                  fontWeight: _mySign(inset) ? FontWeight.bold : null,
-                  color:
-                      inset.writer != null &&
-                          store.state.core.writerNames[inset.writer] != null
-                      ? look.accent
-                      : look.text,
-                  backgroundColor:
-                      open.any((s) => start >= s.start && start < s.end)
-                      ? look.panelRaised
-                      : null,
+                style: styled(
+                  _styleFor(label).copyWith(
+                    fontSize: _logFontSize,
+                    fontWeight: _mySign(inset) ? FontWeight.bold : null,
+                    color:
+                        inset.writer != null &&
+                            store.state.core.writerNames[inset.writer] != null
+                        ? look.accent
+                        : look.text,
+                    backgroundColor:
+                        open.any((s) => start >= s.start && start < s.end)
+                        ? look.panelRaised
+                        : null,
+                  ),
                 ),
               ),
             ),
@@ -798,16 +886,19 @@ class _MessageLineState extends State<MessageLine> {
                 child: MediaQuery.withNoTextScaling(
                   child: Text(
                     label,
+                    strutStyle: strut,
                     key: widget._entry.insets.putIfAbsent(
                       link.start,
                       GlobalKey.new,
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: _chat.copyWith(
-                      fontSize: _logFontSize,
-                      color: opens ? look.aqua : look.dim,
-                      decoration: opens ? TextDecoration.underline : null,
+                    style: styled(
+                      _chat.copyWith(
+                        fontSize: _logFontSize,
+                        color: opens ? look.aqua : look.dim,
+                        decoration: opens ? TextDecoration.underline : null,
+                      ),
                     ),
                   ),
                 ),
@@ -856,12 +947,27 @@ class _MessageLineState extends State<MessageLine> {
       );
     }
     final pending = row.reactions.values.any((r) => r.pending);
-    final text = Text.rich(
-      TextSpan(children: spans),
-      key: body ? widget._entry.body : null,
-      strutStyle: logStrut,
-      style: _chat.copyWith(fontSize: _logFontSize, color: look.text),
+    final block = insets.any((i) => i.code?.block == true);
+    Widget text = _prose(
+      spans,
+      body ? widget._entry : null,
+      _chat.copyWith(fontSize: _logFontSize, color: look.text),
+      look,
+      flow: flow,
+      // A block may be taller than a line.
+      strut: block
+          ? StrutStyle(fontSize: _logFontSize, height: strut.height)
+          : strut,
+      margins: insets.any((i) => i.mark?.line != null),
     );
+    if (flow?.width case final letters? when !block) {
+      // A typical lower-case letter is about half an em.
+      final em = MediaQuery.textScalerOf(context).scale(_logFontSize);
+      text = ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: letters * em / 2),
+        child: text,
+      );
+    }
     if (label == null && !row.late && !pending) return text;
     return Wrap(
       spacing: Lalia.gap,
@@ -871,7 +977,7 @@ class _MessageLineState extends State<MessageLine> {
         if (pending)
           Text(
             'Reaction pending',
-            strutStyle: logStrut,
+            strutStyle: strut,
             style: TextStyle(fontSize: 12, color: look.amber),
           ),
         if (row.late)
@@ -879,7 +985,7 @@ class _MessageLineState extends State<MessageLine> {
             'This message arrived after newer messages were already on screen.',
             child: Text(
               'Arrived late',
-              strutStyle: logStrut,
+              strutStyle: strut,
               style: TextStyle(fontSize: 12, color: look.amber),
             ),
           ),
@@ -889,7 +995,7 @@ class _MessageLineState extends State<MessageLine> {
             container: true,
             child: Text(
               label,
-              strutStyle: logStrut,
+              strutStyle: strut,
               style: TextStyle(
                 fontSize: 12,
                 color: unsent ? look.problem : look.dim,
@@ -1056,8 +1162,7 @@ class _MessageLineState extends State<MessageLine> {
                   child: Text(name),
                 ),
             PopupMenuItem<String>(
-              onTap: () =>
-                  Clipboard.setData(ClipboardData(text: _whole(store, row))),
+              onTap: () => Clipboard.setData(ClipboardData(text: _whole(row))),
               child: const Text('Copy text'),
             ),
             if (authorId != null)

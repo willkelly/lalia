@@ -40,6 +40,9 @@ SHARING = re.compile(r"libpipewire-0\.3\.so\.0")
 # C library inside them, would take the place of the same names of the system.
 SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+|url_launcher_\w+"
                    r"|frb_\w+|free_zero_copy_buffer_\w+|store_dart_post_cobject"
+                   # Dart retains and releases the opaque moving picture by name.
+                   r"|frbgen_lalia_rust_arc_(?:increment|decrement)_strong_count_RustOpaque_"
+                   r"flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMovingPicture"
                    # Flutter's engine, with the memory functions of C++.
                    r"|fl_\w+|InternalFlutter\w+|_Z(n[wa]|d[la])\w+|__(start|stop)___lcxx_override"
                    # GStreamer comes with the app, for the player and voice.

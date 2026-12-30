@@ -121,6 +121,7 @@ Future<String> _post(FrbCore core, String id, List<String> paths) async {
     chatIdHex: chat,
     clientMsgId: id,
     text: id,
+    outsideCode: id,
     files: await doLookBeforeSend(sessionId: session, files: files),
   );
   return sent.item!;

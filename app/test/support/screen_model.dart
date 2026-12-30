@@ -543,7 +543,17 @@ class Held {
   /// The words of [line] as they are painted.
   String _covered(Deed line, String text) {
     var n = 0;
-    return text.replaceAllMapped(_closed, (m) {
+    // The two complete code examples in the edit history. The third,
+    // unfinished mark must be read as typed.
+    final visible = text
+        .replaceAll(
+          '> **look**\n- ~~once~~\n2. __again__',
+          'look • once 2. again',
+        )
+        .replaceAll(r'\*literal\* and ***both***', '*literal* and both')
+        .replaceAll('`x + y`', 'x + y')
+        .replaceAll('```dart\nx\ty\n```', 'Code x y');
+    return visible.replaceAllMapped(_closed, (m) {
       final open = opened[line]?.which.contains(n++) ?? false;
       return open ? ' Hide ${m[1]}' : ' Spoiler ';
     });

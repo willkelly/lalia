@@ -1289,6 +1289,70 @@ void main() {
     expect(next.chosenFiles, isEmpty);
   });
 
+  test('only names outside code are signed on a post, edit and poll', () async {
+    final tmp = await Directory.systemTemp.createTemp('lalia_code_');
+    addTearDown(() => tmp.delete(recursive: true));
+    final core = await foundCore('${tmp.path}/reader', memberName: 'Alice');
+    addTearDown(core.close);
+    final chat = generalChannel.id;
+    var seq = 0;
+    Future<Row> saved(Command command, String text, bool calls) async {
+      final mine = ++seq;
+      final answered = core.snapshots.awaitWhere((s) => s.seq == mine);
+      core.send(command, mine);
+      final snap = await answered;
+      expect(snap.error, isNull);
+      final row = snap.rows.singleWhere((r) => r.text == text);
+      expect(row.mentionedMemberIds ?? const <String>[], [
+        if (calls) core.opened.memberIdHex,
+      ], reason: text);
+      return row;
+    }
+
+    await checkProperty((tc) async {
+      final id = 'test-$seq';
+      final ticks = '`' * tc.draw(integers(min: 1, max: 5));
+      final name = tc.draw(sampled(['@alice', '@ALICE', '@Alice']));
+      final before = tc.draw(sampled(['😀', 'plain', '||hidden||', '||']));
+      final prefix = '$id $before $ticks😺 $name$ticks';
+      final calls = tc.draw(booleans());
+      final tail = tc.draw(sampled(['', '||', '```', '`', '😺']));
+      final outside = tc.draw(booleans())
+          ? '$prefix $tail **$name**'
+          : '$id $before \\$ticks😺 $name$ticks';
+      final post = calls ? outside : prefix;
+      final change = calls ? prefix : outside;
+      final row = await saved(
+        Command.submit(chat: chat, id: id, text: post),
+        post,
+        calls,
+      );
+      await saved(
+        Command.editPost(
+          chat: chat,
+          msg: row.eventId!,
+          text: change,
+          base: sha256.convert(utf8.encode(post)).toString(),
+          opid: '$id-edit',
+        ),
+        change,
+        !calls,
+      );
+      final question = 'Poll $post?';
+      await saved(
+        Command.newPoll(
+          chat: chat,
+          msg: '$id-poll',
+          question: question,
+          choices: const ['yes', 'no'],
+          several: false,
+        ),
+        question,
+        calls,
+      );
+    }, testCases: 24);
+  });
+
   // What the simulated core of the picture and choose histories promises
   // (doc/design/files.md 7) is asked of the real one.
   test('Chosen files wait in order, and a cleaned picture changes places with '

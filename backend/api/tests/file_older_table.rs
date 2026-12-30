@@ -179,6 +179,7 @@ fn history(older: Older, limit: Option<u64>) {
             chat.to_owned(),
             name.into(),
             String::new(),
+            String::new(),
             None,
             files,
         );

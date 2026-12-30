@@ -948,6 +948,8 @@ class Composer extends StatelessWidget {
     // a composer that still holds the focus of the frame before, after
     // Alt+Down say, Enter sends the active item's draft, where what was
     // typed since has gone, and nothing of this one's.
+    final draft = store.state.conv(active).box;
+    if (insideFence(draft.text, draft.extent)) return KeyEventResult.ignored;
     return enterSends(event, () => _submit(shown, active));
   }
 

@@ -201,7 +201,7 @@ void main() {
       } else {
         expect(tint, findsNothing);
       }
-      final words = tester.widgetList<Text>(within(find.byType(Text)));
+      final words = tester.widgetList<Text>(within(find.bySubtype<Text>()));
       final strong = [
         for (final word in words)
           if (word.textSpan case TextSpan(:final children?))

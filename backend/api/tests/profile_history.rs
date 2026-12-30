@@ -1177,8 +1177,16 @@ impl World {
         if !chat.is_empty() {
             App::open(id).next().unwrap();
             let said = format!("before crash {} of {p}", me.remains.len());
-            let answer =
-                do_send_post(id, chat.clone(), said.clone(), said.clone(), None, vec![]).unwrap();
+            let answer = do_send_post(
+                id,
+                chat.clone(),
+                said.clone(),
+                said.clone(),
+                said.clone(),
+                None,
+                vec![],
+            )
+            .unwrap();
             assert_eq!(answer.refusal, None, "{}", answer.reason);
             me.posts.push((chat, said));
         }
@@ -1661,6 +1669,7 @@ impl World {
                 let answer = do_send_post(
                     from,
                     chat.clone(),
+                    said.clone(),
                     said.clone(),
                     said.clone(),
                     None,

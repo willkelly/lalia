@@ -139,6 +139,24 @@ void main() {
     );
   }, variant: _desktop);
 
+  testWidgets('code and a spoiler survive edits from the other device', (
+    tester,
+  ) async {
+    await tester.runAsync(loadFontsForPictures);
+    final red = _shortest();
+    await checkProperty(
+      (tc) => _saysWhatNobodyAwaits(() async {
+        final world = _Directed(tc, tester, const [
+          ChatGestures(),
+          SpoilerGestures(),
+        ], Seen());
+        await _play(world, most: 0, red: red, first: world.code);
+      }),
+      seed: _fixed,
+      testCases: 1,
+    );
+  }, variant: _desktop);
+
   testWidgets('an offline edit meets a permanent deletion', (tester) async {
     await tester.runAsync(loadFontsForPictures);
     final red = _shortest();
@@ -299,6 +317,28 @@ class _Directed extends World {
     await perform(from, 'watch together');
     await perform(from, 'pause or play for everyone');
     await perform(d, 'take the film along that plays');
+  }
+
+  Future<void> code() async {
+    final line = ownLines(window).single;
+    for (final text in [
+      '```unfinished ||secret||',
+      'see `x + y` ||secret||',
+      '```dart\nx\ty\n```',
+      '> **look**\n- ~~once~~\n2. __again__ ||secret||',
+      r'\*literal\* and ***both***',
+      'encyclopaedia' * 12,
+    ]) {
+      note('The other device changes the post to "$text"');
+      await changeAt(other, line, other.held.text(line)!, text);
+      await quiet();
+      compare();
+      if (text.contains('||')) {
+        await perform(window, 'open a spoiler by a click');
+        compare();
+        expect(window.page(window.chat).last, contains('Hide secret'));
+      }
+    }
   }
 
   Future<void> offlineEdit() async {

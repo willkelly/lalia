@@ -85,15 +85,15 @@ void main() {
           )
           .whereType<ShowAlert>()
           .single;
-      expect(show({}).body, '@… (spoiler) `<@1>` 08:00 #room');
+      expect(show({}).body, '@… (spoiler) <@1> 08:00 #room');
       const names = {'1': 'A||B\u202e', '2': 'private'};
       final update = show(names);
-      expect(update.body, '@A||B (spoiler) `<@1>` 08:00 #room');
+      expect(update.body, '@A||B (spoiler) <@1> 08:00 #room');
       expect((update.fresh, update.ring), (false, false));
-      expect(show({'1': null}).body, '@someone (spoiler) `<@1>` 08:00 #room');
+      expect(show({'1': null}).body, '@someone (spoiler) <@1> 08:00 #room');
       expect(
         show(names, mirrored: false).body,
-        '<@!1> (spoiler) `<@1>` <t:0:t> #room',
+        '<@!1> (spoiler) <@1> <t:0:t> #room',
       );
       expect(show(names, visible: false).body, 'New message');
     },

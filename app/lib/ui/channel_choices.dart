@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import '../core/core.dart' show DraftStore;
+import '../core/core.dart' show Core, DraftStore;
 import '../core/voice.dart' show VoiceEffect;
 import 'appearance_file.dart';
 import 'model.dart';
@@ -24,6 +24,28 @@ class NodeChoices implements ChoiceStore {
   NodeChoices(this._node);
   final DraftStore _node;
 
+  /// The first window needs the colours before it has a chat. Leave the
+  /// very same answer (including a read error) for the first history.
+  static Future<NodeChoices?> open(Core? core) async {
+    if (core is! DraftStore) return null;
+    final file = NodeChoices(core);
+    final first = file.read();
+    file._first = first;
+    try {
+      file._theme = (await first)?.theme;
+    } on Object {
+      // The history reports the failure and prevents writes as usual.
+    }
+    return file;
+  }
+
+  Future<ChannelPreferences?>? _first;
+  SharedTheme? _theme;
+  SharedTheme? openingTheme(Core core) {
+    if (!identical(core, _node)) throw StateError('Different profile');
+    return _theme;
+  }
+
   Future<SavedChoices?> _load() async {
     final saved = await _node.loadSettings();
     try {
@@ -34,7 +56,12 @@ class NodeChoices implements ChoiceStore {
   }
 
   @override
-  Future<ChannelPreferences?> read() async => (await _load())?.choices;
+  Future<ChannelPreferences?> read() async {
+    final first = _first;
+    _first = null;
+    if (first != null) return first;
+    return (await _load())?.choices;
+  }
 
   @override
   Future<void> write(
@@ -158,6 +185,10 @@ SavedChoices readChoices(String? saved) {
       dimmed: ids('dimmed'),
       lastChat: lastChat is String ? lastChat : null,
       variableWidth: json['variableWidth'] == true,
+      lines: {
+        for (final choice in LineChoice.values)
+          if (json[choice.name] case final bool value) choice: value,
+      },
       externalMedia:
           !json.containsKey('externalMedia') || json['externalMedia'] == true,
       filmVolume: switch (json['filmVolume']) {
@@ -210,6 +241,9 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
     'windowFolds' => true,
     'lastChat' || 'filmSound' => value is String?,
     'speechMark' => value is int?,
+    // An unknown form stays until this particular choice is made here.
+    'straightEdge' || 'hyphens' =>
+      value is bool? || choices.lines.keys.any((choice) => choice.name == key),
     'talk' => _talk(value) != null,
     'filmVolume' => _level(value),
     'filmSubtitles' => value is Map<String, Object?>,
@@ -243,6 +277,8 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
     // These are left out while they have their first value.
     if (fields.containsKey('variableWidth'))
       'variableWidth': choices.variableWidth,
+    for (final choice in LineChoice.values)
+      if (fields.containsKey(choice.name)) choice.name: choices.lines[choice],
     if (fields.containsKey('externalMedia'))
       'externalMedia': choices.externalMedia,
     if (fields.containsKey('filmVolume')) 'filmVolume': choices.filmVolume,

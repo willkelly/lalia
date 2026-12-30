@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/core.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/appearance_file.dart';
+import 'package:lalia/ui/book_text.dart';
 import 'package:lalia/ui/channel_choices.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
@@ -52,6 +53,135 @@ class _Device extends ReferenceCore implements DraftStore {
 }
 
 void main() {
+  test('an explicit choice replaces only its own unknown stored form', () {
+    const source = '{"straightEdge":{"later":7},"hyphens":"auto","future":8}';
+    for (final choice in LineChoice.values) {
+      for (final value in [true, false]) {
+        final old = readChoices(source);
+        final next = old.choices.withLines({choice: value});
+        final saved = readChoices(writeChoices(old.fields, next));
+        expect(saved.choices.lines, {choice: value});
+        expect(saved.fields['future'], 8);
+        for (final other in LineChoice.values.where((c) => c != choice)) {
+          expect(saved.fields[other.name], old.fields[other.name]);
+        }
+      }
+    }
+  });
+
+  test(
+    'an explicit reset during opening leaves the other line choice alone',
+    () async {
+      for (final option in LineChoice.values) {
+        final disk = _Device()
+          ..reading = Completer<void>()
+          ..saved = utf8.encode(
+            '{"straightEdge":true,"hyphens":false,"future":7}',
+          );
+        final store = Store(disk, clientId: 'flow');
+        addTearDown(store.dispose);
+        await store.flushDrafts();
+        store.dispatch(SetLineChoice(store.state.channelScope, option, null));
+        disk.reading!.complete();
+        await store.flushChannelPreferences();
+        final saved = readChoices(utf8.decode(disk.saved!));
+        expect(saved.fields['future'], 7);
+        final other = {LineChoice.straightEdge: true, LineChoice.hyphens: false}
+          ..remove(option);
+        expect(saved.choices.lines, other);
+        expect(store.state.channelPrefs.lines, other);
+        expect(store.state.toJson()['channelPrefs'], isNotNull);
+      }
+      final future = readChoices(
+        '{"straightEdge":{"later":7},"hyphens":"auto"}',
+      );
+      expect(future.choices.lines, isEmpty);
+      final saved = readChoices(writeChoices(future.fields, future.choices));
+      expect(saved.fields['straightEdge'], {'later': 7});
+      expect(saved.fields['hyphens'], 'auto');
+    },
+  );
+
+  testWidgets(
+    'Appearance chooses each line setting independently of a saved theme',
+    (t) async {
+      final disk = _Device();
+      final store = await pumpApp(t, core: disk);
+      await store.flushDrafts();
+      await store.flushChannelPreferences();
+      const text =
+          '{"name":"Lines","text":{"edge":"ragged","hyphens":false,"width":45,"lines":1.8,"future":42}}';
+      store.dispatch(UseTheme(_theme(text), tryFirst: false));
+      final words = 'the garden and the morning sunlight ' * 5;
+      say(store, '#general', 'words', words.trim());
+      await t.pumpAndSettle();
+      expect(find.byType(BookText), findsNothing);
+      final body = find.text(words.trim());
+      expect(t.getSize(body).width, lessThanOrEqualTo(45 * 15 / 2));
+      expect(t.widget<Text>(body).strutStyle!.height, 1.8);
+      store.dispatch(const OpenSettings());
+      store.dispatch(const OpenAppearance());
+      await t.pumpAndSettle();
+      Future<void> choose(LineChoice choice, String label) async {
+        final button = find.byKey(ValueKey(choice));
+        await t.ensureVisible(button);
+        await t.pumpAndSettle();
+        await t.tap(button);
+        await t.pumpAndSettle();
+        await t.tap(find.text(label).hitTestable().last);
+        await t.pumpAndSettle();
+        await store.flushChannelPreferences();
+      }
+
+      expect(find.text('Straight right edge'), findsOneWidget);
+      expect(find.text('Hyphens'), findsOneWidget);
+      await choose(LineChoice.straightEdge, 'On');
+      await choose(LineChoice.hyphens, 'Off');
+      final saved = readChoices(utf8.decode(disk.saved!)).choices;
+      expect(saved.lines, {
+        LineChoice.straightEdge: true,
+        LineChoice.hyphens: false,
+      });
+      expect(saved.theme!.file.bytes, utf8.encode(text));
+      await choose(LineChoice.straightEdge, 'As the theme says');
+      await choose(LineChoice.hyphens, 'On');
+      store.dispatch(const Escape());
+      store.dispatch(const Escape());
+      await t.pumpAndSettle();
+      final shown = t.widget<BookText>(find.byType(BookText));
+      expect(shown.flow, (
+        straight: false,
+        hyphens: true,
+        lines: 1.8,
+        width: 45.0,
+      ));
+      expect(readChoices(utf8.decode(disk.saved!)).choices.lines, {
+        LineChoice.hyphens: true,
+      });
+    },
+  );
+
+  testWidgets('line choices fit a narrow dialog at twice the text size', (
+    t,
+  ) async {
+    t.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final store = await pumpApp(t, size: const Size(380, 740));
+    store.dispatch(const OpenSettings());
+    store.dispatch(const OpenAppearance());
+    await t.pumpAndSettle();
+    for (final choice in LineChoice.values) {
+      final button = find.byKey(ValueKey(choice));
+      await t.ensureVisible(button);
+      await t.pumpAndSettle();
+      await t.tap(button);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Off').hitTestable().last);
+      await t.pumpAndSettle();
+      expect(store.state.channelPrefs.lines[choice], isFalse);
+    }
+  });
+
   testWidgets('the built-in light look can be kept and undone', (t) async {
     final disk = _Device();
     final store = await pumpApp(t, core: disk);

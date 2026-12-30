@@ -471,7 +471,15 @@ impl Peer {
         let reply = (!reply.is_empty()).then(|| reply.to_owned());
         let (chat, client) = (chat.to_owned(), client.to_owned());
         let body = body.to_owned();
-        Self::committed(do_send_post(self.session, chat, client, body, reply, files))
+        Self::committed(do_send_post(
+            self.session,
+            chat,
+            client,
+            body.clone(),
+            body,
+            reply,
+            files,
+        ))
     }
 
     /// As in the app: each file waits first, then all go with the message. A
@@ -622,7 +630,15 @@ impl Peer {
                 let [chat, client, question] = [chat, client, question].map(own);
                 let choices = choices.iter().map(own).collect();
                 let several = flag(several)?;
-                Self::committed(do_send_poll(id, chat, client, question, choices, several))
+                Self::committed(do_send_poll(
+                    id,
+                    chat,
+                    client,
+                    question.clone(),
+                    question,
+                    choices,
+                    several,
+                ))
             }
             // No choices take the vote back.
             ["vote", chat, op, target, choices @ ..] => {
@@ -639,6 +655,7 @@ impl Peer {
                 own(chat),
                 own(op),
                 own(target),
+                own(body),
                 own(body),
                 None,
             )),

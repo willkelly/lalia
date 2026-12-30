@@ -9,7 +9,7 @@ import 'api/folders.dart';
 import 'frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `create_private_dir`, `end`, `frame`, `frame`, `get_session`, `load_drafts`, `message_id`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `refused`, `request_of`, `run_on`, `run`, `runtime`, `session_and_aud`, `sessions`, `started`
+// These functions are ignored because they are not marked as `pub`: `create_private_dir`, `end`, `frame`, `frame`, `get_session`, `load_drafts`, `message_id`, `os_bytes`, `parse_hex32`, `parse_hex`, `parse_message`, `parse_place`, `refused`, `runtime`, `session_and_aud`, `sessions`, `started`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `NotParsed`, `Parsed`, `Reader`, `SessionRuntime`, `ShowSpec`, `WatchedWindow`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `cmp`, `decode`, `decode`, `encode`, `encode`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `partial_cmp`
 // These functions are ignored (category: IgnoreBecauseExplicitAttribute): `do_enroll_fido2_reader_with_provider`, `do_recover_dms_with_provider`
@@ -173,11 +173,14 @@ Future<void> showWriterNames({
   writers: writers,
 );
 
+/// `outside_code` is the same text with code blanked by the app. Only
+/// mention lookup uses it. The signed post always carries `text` intact.
 Future<AnswerDto> doSendPost({
   required BigInt sessionId,
   required String chatIdHex,
   required String clientMsgId,
   required String text,
+  required String outsideCode,
   String? replyToUiIdHex,
   required List<LookedFileDto> files,
 }) => RustLib.instance.api.crateApiDoSendPost(
@@ -185,16 +188,19 @@ Future<AnswerDto> doSendPost({
   chatIdHex: chatIdHex,
   clientMsgId: clientMsgId,
   text: text,
+  outsideCode: outsideCode,
   replyToUiIdHex: replyToUiIdHex,
   files: files,
 );
 
 /// Ask a question. With `several`, a person may take every choice.
+/// `outside_code` is the question with code blanked, as in `do_send_post`.
 Future<AnswerDto> doSendPoll({
   required BigInt sessionId,
   required String chatIdHex,
   required String clientMsgId,
   required String question,
+  required String outsideCode,
   required List<String> choices,
   required bool several,
 }) => RustLib.instance.api.crateApiDoSendPoll(
@@ -202,6 +208,7 @@ Future<AnswerDto> doSendPoll({
   chatIdHex: chatIdHex,
   clientMsgId: clientMsgId,
   question: question,
+  outsideCode: outsideCode,
   choices: choices,
   several: several,
 );
@@ -238,12 +245,14 @@ Future<AnswerDto> doClosePoll({
 
 /// `base_fp_hex` is the SHA-256 of the text that the person saw. If the message
 /// says something else by now, nothing is saved.
+/// `outside_code` is the new text with code blanked, as in `do_send_post`.
 Future<AnswerDto> doEditPost({
   required BigInt sessionId,
   required String chatIdHex,
   required String opId,
   required String targetUiIdHex,
   required String text,
+  required String outsideCode,
   String? baseFpHex,
 }) => RustLib.instance.api.crateApiDoEditPost(
   sessionId: sessionId,
@@ -251,6 +260,7 @@ Future<AnswerDto> doEditPost({
   opId: opId,
   targetUiIdHex: targetUiIdHex,
   text: text,
+  outsideCode: outsideCode,
   baseFpHex: baseFpHex,
 );
 

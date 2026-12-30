@@ -274,7 +274,7 @@ class _World {
     );
     final texts = [
       for (final t in tester.widgetList<Text>(
-        find.byType(Text, skipOffstage: false),
+        find.bySubtype<Text>(skipOffstage: false),
       ))
         if (t.data case final String line
             when line.startsWith('Preparing ') || line.startsWith('Reading '))
@@ -314,7 +314,7 @@ class _World {
     expect(
       [
         for (final t in tester.widgetList<Text>(
-          find.byType(Text, skipOffstage: false),
+          find.bySubtype<Text>(skipOffstage: false),
         ))
           if (none.contains(t.data) ||
               reasons.any((reason) => t.data?.endsWith(': $reason') ?? false))

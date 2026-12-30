@@ -544,7 +544,16 @@ fn offers(trial: &Trial, chat: &str, first: &str) {
             .unwrap()
             .unwrap();
         let files = looked(sender, vec![file]).unwrap();
-        let sent = do_send_post(sender, dm.clone(), name.into(), name.into(), None, files).unwrap();
+        let sent = do_send_post(
+            sender,
+            dm.clone(),
+            name.into(),
+            name.into(),
+            name.into(),
+            None,
+            files,
+        )
+        .unwrap();
         private.push((dm, sent.item.unwrap()));
         members.push(reader.member_id_hex.clone());
     }
@@ -613,6 +622,7 @@ fn offers(trial: &Trial, chat: &str, first: &str) {
     do_send_post(
         sender,
         channel,
+        "repost".into(),
         "repost".into(),
         "repost".into(),
         None,
@@ -961,6 +971,7 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
             chat.clone(),
             text.to_string(),
             text.to_string(),
+            text.to_string(),
             None,
             files,
         )
@@ -1159,6 +1170,7 @@ fn catches_up_after_restart_and_keeps_signed_removal() {
     do_send_post(
         peer.session_id,
         chat.clone(),
+        "removed".into(),
         "removed".into(),
         "removed".into(),
         None,
@@ -1483,6 +1495,7 @@ fn refused_movies_leave_tv_and_messages_online() {
         chat.clone(),
         "after".into(),
         "after refusal".into(),
+        "after refusal".into(),
         None,
         vec![],
     )
@@ -1558,6 +1571,7 @@ fn a_running_job_exits_on_store_damage() {
     do_send_post(
         peer.session_id,
         peer.default_chat_id_hex,
+        "after".into(),
         "after".into(),
         "after".into(),
         None,

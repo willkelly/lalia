@@ -27,12 +27,12 @@ import '../core/frb/api/extension_window.dart'
         ExtensionPhaseDto;
 import '../core/frb/api/folders.dart';
 import '../core/links.dart';
+import '../core/markup.dart';
 import '../core/outside.dart';
 import '../core/protocol.dart';
 import '../core/search.dart';
 import '../core/setup.dart' show deviceManagementPage, validAccountName;
 import '../core/shared_folders.dart';
-import '../core/spoilers.dart';
 import '../core/voice.dart';
 import 'appearance_file.dart';
 import 'calendar_time.dart';
@@ -93,6 +93,8 @@ typedef ChannelScope = HistoryIdentity;
 
 enum ChannelOption { dim }
 
+enum LineChoice { straightEdge, hyphens }
+
 /// An actual desktop assignment is saved only after a successful hold test.
 typedef TalkChoice = ({int key, String? trigger});
 
@@ -110,6 +112,7 @@ class ChannelPreferences {
     this.dimmed = const {},
     this.lastChat,
     this.variableWidth = true,
+    this.lines = const {},
     this.externalMedia = true,
     this.filmVolume = 100,
     this.filmSound,
@@ -130,6 +133,9 @@ class ChannelPreferences {
   bool get unreadableTheme => unknownTheme != null;
   final String? lastChat;
   final bool variableWidth;
+
+  /// An absent choice follows the theme, independently of the other one.
+  final Map<LineChoice, bool> lines;
   final bool externalMedia;
 
   /// A sound with a notification, and the words of the message in it.
@@ -166,6 +172,7 @@ class ChannelPreferences {
     Set<String>? dimmed,
     String? lastChat,
     bool? variableWidth,
+    Map<LineChoice, bool>? lines,
     bool? externalMedia,
     int? filmVolume,
     String? filmSound,
@@ -184,6 +191,7 @@ class ChannelPreferences {
     dimmed: dimmed ?? this.dimmed,
     lastChat: lastChat ?? this.lastChat,
     variableWidth: variableWidth ?? this.variableWidth,
+    lines: lines ?? this.lines,
     externalMedia: externalMedia ?? this.externalMedia,
     filmVolume: filmVolume ?? this.filmVolume,
     filmSound: filmSound ?? this.filmSound,
@@ -196,6 +204,18 @@ class ChannelPreferences {
     speechMark: speechMark == null ? this.speechMark : speechMark.$1,
     talk: talk ?? this.talk,
   );
+
+  ChannelPreferences withLines(Map<LineChoice, bool?> changes) =>
+      changes.isEmpty
+      ? this
+      : copyWith(
+          lines: {
+            for (final choice in LineChoice.values)
+              choice: ?(changes.containsKey(choice)
+                  ? changes[choice]
+                  : lines[choice]),
+          },
+        );
 
   ChannelPreferences switched(Map<VoiceEffect, bool> to) => copyWith(
     effectsOff: {
@@ -226,6 +246,7 @@ class ChannelPreferences {
     'lastChat': ?lastChat,
     // Existing sidecars without this key represent monospace.
     if (variableWidth) 'variableWidth': true,
+    for (final choice in lines.entries) choice.key.name: choice.value,
     if (!externalMedia) 'externalMedia': false,
     if (filmVolume != 100) 'filmVolume': filmVolume,
     'filmSound': ?filmSound,
@@ -1408,6 +1429,7 @@ class UiState {
     'numbers': numbers,
     if (channelPrefs.dimmed.isNotEmpty ||
         channelPrefs.variableWidth ||
+        channelPrefs.lines.isNotEmpty ||
         !channelPrefs.externalMedia ||
         !channelPrefs.messageSound ||
         !channelPrefs.messageText ||
@@ -3305,6 +3327,12 @@ class SetSpeechMark extends ChannelInput {
 class SetChatFont extends ChannelInput {
   const SetChatFont(super.scope, {required this.variableWidth});
   final bool variableWidth;
+}
+
+class SetLineChoice extends ChannelInput {
+  const SetLineChoice(super.scope, this.choice, this.value);
+  final LineChoice choice;
+  final bool? value;
 }
 
 /// "You are no longer an admin." was read.
@@ -5219,6 +5247,10 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       if (scope == s.channelScope &&
           variableWidth != s.channelPrefs.variableWidth) {
         s.channelPrefs = s.channelPrefs.copyWith(variableWidth: variableWidth);
+      }
+    case SetLineChoice(:final scope, :final choice, :final value):
+      if (scope == s.channelScope) {
+        s.channelPrefs = s.channelPrefs.withLines({choice: value});
       }
     case ToggleChannelOption(
       :final scope,

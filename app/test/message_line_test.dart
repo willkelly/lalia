@@ -243,7 +243,10 @@ void main() {
     );
     bool selectable(String id, String text) {
       final label = textIn('msg:#general:$id', text);
-      final rich = find.descendant(of: label, matching: find.byType(RichText));
+      final rich = find.descendant(
+        of: label,
+        matching: find.bySubtype<RichText>(),
+      );
       return tester.widget<RichText>(rich).selectionRegistrar != null;
     }
 

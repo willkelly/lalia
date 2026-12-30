@@ -50,11 +50,13 @@ fn main() {
         } else {
             small
         }];
+        let words = text(n);
         let post = item(do_send_post(
             id,
             chat.clone(),
             format!("post-{n}"),
-            text(n),
+            words.clone(),
+            words,
             None,
             vec![],
         ));
@@ -75,6 +77,7 @@ fn main() {
                 chat.clone(),
                 format!("edit-{n}"),
                 post,
+                text.clone(),
                 text,
                 None,
             ));

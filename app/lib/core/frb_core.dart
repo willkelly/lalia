@@ -19,6 +19,7 @@ import 'frb/api/voice.dart';
 import 'frb/api/folders.dart';
 import 'frb/frb_generated.dart';
 import 'locked.dart';
+import 'markup.dart' show outsideCode;
 import 'note_desk.dart';
 import 'note_model.dart';
 import 'player_device.dart';
@@ -2206,6 +2207,7 @@ class FrbCore
                 chatIdHex: chat,
                 clientMsgId: clientId,
                 text: text,
+                outsideCode: outsideCode(text),
                 replyToUiIdHex: replyId,
                 files: looked,
               ),
@@ -2226,6 +2228,7 @@ class FrbCore
               opId: opId,
               targetUiIdHex: msgId,
               text: text,
+              outsideCode: outsideCode(text),
               baseFpHex: base,
             ),
             text: text,
@@ -2269,6 +2272,7 @@ class FrbCore
         case 'new_poll':
           final chat = _state.toBackendChatId(command.args['chat']! as String);
           final id = command.args['msg']! as String;
+          final question = command.args['question']! as String;
           final answer = await _saving(
             _inTurn(
               chat,
@@ -2276,12 +2280,13 @@ class FrbCore
                 sessionId: opened.sessionId,
                 chatIdHex: chat,
                 clientMsgId: id,
-                question: command.args['question']! as String,
+                question: question,
+                outsideCode: outsideCode(question),
                 choices: command.args['choices']! as List<String>,
                 several: command.args['several']! as bool,
               ),
             ),
-            text: command.args['question']! as String,
+            text: question,
           );
           await _finishSaved(seq, answer);
         case 'vote':

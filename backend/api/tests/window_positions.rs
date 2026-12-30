@@ -41,6 +41,7 @@ fn a_window_has_the_rows_around_its_position(tc: TestCase) {
             id,
             chat.clone(),
             format!("post {posted}"),
+            text.clone(),
             text,
             None,
             vec![],
@@ -134,10 +135,18 @@ fn deleting_for_good_leaves_a_reply_and_a_receipt_without_a_line() {
         .unwrap()
     };
     let post = |text: &str, reply| {
-        do_send_post(id, chat.clone(), text.into(), text.into(), reply, vec![])
-            .unwrap()
-            .item
-            .unwrap()
+        do_send_post(
+            id,
+            chat.clone(),
+            text.into(),
+            text.into(),
+            text.into(),
+            reply,
+            vec![],
+        )
+        .unwrap()
+        .item
+        .unwrap()
     };
     let kept = post("kept", None);
     let root = post("original", None);
@@ -148,6 +157,7 @@ fn deleting_for_good_leaves_a_reply_and_a_receipt_without_a_line() {
             chat.clone(),
             "edit".into(),
             root.clone(),
+            "edited".into(),
             "edited".into(),
             None,
         )
@@ -203,6 +213,7 @@ fn deleting_for_good_leaves_a_reply_and_a_receipt_without_a_line() {
         chat.clone(),
         "poll".into(),
         "Drink?".into(),
+        "Drink?".into(),
         vec!["tea".into(), "coffee".into()],
         false,
     )
@@ -245,6 +256,7 @@ fn a_window_never_has_the_whole_of_a_long_chat() {
             id,
             chat.clone(),
             format!("post {n}"),
+            n.to_string(),
             n.to_string(),
             None,
             vec![],

@@ -238,6 +238,7 @@ abstract class RustLibApi extends BaseApi {
     required String opId,
     required String targetUiIdHex,
     required String text,
+    required String outsideCode,
     String? baseFpHex,
   });
 
@@ -451,6 +452,7 @@ abstract class RustLibApi extends BaseApi {
     required String chatIdHex,
     required String clientMsgId,
     required String question,
+    required String outsideCode,
     required List<String> choices,
     required bool several,
   });
@@ -460,6 +462,7 @@ abstract class RustLibApi extends BaseApi {
     required String chatIdHex,
     required String clientMsgId,
     required String text,
+    required String outsideCode,
     String? replyToUiIdHex,
     required List<LookedFileDto> files,
   });
@@ -1886,6 +1889,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String opId,
     required String targetUiIdHex,
     required String text,
+    required String outsideCode,
     String? baseFpHex,
   }) {
     return handler.executeNormal(
@@ -1897,6 +1901,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(opId, serializer);
           sse_encode_String(targetUiIdHex, serializer);
           sse_encode_String(text, serializer);
+          sse_encode_String(outsideCode, serializer);
           sse_encode_opt_String(baseFpHex, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
@@ -1911,7 +1916,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
               sse_decode_CustomSerializer_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerApiError,
         ),
         constMeta: kCrateApiDoEditPostConstMeta,
-        argValues: [sessionId, chatIdHex, opId, targetUiIdHex, text, baseFpHex],
+        argValues: [
+          sessionId,
+          chatIdHex,
+          opId,
+          targetUiIdHex,
+          text,
+          outsideCode,
+          baseFpHex,
+        ],
         apiImpl: this,
       ),
     );
@@ -1925,6 +1938,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "opId",
       "targetUiIdHex",
       "text",
+      "outsideCode",
       "baseFpHex",
     ],
   );
@@ -3312,6 +3326,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String chatIdHex,
     required String clientMsgId,
     required String question,
+    required String outsideCode,
     required List<String> choices,
     required bool several,
   }) {
@@ -3323,6 +3338,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(chatIdHex, serializer);
           sse_encode_String(clientMsgId, serializer);
           sse_encode_String(question, serializer);
+          sse_encode_String(outsideCode, serializer);
           sse_encode_list_String(choices, serializer);
           sse_encode_bool(several, serializer);
           pdeCallFfi(
@@ -3343,6 +3359,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           chatIdHex,
           clientMsgId,
           question,
+          outsideCode,
           choices,
           several,
         ],
@@ -3358,6 +3375,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "chatIdHex",
       "clientMsgId",
       "question",
+      "outsideCode",
       "choices",
       "several",
     ],
@@ -3369,6 +3387,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String chatIdHex,
     required String clientMsgId,
     required String text,
+    required String outsideCode,
     String? replyToUiIdHex,
     required List<LookedFileDto> files,
   }) {
@@ -3380,6 +3399,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(chatIdHex, serializer);
           sse_encode_String(clientMsgId, serializer);
           sse_encode_String(text, serializer);
+          sse_encode_String(outsideCode, serializer);
           sse_encode_opt_String(replyToUiIdHex, serializer);
           sse_encode_list_looked_file_dto(files, serializer);
           pdeCallFfi(
@@ -3400,6 +3420,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           chatIdHex,
           clientMsgId,
           text,
+          outsideCode,
           replyToUiIdHex,
           files,
         ],
@@ -3415,6 +3436,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "chatIdHex",
       "clientMsgId",
       "text",
+      "outsideCode",
       "replyToUiIdHex",
       "files",
     ],

@@ -88,7 +88,15 @@ fn saved_behind_a_link(itself: bool, mark_is_lost: bool) {
     let draft = choose_file(session, chat.clone(), text(&private), false);
     let files = looked(session, vec![draft.unwrap().unwrap()]).unwrap();
     let post = ("x".to_owned(), String::new());
-    let sent = do_send_post(session, chat.clone(), post.0, post.1, None, files);
+    let sent = do_send_post(
+        session,
+        chat.clone(),
+        post.0,
+        post.1.clone(),
+        post.1,
+        None,
+        files,
+    );
     let window = WindowRequestDto {
         chat_id_hex: chat.clone(),
         feature: FeatureDto::Chat,

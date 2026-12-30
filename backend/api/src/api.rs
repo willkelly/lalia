@@ -56,7 +56,7 @@ pub mod files;
 pub mod search;
 pub mod subtitles;
 pub mod voice;
-use commands::{edit_command, post_command};
+use commands::{edit_command, post_command, request_of, run, run_on};
 use files::attachments;
 use folders::{FolderViewDto, FoldersDto};
 #[cfg(feature = "test-support")]
@@ -1547,101 +1547,6 @@ pub fn show_writer_names(session_id: u64, number: u64, writers: Vec<String>) -> 
     Ok(())
 }
 
-fn request_of<C>(chat: AudienceId, action_id: String, command: C) -> CommandRequest<C> {
-    CommandRequest {
-        chat,
-        action_id,
-        base_nr: None,
-        base_fingerprint: None,
-        explicit_event_id: None,
-        command,
-    }
-}
-
-fn run<F: FeatureDef>(
-    session_id: u64,
-    chat_id_hex: &str,
-    action_id: String,
-    command: F::Command,
-) -> Result<AnswerDto, ApiError>
-where
-    F::Command: Send + 'static,
-    F::Refuse: crate::error::Reason + Send + 'static,
-{
-    run_on::<F>(
-        session_id,
-        chat_id_hex,
-        action_id,
-        None,
-        command,
-        Vec::new(),
-    )
-}
-
-/// `base` is the `changed` of the row that the person saw. The files that wait
-/// under the numbers `waiting` go with it.
-fn run_on<F: FeatureDef>(
-    session_id: u64,
-    chat_id_hex: &str,
-    action_id: String,
-    base: Option<i64>,
-    command: F::Command,
-    waiting: Vec<u32>,
-) -> Result<AnswerDto, ApiError>
-where
-    F::Command: Send + 'static,
-    F::Refuse: crate::error::Reason + Send + 'static,
-{
-    let (rt, chat) = session_and_aud(session_id, "chat_id", chat_id_hex)?;
-    let target = F::command_target(&command);
-    let permanent = F::erase_post(&command).is_some();
-    let request = CommandRequest {
-        base_nr: base,
-        ..request_of(chat, action_id, command)
-    };
-    let outcome = runtime()
-        .block_on(rt.node.command_with::<F>(request, waiting))
-        .map_err(|e| e.to_string())?;
-    let (item, entry, nr) = match outcome {
-        CommandOutcome::Done {
-            device,
-            event_id,
-            nr,
-            ..
-        } => (
-            Some(target.saved_item(device, event_id)),
-            Some(message_id(MessageRef { device, event_id })),
-            Some(nr),
-        ),
-        CommandOutcome::Refused(refusal) => {
-            let changed = permanent
-                && matches!(
-                    refusal,
-                    CommandRefusal::NotFound
-                        | CommandRefusal::Deleted
-                        | CommandRefusal::NoAccess
-                        | CommandRefusal::NotOpenYet { .. }
-                        | CommandRefusal::Feature(_)
-                );
-            let mut answer = refused(&rt, refusal);
-            if changed {
-                let (kind, reason) = refusal::changed_post();
-                answer.refusal = Some(kind);
-                answer.reason = reason;
-            }
-            return Ok(answer);
-        }
-    };
-    Ok(AnswerDto {
-        state_rev: *rt.node.watch_state().borrow(),
-        item: item.map(hex::encode),
-        entry,
-        nr,
-        refusal: None,
-        reason: String::new(),
-    })
-}
-
 fn refused<R: crate::error::Reason>(rt: &SessionRuntime, refusal: CommandRefusal<R>) -> AnswerDto {
     let (kind, reason) = refusal::command(&refusal);
     let item = match refusal {
@@ -1658,11 +1563,14 @@ fn refused<R: crate::error::Reason>(rt: &SessionRuntime, refusal: CommandRefusal
     }
 }
 
+/// `outside_code` is the same text with code blanked by the app. Only
+/// mention lookup uses it. The signed post always carries `text` intact.
 pub fn do_send_post(
     session_id: u64,
     chat_id_hex: String,
     client_msg_id: String,
     text: String,
+    outside_code: String,
     reply_to_ui_id_hex: Option<String>,
     files: Vec<files::LookedFileDto>,
 ) -> Result<AnswerDto, ApiError> {
@@ -1681,7 +1589,13 @@ pub fn do_send_post(
     }
     let command = {
         let names = get_session(session_id)?.node.directory()?;
-        post_command(text, reply_to, attachments, Some(&names), None)
+        post_command(
+            text,
+            reply_to,
+            attachments,
+            Some((&outside_code, &names)),
+            None,
+        )
     };
     run_on::<ChatFeature>(
         session_id,
@@ -1694,11 +1608,13 @@ pub fn do_send_post(
 }
 
 /// Ask a question. With `several`, a person may take every choice.
+/// `outside_code` is the question with code blanked, as in `do_send_post`.
 pub fn do_send_poll(
     session_id: u64,
     chat_id_hex: String,
     client_msg_id: String,
     question: String,
+    outside_code: String,
     choices: Vec<String>,
     several: bool,
 ) -> Result<AnswerDto, ApiError> {
@@ -1712,7 +1628,13 @@ pub fn do_send_poll(
     };
     run::<ChatFeature>(session_id, &chat_id_hex, client_msg_id, {
         let names = get_session(session_id)?.node.directory()?;
-        post_command(question, None, None, Some(&names), Some(poll))
+        post_command(
+            question,
+            None,
+            None,
+            Some((&outside_code, &names)),
+            Some(poll),
+        )
     })
 }
 
@@ -1760,12 +1682,14 @@ pub fn do_close_poll(
 
 /// `base_fp_hex` is the SHA-256 of the text that the person saw. If the message
 /// says something else by now, nothing is saved.
+/// `outside_code` is the new text with code blanked, as in `do_send_post`.
 pub fn do_edit_post(
     session_id: u64,
     chat_id_hex: String,
     op_id: String,
     target_ui_id_hex: String,
     text: String,
+    outside_code: String,
     base_fp_hex: Option<String>,
 ) -> Result<AnswerDto, ApiError> {
     let base = (base_fp_hex.as_deref())
@@ -1777,7 +1701,7 @@ pub fn do_edit_post(
         session_id,
         &chat_id_hex,
         op_id,
-        edit_command(target, text, base, Some(&names)),
+        edit_command(target, text, base, Some((&outside_code, &names))),
     )
 }
 

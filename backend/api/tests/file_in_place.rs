@@ -97,7 +97,15 @@ impl Two {
     fn post(&self, action: &str, file: DraftFileDto) -> Result<AnswerDto, ApiError> {
         let (chat, action) = (self.chat.clone(), action.into());
         let files = looked(self.a, vec![file])?;
-        do_send_post(self.a, chat, action, String::new(), None, files)
+        do_send_post(
+            self.a,
+            chat,
+            action,
+            String::new(),
+            String::new(),
+            None,
+            files,
+        )
     }
 
     fn send(&self, name: &str) -> FileKeyDto {
@@ -590,7 +598,7 @@ fn a_dead_disk_at_choosing_holds_up_only_its_own_files() {
     hung.recv_timeout(LIMIT).expect("nothing hangs");
     let other = do_create_dm(a, vec![two.member.clone()]).unwrap().dm_id_hex;
     let (action, text) = ("other".to_owned(), "words".to_owned());
-    let post = move || do_send_post(a, other, action, text, None, vec![]);
+    let post = move || do_send_post(a, other, action, text.clone(), text, None, vec![]);
     assert_eq!(within("another chat", post).unwrap().refusal, None);
 
     // Nothing says on which disk the first is, and the other is being read.
@@ -741,7 +749,15 @@ fn a_film_that_is_read_holds_up_no_picture() {
     let chat = two.chat.clone();
     let sent = within("sending the photo", move || {
         let files = looked(a, vec![photo])?;
-        do_send_post(a, chat, "photo".into(), String::new(), None, files)
+        do_send_post(
+            a,
+            chat,
+            "photo".into(),
+            String::new(),
+            String::new(),
+            None,
+            files,
+        )
     });
     let item = sent.unwrap().item.unwrap();
     // A retry with a fresh number but the same signed content is a replay.
@@ -801,7 +817,17 @@ fn a_message_saved_while_its_disk_was_dead_still_names_its_file() {
     let keys = files.map(|file| {
         let (chat, name) = (two.chat.clone(), file.file.name.clone());
         let unlooked = vec![LookedFileDto { file }];
-        let post = move || do_send_post(a, chat, name, "words".into(), None, unlooked);
+        let post = move || {
+            do_send_post(
+                a,
+                chat,
+                name,
+                "words".into(),
+                "words".into(),
+                None,
+                unlooked,
+            )
+        };
         FileKeyDto {
             chat_id_hex: two.chat.clone(),
             feature: FeatureDto::Chat,

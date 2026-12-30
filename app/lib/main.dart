@@ -13,6 +13,7 @@ import 'core/sign_in.dart';
 import 'core/sign_in_io.dart';
 import 'core/version_notice.dart';
 import 'ui/app.dart';
+import 'ui/channel_choices.dart';
 import 'ui/desktop_media.dart';
 import 'ui/devices.dart';
 import 'ui/key_fence.dart';
@@ -42,19 +43,20 @@ Future<void> main() async {
   onTerminate(
     () => ServicesBinding.instance.exitApplication(AppExitType.cancelable),
   );
-  runApp(
-    firstScreen(await openCore(onDraining: () => runApp(waitingScreen()))),
-  );
+  final core = await openCore(onDraining: () => runApp(waitingScreen()));
+  runApp(await firstScreen(core));
 }
 
 /// What a start shows: the chats, or the way into a network.
-Widget firstScreen(Core? core) => LaliaStart(core);
+Future<Widget> firstScreen(Core? core) async =>
+    LaliaStart(core, choices: await NodeChoices.open(core));
 
 /// Goes between signing in and the chats. Only one of them has a profile open.
 class LaliaStart extends StatefulWidget {
   const LaliaStart(
     this.core, {
     super.key,
+    this.choices,
     this.port = signInPort,
     this.devices = devicesPort,
     this.open = openCore,
@@ -62,6 +64,7 @@ class LaliaStart extends StatefulWidget {
   });
 
   final Core? core;
+  final NodeChoices? choices;
   final SignInPort Function() port;
   final DevicesPort? Function(Core core) devices;
 
@@ -100,10 +103,10 @@ class _LaliaStartState extends State<LaliaStart> {
   @override
   void initState() {
     super.initState();
-    _show(widget.core);
+    _show(widget.core, widget.choices);
   }
 
-  void _show(Core? core) {
+  void _show(Core? core, NodeChoices? choices) {
     _locked = null;
     if (core is LockedCore) {
       _signIn = null;
@@ -119,6 +122,7 @@ class _LaliaStartState extends State<LaliaStart> {
       _store = Store(
         core,
         clientId: newClientId(),
+        openingChoices: choices,
         player: DesktopMedia.current.films
             ? ChannelPlayerDevice(log: logFilm)
             : null,
@@ -153,11 +157,12 @@ class _LaliaStartState extends State<LaliaStart> {
   }
 
   Future<void> _open(Core? core) async {
+    final choices = await NodeChoices.open(core);
     if (!mounted) {
       await core?.close();
       return;
     }
-    setState(() => _show(core));
+    setState(() => _show(core, choices));
   }
 
   /// The database turned out to be damaged. The question comes at once.

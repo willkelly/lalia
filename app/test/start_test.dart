@@ -1,10 +1,11 @@
 // What a start of the app does with the folder that it finds.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart'
-    show EditableText, Material, Size, SizedBox, Widget;
+    show Color, EditableText, Material, Size, SizedBox, Widget;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
@@ -16,12 +17,13 @@ import 'package:lalia/core/open_io.dart';
 import 'package:lalia/core/protocol.dart' hide Account;
 import 'package:lalia/core/sign_in.dart';
 import 'package:lalia/core/sign_in_io.dart';
-import 'package:lalia/main.dart' show LaliaStart, firstScreen;
-import 'package:lalia/ui/app.dart' show LaliaApp;
+import 'package:lalia/main.dart' show LaliaStart, firstScreen, waitingScreen;
+import 'package:lalia/ui/app.dart' show LaliaApp, Shell;
 import 'package:lalia/ui/devices.dart' show signInAgain;
 import 'package:lalia/ui/dialogs.dart' show setupButton;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
+import 'package:lalia/ui/theme.dart';
 
 import 'support/app.dart' show composer;
 import 'support/hegel.dart';
@@ -80,9 +82,16 @@ class _Writer extends _Profile implements DraftStore {
       disk = Future<void>.error(const CoreFailure('The disk is full.'))
         ..ignore();
   final kept = <String>[];
+  Completer<List<SavedDraft>>? drafts;
+  Completer<void>? reading;
+  List<int>? settings;
+  int reads = 0;
+  int writes = 0;
+  bool refuse = false;
 
   @override
-  Future<List<SavedDraft>> loadDrafts() async => const [];
+  Future<List<SavedDraft>> loadDrafts() async =>
+      await drafts?.future ?? const [];
 
   @override
   Future<void> saveDrafts(String chat, List<SavedDraft> drafts) async {
@@ -94,11 +103,18 @@ class _Writer extends _Profile implements DraftStore {
   }
 
   @override
-  Future<List<int>?> loadSettings() async => null;
+  Future<List<int>?> loadSettings() async {
+    reads++;
+    await reading?.future;
+    if (refuse) throw const FileSystemException();
+    return settings;
+  }
 
   @override
-  Future<void> saveSettings(List<int> settings, {required bool keepOld}) =>
-      Future.value();
+  Future<void> saveSettings(List<int> settings, {required bool keepOld}) async {
+    writes++;
+    this.settings = settings;
+  }
 
   @override
   Future<bool> settled([Future<void> Function()? last]) async {
@@ -468,15 +484,124 @@ void main() {
     }
   });
 
+  List<int> saved(String colour) {
+    final theme = utf8.encode(
+      '{"name":"Lake","colours":{"background":"$colour"}}',
+    );
+    return utf8.encode(jsonEncode({'theme': base64Encode(theme)}));
+  }
+
+  testWidgets('the first chat frame uses one settings read before drafts', (
+    t,
+  ) async {
+    for (final (bytes, background, error) in [
+      (saved('#E4EFE9'), Look.light.background, null),
+      (saved('#101820'), const Color(0xff101820), null),
+      (null, Look.standard.background, null),
+      (utf8.encode('{"theme":"?"}'), Look.standard.background, 'theme'),
+      (utf8.encode('{'), Look.standard.background, 'cannot be read'),
+      (null, Look.standard.background, 'Cannot load'),
+    ]) {
+      final core = _Writer()
+        ..drafts = Completer<List<SavedDraft>>()
+        ..settings = bytes
+        ..refuse = error == 'Cannot load';
+      final screen = await firstScreen(core);
+      expect(core.reads, 1);
+      final shell = find.byType(Shell);
+      await t.pumpWidget(screen);
+      final store = t.widget<LaliaApp>(find.byType(LaliaApp)).store;
+      expect(store.state.baseline, isFalse);
+      expect(core.reads, 1);
+      expect(core.writes, 0);
+      expect(Look.of(t.element(shell)).background, background);
+      expect(store.alertPreferencesReady, isFalse);
+      core.drafts!.complete([]);
+      await t.pumpAndSettle();
+      expect(store.state.baseline, isTrue);
+      expect(Look.of(t.element(shell)).background, background);
+      expect(store.state.channelPrefs.unreadableTheme, error == 'theme');
+      if (error != null && error != 'theme') {
+        expect(store.channelError, contains(error));
+      } else {
+        expect(store.channelError, isNull);
+      }
+      // Saving the initial chat rereads the file to preserve unknown fields.
+      expect(core.reads, 1 + core.writes);
+      if (core.refuse) expect(core.writes, 0);
+      await t.pumpWidget(const SizedBox());
+      await store.close();
+      await core.close();
+    }
+  });
+
+  testWidgets('the wait for another Lalia ends in the saved look', (t) async {
+    await t.pumpWidget(waitingScreen());
+    expect(find.text(waitsForOther), findsOneWidget);
+    final core = _Writer()..settings = saved('#E4EFE9');
+    await t.pumpWidget(await firstScreen(core));
+    expect(find.text(waitsForOther), findsNothing);
+    expect(
+      Look.of(t.element(find.byType(Shell))).background,
+      Look.light.background,
+    );
+    final store = t.widget<LaliaApp>(find.byType(LaliaApp)).store;
+    await t.pumpAndSettle();
+    store.dispatch(const UseLaliaLook());
+    await store.flushChannelPreferences();
+    expect(store.state.visibleTheme, isNull);
+    store.dispatch(const UndoTheme());
+    await store.flushChannelPreferences();
+    await t.pumpAndSettle();
+    expect(
+      Look.of(t.element(find.byType(Shell))).background,
+      Look.light.background,
+    );
+    await t.pumpWidget(const SizedBox());
+    await store.close();
+    await core.close();
+  });
+
+  testWidgets('a late settings answer belongs to the closed profile', (
+    t,
+  ) async {
+    final old = _Writer()
+      ..reading = Completer<void>()
+      ..settings = saved('#101820');
+    await t.pumpWidget(
+      LaliaStart(const LockedCore('/home/a/default'), goOn: () async => old),
+    );
+    await t.ensureVisible(find.text('Continue'));
+    await t.tap(find.text('Continue'));
+    await t.pumpAndSettle();
+    expect(old.reads, 1);
+    expect(find.byType(Shell), findsNothing);
+    await t.pumpWidget(const SizedBox());
+    final next = _Writer()..settings = saved('#E4EFE9');
+    await t.pumpWidget(await firstScreen(next));
+    old.reading!.complete();
+    await t.pumpAndSettle();
+    expect(old.closed, isTrue);
+    expect(old.writes, 0);
+    expect(
+      Look.of(t.element(find.byType(Shell))).background,
+      Look.light.background,
+    );
+    final store = t.widget<LaliaApp>(find.byType(LaliaApp)).store;
+    await t.pumpWidget(const SizedBox());
+    await store.close();
+    await next.close();
+  });
+
   testWidgets('without a network the window offers to sign in', (t) async {
-    await t.pumpWidget(firstScreen(null));
+    await t.pumpWidget(await firstScreen(null));
     expect(find.text('Sign in with Discord'), findsOneWidget);
     expect(find.byType(EditableText), findsOneWidget);
     expect(find.text('Back to your chats'), findsNothing);
   });
 
   testWidgets('a lost database leads to the sign-in', (t) async {
-    await t.pumpWidget(firstScreen(LostCore('/home/a/default')));
+    await t.pumpWidget(await firstScreen(LostCore('/home/a/default')));
     expect(find.textContaining('backup-'), findsOneWidget);
     expect(find.textContaining('/home/a/default'), findsOneWidget);
     expect(find.text('Sign in with Discord'), findsOneWidget);
@@ -791,7 +916,9 @@ void main() {
   });
 
   testWidgets('a failed start shows its reason', (t) async {
-    await t.pumpWidget(firstScreen(FailedCore('Could not start Lalia: why')));
+    await t.pumpWidget(
+      await firstScreen(FailedCore('Could not start Lalia: why')),
+    );
     await t.pump();
     expect(find.textContaining('Could not start Lalia: why'), findsOneWidget);
     // Nothing here leads to another profile.

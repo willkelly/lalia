@@ -488,6 +488,15 @@ class Names(unittest.TestCase):
         shown.remove("lalia_private_profiles")
         shown.remove("lalia_take_film_stream")
         shown.remove("lalia_take_picked_sound")
+        bindings = (ROOT / "app/lib/core/frb/frb_generated.io.dart").read_text()
+        for operation in ("increment", "decrement"):
+            name = (f"frbgen_lalia_rust_arc_{operation}_strong_count_RustOpaque_"
+                    "flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMovingPicture")
+            self.assertIn(name, shown)
+            self.assertIn(f"'{name}'", bindings)
+            self.assertIsNone(packing.SHOWN.fullmatch(name + "_extra"))
+            self.assertIsNone(packing.SHOWN.fullmatch(name.replace("MovingPicture", "Picture")))
+            self.assertIsNone(packing.SHOWN.fullmatch(name.replace(operation, "reset")))
         self.assertEqual([name for name in sorted(shown) if not packing.SHOWN.fullmatch(name)], [],
                          "hide it, or add it to SHOWN in desktop-pack.py if the app takes it by this name")
 

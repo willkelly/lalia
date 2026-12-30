@@ -104,7 +104,7 @@ Future<Store> stackOf(
 /// and so is cut by whatever holds it.
 List<String> cutText(WidgetTester tester) => [
   for (final text in tester.renderObjectList<RenderParagraph>(
-    find.byType(RichText),
+    find.bySubtype<RichText>(),
   ))
     if (text.hasSize &&
         text.size.height + 0.5 < text.getMaxIntrinsicHeight(text.size.width))
@@ -122,7 +122,7 @@ List<String> spilled(WidgetTester tester) {
   );
   final found = <String>[];
   for (final text in tester.renderObjectList<RenderParagraph>(
-    find.byType(RichText),
+    find.bySubtype<RichText>(),
   )) {
     if (!text.hasSize) continue;
     final rect = at(text).inflate(0.5);
@@ -137,7 +137,7 @@ List<String> spilled(WidgetTester tester) {
     for (final text in tester.renderObjectList<RenderParagraph>(
       find.descendant(
         of: find.byWidget(log.widget),
-        matching: find.byType(RichText),
+        matching: find.bySubtype<RichText>(),
       ),
     )) {
       final rect = at(text);

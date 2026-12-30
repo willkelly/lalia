@@ -43,7 +43,7 @@ extension Reading on Store {
     final message = messageText(row);
     final names = <NameMark>[];
     if (row.outside == null && row.text.contains('@')) {
-      final links = messageLinks(row.text).iterator;
+      final links = message.addresses().iterator;
       var more = links.moveNext();
       for (final (:range, :mine) in mentionNames.signed(row)) {
         while (more &&
@@ -76,6 +76,9 @@ extension Reading on Store {
       channel: s.channelLabel,
       writers: row.outside == null ? null : s.core.writerNames,
       time: signTime,
+      names: mentionNames
+          .signed(row)
+          .map((n) => (start: n.range.start, end: n.range.end)),
     );
   }
 }

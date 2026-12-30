@@ -143,20 +143,32 @@ class _ComposerPointerState extends State<_ComposerPointer> {
   return (id, name, code, name ?? s.memberName(row.author));
 }
 
-String _readable(Store store, UiState s, Row row, TextRange? part) => store
-    .messageText(row, view: s)
-    .read(
-      start: part?.start ?? 0,
-      end: part?.end,
-      copying: true,
-      spoilerOpen: (start) => row.discord != null || s.spoilerOpen(row, start),
-    );
+String _readable(
+  Store store,
+  UiState s,
+  Row row,
+  TextRange? part, {
+  bool transcript = false,
+}) {
+  // The old read-only history draws literal text, including its marks.
+  if (row.discord != null) {
+    final text = part?.textInside(row.text) ?? row.text;
+    return transcript ? text.replaceAll(_lineBreak, ' ') : text;
+  }
+  return store
+      .messageText(row, view: s)
+      .read(
+        start: part?.start ?? 0,
+        end: part?.end,
+        copying: true,
+        transcript: transcript,
+        spoilerOpen: (start) => s.spoilerOpen(row, start),
+      );
+}
 
 /// All that [row] says: the text, and what stands below it.
-String _whole(Store store, Row row) => [
-  store.messageText(row).read(copying: true),
-  ...?row.outside?.lines,
-].where((part) => part.trim().isNotEmpty).join('\n');
+String _whole(Row row) =>
+    [if (row.text.isNotEmpty) row.text, ...?row.outside?.lines].join('\n');
 
 UiEvent _opened(MessageLink link) => switch (channelAt(link)) {
   final chat? => SelectChat(chat),
@@ -178,24 +190,26 @@ String _transcriptNick(UiState s, Row row) {
 String _transcriptLine(Store store, UiState s, Row row, [TextRange? part]) {
   final time = clock(row.ts, store.calendarOffset);
   final discord = row.discord;
-  final text = _readable(store, s, row, part);
+  final text = _readable(store, s, row, part, transcript: true);
+  String line(String value) => value.replaceAll(_lineBreak, ' ');
   return [
     if (time.isNotEmpty) time,
     if (discord != null) ...[
-      '[${_bounded(outsideLabel(discord.authorName, 'Unknown'), 24)}]',
+      line('[${_bounded(outsideLabel(discord.authorName, 'Unknown'), 24)}]'),
       if (discord.edited) 'Edited on Discord',
       if (row.disputed) 'Disputed Discord import',
       if (text.isNotEmpty) text,
       for (final file in discord.attachments)
-        _bounded(outsideLabel(file.filename, 'unnamed'), 80),
+        line(_bounded(outsideLabel(file.filename, 'unnamed'), 80)),
     ] else ...[
-      copiedLabel(_transcriptNick(s, row)),
+      line(copiedLabel(_transcriptNick(s, row))),
       if (row.disputed) 'Disputed order:',
-      ?_replyLine(store, s, row, copying: true).$2?.replaceAll(_isolates, ''),
-      s.core.fileOf(row)?.filename ?? text,
-      if (part == null) ...?row.outside?.lines,
+      if (_replyLine(store, s, row, copying: true).$2 case final reply?)
+        line(reply.replaceAll(_isolates, '')),
+      if (s.core.fileOf(row) case final file?) line(file.filename) else text,
+      if (part == null) ...?row.outside?.lines.map(line),
     ],
-  ].join(' ').replaceAll(_lineBreak, ' ');
+  ].join(' ');
 }
 
 // Offsets here are in the original text, not in a rendered paragraph
@@ -230,12 +244,21 @@ class _Inset {
     this.link,
     this.label,
     this.writer,
+    this.code,
+    this.mark,
     this.closing = false,
   });
   final int start, end;
   final MessageLink? link;
   final String? label;
   final String? writer;
+  final _CodeText? code;
+  final MarkdownMark? mark;
+  int get drawnLength => switch (code) {
+    final c? when !c.block => c.drawn.length,
+    _ when mark != null && !mark!.list => mark!.prefix.length,
+    _ => 1,
+  };
   final bool closing;
 }
 
@@ -250,9 +273,33 @@ List<_Inset> _insets(Store store, Row row) {
         _Inset(start, end),
   ];
   bool visible(int at) => !marks.any((m) => at >= m.start && at < m.end);
+  Iterable<_Inset> codePieces() sync* {
+    var i = 0;
+    for (final code in codeRanges(row.text)) {
+      var at = code.start;
+      _Inset piece(int end) =>
+          _Inset(at, end, code: _CodeText(row.text, code, at, end));
+      // A spoiler may close between a pair of backquotes. Its button
+      // and closing mark always get their own places.
+      while (i < marks.length && marks[i].end <= at) {
+        i++;
+      }
+      while (i < marks.length && marks[i].start < code.end) {
+        final mark = marks[i];
+        if (at < mark.start) yield piece(mark.start);
+        at = mark.end;
+        if (at >= code.end) break;
+        i++;
+      }
+      if (at < code.end) yield piece(code.end);
+    }
+  }
+
+  final message = store.messageText(row);
   return [
     ...marks,
-    for (final link in messageLinks(row.text))
+    ...codePieces(),
+    for (final link in message.addresses())
       if (visible(link.start))
         _Inset(
           link.start,
@@ -260,14 +307,15 @@ List<_Inset> _insets(Store store, Row row) {
           link: link,
           label: link.text,
         ),
-    for (final sign in store.messageText(row).signs())
-      if (visible(sign.start))
+    for (final sign in message.signs())
+      if ((sign.label.isNotEmpty || sign.mark != null) && visible(sign.start))
         _Inset(
           sign.start,
           sign.end,
           link: sign.link,
           label: sign.label,
           writer: sign.writer,
+          mark: sign.mark,
         ),
   ]..sort((a, b) => a.start - b.start);
 }
@@ -282,12 +330,15 @@ TextRange? _wordAt(RenderParagraph paragraph, Offset point, int length) {
   final caret = paragraph.getPositionForOffset(local);
   final offset =
       caret.offset - (caret.affinity == TextAffinity.upstream ? 1 : 0);
-  if (offset < 0 || offset >= length) return null;
-  final word = paragraph.getWordBoundary(TextPosition(offset: offset));
+  final places = paragraph is BookParagraph ? paragraph.places : null;
+  if (offset < 0 || (places?.original(offset) ?? offset) >= length) return null;
+  final word =
+      places?.word(offset) ??
+      paragraph.getWordBoundary(TextPosition(offset: offset));
   if (!word.isValid || word.isCollapsed || word.end > length) return null;
   final selection = TextSelection(
-    baseOffset: word.start,
-    extentOffset: word.end,
+    baseOffset: places?.drawn(word.start, after: true) ?? word.start,
+    extentOffset: places?.drawn(word.end) ?? word.end,
   );
   if (!paragraph
       .getBoxesForSelection(selection)
@@ -324,7 +375,7 @@ mixin _TranscriptSelection on State<Log> {
   final _pendingLinks = <_Click, MessageLink>{};
   _Word? _word;
   bool _block = false;
-  bool _panning = false;
+  final _panning = ValueNotifier(false);
   Offset? _pointer;
   EdgeDraggingAutoScroller? _scroller;
   bool _menuOpen = false;
@@ -438,7 +489,7 @@ mixin _TranscriptSelection on State<Log> {
     _pointer = null;
     _word = null;
     _block = false;
-    _panning = false;
+    _panning.value = false;
   }
 
   void _yieldCopy() {
@@ -464,6 +515,7 @@ mixin _TranscriptSelection on State<Log> {
     _resetClick();
     _clearSelection();
     _range.dispose();
+    _panning.dispose();
     super.dispose();
   }
 
@@ -568,19 +620,56 @@ mixin _TranscriptSelection on State<Log> {
   int? _offset(int i, Offset point, {bool start = false}) {
     final row = _rows[i];
     final entry = _entries[_position(row)];
-    final body = entry == null ? null : _paragraph(entry.body);
-    if (body == null) return null;
+    if (entry == null) return null;
+    final partAtPoint = _atHeight(entry, point);
+    if (partAtPoint == null) return null;
+    final (base, body) = partAtPoint;
     final local = body.globalToLocal(point);
-    if (start && !(Offset.zero & body.size).contains(local)) return null;
-    return _expand(row, body.getPositionForOffset(local).offset);
+    if (start) {
+      final box = entry.body.currentContext?.findRenderObject();
+      if (box is! RenderBox ||
+          !(Offset.zero & box.size).contains(box.globalToLocal(point))) {
+        return null;
+      }
+    }
+    final parts = _insets(widget.store, row);
+    for (final part in parts) {
+      if (part.mark?.list == true) {
+        final label = _paragraph(entry.insets[part.start]);
+        if (label != null &&
+            (Offset.zero & label.size).contains(label.globalToLocal(point))) {
+          return part.start;
+        }
+      }
+      if (part.code case final code? when code.block) {
+        final words = _paragraph(entry.insets[part.start]);
+        if (words == null) continue;
+        final RenderObject viewport = RenderAbstractViewport.of(words);
+        if (viewport is! RenderBox) continue;
+        final hit = viewport.globalToLocal(point);
+        if (hit.dy < 0 ||
+            hit.dy > viewport.size.height ||
+            start && (hit.dx < 0 || hit.dx > viewport.size.width)) {
+          continue;
+        }
+        return code.source(
+          words.getPositionForOffset(words.globalToLocal(point)).offset,
+        );
+      }
+    }
+    final offset = body.getPositionForOffset(local).offset;
+    final places = body is BookParagraph ? body.places : null;
+    return _expand(row, parts, base + (places?.original(offset) ?? offset));
   }
 
-  int _expand(Row row, int offset) {
-    if (row.discord == null) {
-      for (final inset in _insets(widget.store, row)) {
-        if (offset <= inset.start) break;
-        offset += inset.end - inset.start - 1;
+  int _expand(Row row, List<_Inset> parts, int offset) {
+    for (final inset in parts) {
+      if (offset <= inset.start) break;
+      if (inset.code case final code?
+          when !code.block && offset < inset.start + inset.drawnLength) {
+        return code.source(offset - inset.start);
       }
+      offset += inset.end - inset.start - inset.drawnLength;
     }
     return min(offset, row.text.length);
   }
@@ -600,19 +689,40 @@ mixin _TranscriptSelection on State<Log> {
         return (nick: true, range: word);
       }
     }
-    final body = _paragraph(entry.body);
-    if (body == null) return null;
+    final partAtPoint = _atHeight(entry, point);
+    if (partAtPoint == null) return null;
+    final (base, body) = partAtPoint;
     var length = row.text.length;
-    for (final _Inset(:start, :end, :link) in _insets(widget.store, row)) {
-      length -= end - start - 1;
+    final parts = _insets(widget.store, row);
+    for (final part in parts) {
+      final _Inset(:start, :end, :link, :code) = part;
+      length -= end - start - part.drawnLength;
       final paragraph = _paragraph(entry.insets[start]);
       if (paragraph == null) continue;
+      if (code != null) {
+        final RenderObject viewport = RenderAbstractViewport.of(paragraph);
+        if (viewport is! RenderBox ||
+            !(Offset.zero & viewport.size).contains(
+              viewport.globalToLocal(point),
+            )) {
+          continue;
+        }
+      }
       final word = _wordAt(
         paragraph,
         point,
-        paragraph.text.toPlainText().length,
+        code?.drawn.length ?? paragraph.text.toPlainText().length,
       );
       if (word != null) {
+        if (code != null) {
+          return (
+            nick: false,
+            range: TextRange(
+              start: code.source(word.start),
+              end: code.source(word.end),
+            ),
+          );
+        }
         // A substituted label is taken whole.
         return (
           nick: false,
@@ -622,13 +732,13 @@ mixin _TranscriptSelection on State<Log> {
         );
       }
     }
-    final word = _wordAt(body, point, length);
+    final word = _wordAt(body, point, length - base);
     if (word == null) return null;
     return (
       nick: false,
       range: TextRange(
-        start: _expand(row, word.start),
-        end: _expand(row, word.end),
+        start: _expand(row, parts, base + word.start),
+        end: _expand(row, parts, base + word.end),
       ),
     );
   }
@@ -690,14 +800,14 @@ mixin _TranscriptSelection on State<Log> {
     if (count == 1) return;
     // The nickname can be hit independently of a rendered body. A card
     // replaces the text and must never make that hidden text selectable.
-    if (count == 3 && _paragraph(_entries[position]!.body) == null) return;
+    if (count == 3 && _paragraphs(_entries[position]!).isEmpty) return;
     _word = word;
     _block = count == 3;
     _start(point);
   }
 
   void _up(PointerUpEvent event) {
-    if (!_panning && _anchor != null) _finish();
+    if (!_panning.value && _anchor != null) _finish();
   }
 
   void _mouseLink(Row row, MessageLink link) {
@@ -851,7 +961,7 @@ mixin _TranscriptSelection on State<Log> {
         dragStartBehavior: DragStartBehavior.down,
         onPanStart: (d) {
           _resetClick();
-          _panning = true;
+          _panning.value = true;
           if (_anchor == null) _start(d.globalPosition);
         },
         onPanUpdate: (d) {
@@ -860,7 +970,7 @@ mixin _TranscriptSelection on State<Log> {
         },
         onPanEnd: (_) => _finish(),
         onPanCancel: () {
-          if (_panning) _clearSelection();
+          if (_panning.value) _clearSelection();
         },
         onSecondaryTapUp: (d) => _copyMenu(d.globalPosition),
         child: child,
@@ -910,7 +1020,11 @@ class _Highlight extends CustomPainter {
     void highlight(RenderParagraph paragraph, int start, int end) {
       if (end <= start) return;
       final transform = paragraph.getTransformTo(parent);
-      final range = TextSelection(baseOffset: start, extentOffset: end);
+      final places = paragraph is BookParagraph ? paragraph.places : null;
+      final range = TextSelection(
+        baseOffset: places?.drawn(start, after: true) ?? start,
+        extentOffset: places?.drawn(end) ?? end,
+      );
       for (final box in paragraph.getBoxesForSelection(range)) {
         canvas.drawRect(
           MatrixUtils.transformRect(transform, box.toRect()),
@@ -919,25 +1033,68 @@ class _Highlight extends CustomPainter {
       }
     }
 
-    final body = _paragraph(span.nick ? entry.nick : entry.body);
-    if (body == null) return;
-    if (span.nick || insets.isEmpty) {
-      highlight(body, selection.start, selection.end);
+    if (span.nick) {
+      if (_paragraph(entry.nick) case final nick?) {
+        highlight(nick, selection.start, selection.end);
+      }
       return;
     }
+    final bodies = _paragraphs(entry).iterator;
+    var more = bodies.moveNext();
+    int? sizeOfText;
+    void prose(int start, int end) {
+      while (more && start < end) {
+        final (base, body) = bodies.current;
+        if (base >= end) break;
+        if (entry.paragraphs == null) {
+          highlight(body, start, end);
+          return;
+        }
+        final places = body is BookParagraph ? body.places : null;
+        final length = sizeOfText ??=
+            places?.plain.length ??
+            body.text.toPlainText(includeSemanticsLabels: false).length;
+        highlight(body, max(0, start - base), min(length, end - base));
+        if (base + length >= end) break;
+        more = bodies.moveNext();
+        sizeOfText = null;
+      }
+    }
+
     // Highlight the actual linked words, not the entire WidgetSpan.
     var at = 0;
     var removed = 0;
-    for (final _Inset(:start, :end, :link) in insets) {
+    for (final inset in insets) {
+      final _Inset(:start, :end, :link, :code) = inset;
       final words = _paragraph(entry.insets[start]);
       final length = end - start;
-      highlight(
-        body,
+      prose(
         max(at, selection.start) - removed,
         min(start, selection.end) - removed,
       );
-      if (words == null) {
+      if (code != null && !code.block) {
+        final base = start - removed;
+        prose(
+          base + code.display(selection.start),
+          base + code.display(selection.end),
+        );
+      } else if (words == null) {
         // Nothing is painted there.
+      } else if (code != null) {
+        final viewport = RenderAbstractViewport.of(words);
+        canvas.save();
+        canvas.clipRect(
+          MatrixUtils.transformRect(
+            viewport.getTransformTo(parent),
+            viewport.paintBounds,
+          ),
+        );
+        highlight(
+          words,
+          code.display(selection.start),
+          code.display(selection.end),
+        );
+        canvas.restore();
       } else if (link != null && channelAt(link) == null) {
         highlight(
           words,
@@ -947,13 +1104,9 @@ class _Highlight extends CustomPainter {
       } else if (selection.start < end && selection.end > start) {
         highlight(words, 0, words.text.toPlainText().length);
       }
-      removed += length - 1;
+      removed += length - inset.drawnLength;
       at = start + length;
     }
-    highlight(
-      body,
-      max(at, selection.start) - removed,
-      selection.end - removed,
-    );
+    prose(max(at, selection.start) - removed, selection.end - removed);
   }
 }

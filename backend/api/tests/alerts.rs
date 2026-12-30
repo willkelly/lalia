@@ -244,15 +244,15 @@ impl World {
         let to = self.chats[chat].clone();
         let mut answers_us = false;
         let answer = match way {
-            Way::Plain => do_send_post(from, to, action, text.clone(), None, vec![]),
+            Way::Plain => do_send_post(from, to, action, text.clone(), text.clone(), None, vec![]),
             Way::Answer(n) => {
                 answers_us = !self.posts[n].foreign;
                 let reply = Some(self.posts[n].id.clone());
-                do_send_post(from, to, action, text.clone(), reply, vec![])
+                do_send_post(from, to, action, text.clone(), text.clone(), reply, vec![])
             }
             Way::Poll => {
                 let choices = ["yes", "no"].map(String::from).into();
-                do_send_poll(from, to, action, text.clone(), choices, false)
+                do_send_poll(from, to, action, text.clone(), text.clone(), choices, false)
             }
         }
         .unwrap();
@@ -318,7 +318,7 @@ impl World {
         };
         let chat = self.chats[post.chat].clone();
         let (item, text) = (post.id.clone(), post.text.clone());
-        let answer = do_edit_post(self.mira, chat, action, item, text, None).unwrap();
+        let answer = do_edit_post(self.mira, chat, action, item, text.clone(), text, None).unwrap();
         assert_eq!(answer.refusal, None);
     }
 
@@ -612,7 +612,15 @@ mod attachments {
     ) -> FileKeyDto {
         let draft = choose_file(from, chat.into(), path.to_str().unwrap().into(), false);
         let files = looked(from, vec![draft.unwrap().unwrap()]).unwrap();
-        let sent = do_send_post(from, chat.into(), action, String::new(), None, files);
+        let sent = do_send_post(
+            from,
+            chat.into(),
+            action,
+            String::new(),
+            String::new(),
+            None,
+            files,
+        );
         FileKeyDto {
             chat_id_hex: chat.into(),
             feature: FeatureDto::Chat,
@@ -2068,11 +2076,13 @@ fn mentions_finish_the_open_list_through_plain_posts_and_other_peoples_replies()
             let to = (i > 20).then_some(reply);
             let from = if i % 2 == 1 { third } else { w.mira };
             let action = w.action();
+            let words = format!("post {i}");
             let send = do_send_post(
                 from,
                 w.chats[0].clone(),
                 action,
-                format!("post {i}"),
+                words.clone(),
+                words,
                 to,
                 vec![],
             );

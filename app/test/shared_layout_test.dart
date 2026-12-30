@@ -330,7 +330,10 @@ void main() {
       final theme = File(
         '${root.path}${Platform.pathSeparator}one.lalia-theme',
       );
-      final bytes = utf8.encode('\uFEFF{"name":"One","future":9e90}\r\n');
+      final bytes = utf8.encode(
+        '\uFEFF{"name":"One","future":9e90,'
+        '"text":{"edge":"ragged","hyphens":false,"lines":1.6,"width":72,"future":1}}\r\n',
+      );
       theme.writeAsBytesSync(bytes);
       store.dispatch(const OpenSettings());
       store.dispatch(const OpenAppearance());

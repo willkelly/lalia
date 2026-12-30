@@ -102,7 +102,17 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
     );
     // A folder is no file, and nothing waits after the refusal.
     choose_file(a, chat.clone(), sub("b"), false).unwrap_err();
-    let send = |files| do_send_post(a, chat.clone(), "x".into(), String::new(), None, files);
+    let send = |files| {
+        do_send_post(
+            a,
+            chat.clone(),
+            "x".into(),
+            String::new(),
+            String::new(),
+            None,
+            files,
+        )
+    };
     let number = || {
         let rows = session_node(a).unwrap().file_table().unwrap();
         let mut waiting = rows.iter().filter(|row| row.bytes == Bytes::Draft);
@@ -154,6 +164,7 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
         chat,
         "z".into(),
         String::new(),
+        String::new(),
         None,
         looked(a, vec![named]).unwrap(),
     );
@@ -192,6 +203,7 @@ fn a_file_goes_to_another_session_and_closing_leaves_nothing() {
         a,
         chat.clone(),
         "layout".into(),
+        String::new(),
         String::new(),
         None,
         looked(a, vec![draft]).unwrap(),

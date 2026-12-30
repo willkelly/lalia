@@ -273,7 +273,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       find.text(
-        '😺 @… (spoiler) #General `<@123>` @… @… @role',
+        '😺 @… (spoiler) #General <@123> @… @… @role',
         findRichText: true,
       ),
       findsOneWidget,
@@ -298,7 +298,7 @@ void main() {
     }
 
     check(
-      '😺 @A||B (spoiler) #General `<@123>` @Bea @someone @role',
+      '😺 @A||B (spoiler) #General <@123> @Bea @someone @role',
       ['@A||B', '123'],
       ['@Bea'],
     );

@@ -65,6 +65,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
             chat.clone(),
             op.into(),
             op.into(),
+            op.into(),
             None,
             looked(a, files).unwrap(),
         );

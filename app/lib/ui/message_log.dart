@@ -97,8 +97,11 @@ class Log extends StatefulWidget {
 class _LogEntry {
   final key = GlobalKey();
   final body = GlobalKey();
+  List<({int start, GlobalKey key})>? paragraphs;
   final nick = GlobalKey();
   final insets = <int, GlobalKey>{};
+  _CodePlaces? code;
+  List<BookCache>? books;
   final opacity = ValueNotifier<double>(0);
   late final attribution = Animation<double>.fromValueListenable(opacity);
   bool fadingNick = false;
@@ -306,6 +309,12 @@ class _LogState extends State<Log> with _TranscriptSelection {
   @override
   void didUpdateWidget(Log old) {
     super.didUpdateWidget(old);
+    if (old.chat != widget.chat || old.store != widget.store) {
+      for (final entry in _entries.values) {
+        entry.code = null;
+        entry.books = null;
+      }
+    }
     _settle();
   }
 
@@ -548,7 +557,10 @@ class _LogState extends State<Log> with _TranscriptSelection {
     _order = order;
     _index = index;
     _entries.removeWhere((row, entry) {
-      if (index.containsKey(row)) return false;
+      if (index[row] case final i?) {
+        if (entry.code?.text != rows[i].text) entry.code = null;
+        return false;
+      }
       if (_edge == entry) _edge = null;
       entry.opacity.dispose();
       return true;
@@ -592,6 +604,8 @@ class _LogState extends State<Log> with _TranscriptSelection {
       if ((was[row]! < _split) == (_index[row]! < split)) continue;
       final old = _entries[row]!;
       final next = _entries[row] = _LogEntry()
+        ..code = old.code
+        ..books = old.books
         ..opacity.value = old.opacity.value;
       if (_edge == old) _edge = next;
       if (_selectedName == old) _selectedName = next;

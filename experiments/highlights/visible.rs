@@ -49,12 +49,12 @@ fn mira() {
         let text = line.unwrap();
         let op = format!("turn-{n}");
         let answer = match text.as_str() {
-            "edit" => do_edit_post(id, chat(), op, item.clone(), "Tea?".into(), None),
-            "back" => do_edit_post(id, chat(), op, item.clone(), "Which film?".into(), None),
+            "edit" => do_edit_post(id, chat(), op, item.clone(), "Tea?".into(), "Tea?".into(), None),
+            "back" => do_edit_post(id, chat(), op, item.clone(), "Which film?".into(), "Which film?".into(), None),
             "delete" => do_withdraw_post(id, chat(), op, item.clone(), false),
             "react" => do_set_reaction(id, chat(), op, item.clone(), "👍".into(), true),
             _ => {
-                let sent = do_send_post(id, chat(), op, text, None, vec![]).unwrap();
+                let sent = do_send_post(id, chat(), op, text.clone(), text, None, vec![]).unwrap();
                 item = sent.item.clone().unwrap();
                 Ok(sent)
             }
@@ -533,6 +533,7 @@ fn exercise() {
         id,
         page.chat.clone(),
         "own".into(),
+        "my film".into(),
         "my film".into(),
         None,
         vec![],

@@ -274,6 +274,32 @@ class Appearance extends StatelessWidget {
             '${lookShortcut(defaultTargetPlatform)} — Use Lalia’s look. '
             'During a theme try, press once to go back, twice for Lalia’s look.',
           ),
+          const Divider(),
+          for (final choice in LineChoice.values) ...[
+            Text(switch (choice) {
+              LineChoice.straightEdge => 'Straight right edge',
+              LineChoice.hyphens => 'Hyphens',
+            }),
+            DropdownButton<(bool?,)>(
+              key: ValueKey(choice),
+              isExpanded: true,
+              itemHeight: null,
+              value: (s.channelPrefs.lines[choice],),
+              items: const [
+                DropdownMenuItem(
+                  value: (null,),
+                  child: Text('As the theme says'),
+                ),
+                DropdownMenuItem(value: (true,), child: Text('On')),
+                DropdownMenuItem(value: (false,), child: Text('Off')),
+              ],
+              onChanged: (v) {
+                if (v != null) {
+                  store.dispatch(SetLineChoice(dialog.scope, choice, v.$1));
+                }
+              },
+            ),
+          ],
         ],
       ),
     );

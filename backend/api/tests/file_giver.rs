@@ -276,6 +276,7 @@ fn post(
         chat.clone(),
         "x".into(),
         String::new(),
+        String::new(),
         None,
         looked(a, files).unwrap(),
     );
@@ -487,6 +488,7 @@ fn a_store_that_cannot_be_opened_says_so_and_is_tried_again() {
             chat.clone(),
             action.into(),
             String::new(),
+            String::new(),
             None,
             looked(session, vec![file]).unwrap(),
         )
@@ -571,6 +573,7 @@ fn sent_and_closed(dir: &Path) -> (u64, FileKeyDto) {
         a,
         chat.clone(),
         "x".into(),
+        String::new(),
         String::new(),
         None,
         looked(a, vec![file]).unwrap(),
@@ -710,6 +713,7 @@ fn a_broken_fetch_goes_on_from_the_bytes_of_its_own_chat() {
             chat.clone(),
             id,
             String::new(),
+            String::new(),
             None,
             looked(a, vec![file]).unwrap(),
         );
@@ -839,6 +843,7 @@ fn no_file_is_saved_where_the_mark_cannot_be_written() {
         session,
         chat.clone(),
         post.0,
+        post.1.clone(),
         post.1,
         None,
         looked(session, vec![file]).unwrap(),

@@ -395,6 +395,7 @@ Future<void> exercise(
       chatIdHex: chat,
       clientMsgId: client,
       text: client,
+      outsideCode: client,
       files: const [],
     );
     commits[chat]!.add((
@@ -532,6 +533,7 @@ void main() {
         chatIdHex: session.defaultChatIdHex,
         clientMsgId: 'before-watch',
         text: 'before',
+        outsideCode: 'before',
         files: const [],
       );
       await showWindows(
@@ -563,6 +565,7 @@ void main() {
         opId: 'edit',
         targetUiIdHex: saved.item!,
         text: 'after',
+        outsideCode: 'after',
       );
       expect(edit.refusal, isNull);
       final rename = await doRenameChannel(
@@ -606,6 +609,7 @@ void main() {
           chatIdHex: chat,
           clientMsgId: 'incoming',
           text: 'hello',
+          outsideCode: 'hello',
           files: const [],
         );
         expect(incoming.refusal, isNull);
@@ -763,6 +767,7 @@ void main() {
           chatIdHex: general,
           clientMsgId: 'post-${posts++}',
           text: 'post',
+          outsideCode: 'post',
           files: const [],
         );
         expect(post.refusal, isNull);

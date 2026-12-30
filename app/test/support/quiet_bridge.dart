@@ -315,6 +315,7 @@ class QuietBridge extends Fake implements RustLibApi {
     required String chatIdHex,
     required String clientMsgId,
     required String text,
+    required String outsideCode,
     String? replyToUiIdHex,
     required List<LookedFileDto> files,
   }) {

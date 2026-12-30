@@ -63,7 +63,15 @@ impl One {
         let file = choose_file(self.session, self.chat.clone(), path, false);
         let files = looked(self.session, vec![file.unwrap().unwrap()]).unwrap();
         let (chat, action) = (self.chat.clone(), name.to_owned());
-        let sent = do_send_post(self.session, chat, action, String::new(), None, files);
+        let sent = do_send_post(
+            self.session,
+            chat,
+            action,
+            String::new(),
+            String::new(),
+            None,
+            files,
+        );
         FileKeyDto {
             chat_id_hex: self.chat.clone(),
             feature: FeatureDto::Chat,

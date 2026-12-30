@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../core/english_patterns.dart' show hyphenationNotice;
 import 'theme.dart';
 
 // The commit is known in every app that others get.
@@ -16,6 +17,9 @@ const _source =
 /// These are local assets, not packages covered by that collector.
 void registerFontLicenses() {
   LicenseRegistry.addLicense(() async* {
+    yield const LicenseEntryWithLineBreaks([
+      'Hyphenation patterns',
+    ], hyphenationNotice);
     // The SDK's CC BY text does not include the font's own copyright.
     const icons = ['Material Icons'];
     yield const LicenseEntryWithLineBreaks(

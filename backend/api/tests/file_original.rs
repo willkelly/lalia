@@ -250,7 +250,15 @@ fn a_picture_and_its_original_change_places(tc: TestCase) {
                 let named = files.map(waiting_file).collect();
                 let id = format!("post {posts}");
                 let named = looked(a, named).unwrap();
-                let sent = do_send_post(a, chat.clone(), id, String::new(), None, named);
+                let sent = do_send_post(
+                    a,
+                    chat.clone(),
+                    id,
+                    String::new(),
+                    String::new(),
+                    None,
+                    named,
+                );
                 sent.unwrap();
                 let shown = read_window(a, &window).unwrap().rows.unwrap();
                 let post = shown[0].body.chat.as_ref().unwrap();
@@ -344,7 +352,15 @@ fn the_place_goes_along_only_if_somebody_says_so(tc: TestCase) {
     assert_eq!(waits.len(), photos.len());
     let named = waits.iter().cloned().map(waiting_file).collect();
     let named = looked(open.0, named).unwrap();
-    let sent = do_send_post(open.0, chat.clone(), "x".into(), String::new(), None, named);
+    let sent = do_send_post(
+        open.0,
+        chat.clone(),
+        "x".into(),
+        String::new(),
+        String::new(),
+        None,
+        named,
+    );
     let item = sent.unwrap().item.unwrap();
     std::fs::create_dir(path("saved")).unwrap();
     for (part, ((photo, original), said)) in photos.iter().zip(&waits).enumerate() {

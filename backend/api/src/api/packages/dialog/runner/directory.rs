@@ -770,11 +770,13 @@ mod tests {
         let drawing = pane.status(&access).unwrap();
         let destination = Target::Channel(chat).destination();
         for i in 0..50 {
+            let words = format!("Message {i}");
             let post = do_send_post(
                 other.session_id,
                 chat_id.clone(),
                 format!("post{i}"),
-                format!("Message {i}"),
+                words.clone(),
+                words,
                 None,
                 vec![],
             )

@@ -93,6 +93,7 @@ fn main() {
             session.default_chat_id_hex.clone(),
             "movie".into(),
             "Which film tonight?".into(),
+            "Which film tonight?".into(),
             None,
             vec![],
         )
@@ -128,7 +129,7 @@ fn main() {
         let chat = session.default_chat_id_hex.clone();
         let draft = choose_file(id, chat.clone(), source.to_str().unwrap().into(), false);
         let files = looked(id, vec![draft.unwrap().unwrap()]).unwrap();
-        let sent = do_send_post(id, chat.clone(), name.into(), String::new(), None, files);
+        let sent = do_send_post(id, chat.clone(), name.into(), String::new(), String::new(), None, files);
         let key = FileKeyDto {
             chat_id_hex: chat,
             feature: FeatureDto::Chat,

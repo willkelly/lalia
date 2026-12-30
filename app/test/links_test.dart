@@ -4,8 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart' hide text;
 import 'package:lalia/core/links.dart';
+import 'package:lalia/core/markup.dart';
 import 'package:lalia/core/protocol.dart';
-import 'package:lalia/core/spoilers.dart';
 import 'package:lalia/ui/calendar_time.dart';
 import 'package:lalia/ui/model.dart';
 
@@ -21,6 +21,7 @@ void main() {
         '<:x:18446744073709551616> <:bad-name:2> <::4> <t:0:G> <t:> '
         '<t:8640000000001> <t:-8640000000001:T> <t:9223372036854775808>';
     const code = '`<@1> <#7>` `` `<@!2>` `` ```dart\n<@3> <t:0:t> `\n```';
+    const words = '<@1> <#7>  `<@!2>`  <@3> <t:0:t> `';
     const text = '$bad $code <@4> <@!$last> <@&4> ||<@5>|| <@4> ||<@6>';
     expect(mentionedWriters(text), ['4', last, '5', '4', '6']);
     expect(mentionedWriters(text, hideSpoilers: true), ['4', last, '4']);
@@ -32,11 +33,11 @@ void main() {
     );
     expect(
       message.read(),
-      '$bad $code @Ada @someone @role ||@someone|| @Ada ||@someone',
+      '$bad $words @Ada @someone @role ||@someone|| @Ada ||@someone',
     );
     expect(
       message.read(hideSpoilers: true),
-      '$bad $code @Ada @someone @role (spoiler) @Ada (spoiler)',
+      '$bad $words @Ada @someone @role (spoiler) @Ada (spoiler)',
     );
     // Copying just the sign must retain the context of both delimiters.
     final at = text.indexOf('<@1>');
@@ -104,10 +105,14 @@ void main() {
       writers: const {'1': 'A|B|', '3': 'A|||B|'},
     );
     final copy = message.read(copying: true);
-    expect(copy, '@A|B∣||secret|| @A|B∣| @A|B∣ #one∣∣two∣| @A∣∣∣B∣');
+    expect(copy, text);
     expect(
-      withoutSpoilers(copy),
-      '@A|B∣(spoiler) @A|B∣| @A|B∣ #one∣∣two∣| @A∣∣∣B∣',
+      MessageText(copy).read(hideSpoilers: true),
+      '<@1>(spoiler) <@1>| <@1> <#2>| <@3>',
+    );
+    expect(
+      message.read(start: text.indexOf(' '), copying: true),
+      ' @A|B∣| @A|B∣ #one∣∣two∣| @A∣∣∣B∣',
     );
     expect(message.read(end: 4, copying: true), '@A|B∣');
   });

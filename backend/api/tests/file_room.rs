@@ -104,6 +104,7 @@ fn over_the_limit_the_oldest_goes_and_comes_back_when_asked_for() {
         chat.clone(),
         "x".into(),
         String::new(),
+        String::new(),
         None,
         looked(a, files.clone()).unwrap(),
     );

@@ -12,6 +12,7 @@ import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/rendering.dart'
     show
         MatrixUtils,
+        RenderAbstractViewport,
         RenderParagraph,
         RenderSliverList,
         RenderSliverPadding,
@@ -25,11 +26,12 @@ import 'package:flutter/services.dart';
 
 import '../core/frb/api/extension_window.dart' show ExtensionPhaseDto;
 import '../core/links.dart';
+import '../core/markup.dart';
 import '../core/note_desk.dart';
 import '../core/outside.dart';
 import '../core/protocol.dart';
-import '../core/spoilers.dart';
 import '../core/voice.dart' show JoinVoice;
+import 'book_text.dart';
 import 'calendar_time.dart';
 import 'desktop_files.dart';
 import 'extension_pane.dart';
@@ -68,7 +70,9 @@ import 'watch.dart' show PanelOpened;
 part 'composer.dart';
 part 'image_post.dart';
 part 'mention_box.dart';
+part 'message_code.dart';
 part 'message_log.dart';
+part 'message_prose.dart';
 part 'message_row.dart';
 part 'poll_view.dart';
 part 'transcript.dart';

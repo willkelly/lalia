@@ -397,6 +397,7 @@ fn main() {
             chat.clone(),
             format!("chat-{i}"),
             "Still here".into(),
+            "Still here".into(),
             None,
             vec![],
         )
@@ -666,6 +667,7 @@ fn cards(
             id,
             chat.into(),
             format!("post-{i}"),
+            "Still here".into(),
             "Still here".into(),
             None,
             vec![],

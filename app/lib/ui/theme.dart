@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
-/// Only ordinary message paragraphs use these settings, once book lines
-/// are available. A null width lets a paragraph fill the pane.
+/// Only ordinary message paragraphs use these settings. A null width
+/// lets a paragraph fill the pane.
 typedef ParagraphStyle = ({
   bool straight,
   bool hyphens,

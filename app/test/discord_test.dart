@@ -1454,7 +1454,7 @@ void main() {
         store.dispatch(
           _snapshot([
             for (var i = rev; i > 1; i--) _import(i),
-            _post,
+            {..._post, 'text': 'Hello `literal`'},
             {...native, if (edited) 'text': 'Changed'},
           ], rev: rev),
         );
@@ -1490,7 +1490,8 @@ void main() {
       await t.pumpAndSettle();
       await g.moveTo(t.getCenter(byId(_msg)));
       await g.up();
-      final expected = '${clock(1700000000000)} [Sam] Hello\n<Sam> Native';
+      final expected =
+          '${clock(1700000000000)} [Sam] Hello `literal`\n<Sam> Native';
       expect(primary, expected);
       push(3);
       await t.pumpAndSettle();

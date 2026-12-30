@@ -3,7 +3,7 @@ import 'dart:ui' show TextRange;
 import 'package:flutter/services.dart' show TextEditingValue;
 
 import '../core/devices.dart' show NetworkDevice;
-import '../core/links.dart' show codeRanges;
+import '../core/markup.dart' show outsideCode;
 import '../core/outside.dart' show outsideName;
 import '../core/protocol.dart'
     show HistoryIdentity, NetworkName, Row, Snapshot, singleLineChannelName;
@@ -101,12 +101,12 @@ class MentionNames {
         _word.matchAsPrefix(text, end) != null) {
       return null;
     }
-    // A name may itself contain @. Prefer the nearest eligible start that
-    // can complete, without walking the whole draft for every keystroke.
+    // A name may itself contain @. Prefer the nearest eligible start.
     for (var at = end - 1; at >= 0 && end - at - 1 <= _longest; at--) {
       if (text[at] != '@' || _at.matchAsPrefix(text, at) == null) continue;
       final node = _root.follow(text.substring(at + 1, end).runes);
       if (node != null) {
+        if (outsideCode(text)[at] != '@') return null;
         return (
           prefix: TextRange(start: at, end: end),
           names: node.names.toList(),
@@ -117,7 +117,7 @@ class MentionNames {
   }
 
   Iterable<TextRange> matches(String text, {bool onlyMe = false}) =>
-      _matches(text, onlyMe: onlyMe).map((m) => m.range);
+      _matches(outsideCode(text), onlyMe: onlyMe).map((m) => m.range);
 
   /// The longest spelling must still belong to a signed recipient. Only a
   /// call to me can stand in for a missing list, never an explicit empty one.
@@ -125,19 +125,12 @@ class MentionNames {
     if (row.outside != null || !row.text.contains('@')) return;
     final ids = row.mentionedMemberIds?.toSet();
     if (ids == null ? row.outgoing || !row.namesMe : ids.isEmpty) return;
-    final code = codeRanges(row.text).iterator;
-    var more = code.moveNext();
     for (final (:range, :mine) in _matches(
-      row.text,
+      outsideCode(row.text),
       ids: ids,
       onlyMe: ids == null,
     )) {
-      while (more && code.current.end <= range.start) {
-        more = code.moveNext();
-      }
-      if (!more || range.end <= code.current.start) {
-        yield (range: range, mine: mine && row.namesMe && !row.outgoing);
-      }
+      yield (range: range, mine: mine && row.namesMe && !row.outgoing);
     }
   }
 

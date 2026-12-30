@@ -71,6 +71,7 @@ impl Person {
             self.id,
             chat,
             text.clone(),
+            text.clone(),
             text,
             reply_to,
             vec![],
@@ -89,6 +90,7 @@ impl Person {
         saved(do_send_post(
             self.id,
             chat.to_owned(),
+            text.clone(),
             text.clone(),
             text,
             None,
@@ -296,7 +298,15 @@ pub fn write(root: &Path) {
     let typo = ada.post(&general, "How are yuo?", None);
     bo.sees("How are yuo?", any);
     let (chat, text) = (general.clone(), String::from("How are you?"));
-    saved(do_edit_post(ada.id, chat, "edit".into(), typo, text, None));
+    saved(do_edit_post(
+        ada.id,
+        chat,
+        "edit".into(),
+        typo,
+        text.clone(),
+        text,
+        None,
+    ));
     for (person, item, emoji) in [(&*ada, &answer, "👍"), (&*bo, &hello, "🎉")] {
         let (chat, op) = (general.clone(), format!("react {emoji}"));
         saved(do_set_reaction(

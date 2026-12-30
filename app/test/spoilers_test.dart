@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/links.dart';
-import 'package:lalia/core/spoilers.dart';
+import 'package:lalia/core/markup.dart';
 
 void main() {
   // What the chat covers, and what a notification or a quote says.
@@ -22,7 +22,7 @@ void main() {
       expect([
         for (final s in spoilers(text)) text.substring(s.start, s.end),
       ], covered);
-      expect(withoutSpoilers(text), elsewhere);
+      expect(MessageText(text).read(hideSpoilers: true), elsewhere);
     });
   }
 

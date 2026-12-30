@@ -40,7 +40,16 @@ fn mentions_close_and_a_new_frame_cancel_pending_answers() {
     let busy = rt.mentions.lock().unwrap();
     let stale = begin(3);
     let chat = session.default_chat_id_hex;
-    do_send_post(sid, chat, "x".into(), "new post".into(), None, vec![]).unwrap();
+    do_send_post(
+        sid,
+        chat,
+        "x".into(),
+        "new post".into(),
+        "new post".into(),
+        None,
+        vec![],
+    )
+    .unwrap();
     drop(busy);
     assert!(runtime().block_on(stale).unwrap().is_none());
     let fresh = list_mentions(sid, revision(), 4, None, true);
@@ -60,7 +69,16 @@ fn a_search_comes_in_answers() {
     let chat = session.default_chat_id_hex;
     for i in 0..120 {
         let (post, text) = (format!("post-{i}"), format!("Nr {i}: \u{1f600} CAF\u{c9}"));
-        do_send_post(sid, chat.clone(), post, text, None, Vec::new()).unwrap();
+        do_send_post(
+            sid,
+            chat.clone(),
+            post,
+            text.clone(),
+            text,
+            None,
+            Vec::new(),
+        )
+        .unwrap();
     }
     let last_number = Cell::new(0);
     let ask = |words: &str, chats: &[&String], more| {
@@ -124,6 +142,7 @@ fn a_search_comes_in_answers() {
             chat.clone(),
             item.clone(),
             item.clone(),
+            text.into(),
             text.into(),
             None,
         )
@@ -194,7 +213,15 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
         let frame = runtime().block_on(next_frame(sid, last)).unwrap().unwrap();
         assert_eq!(frame.show_number, old);
         let (post, text) = (format!("post-{i}"), format!("text-{i}"));
-        let saved = do_send_post(sid, chat.clone(), post, text.clone(), None, Vec::new());
+        let saved = do_send_post(
+            sid,
+            chat.clone(),
+            post,
+            text.clone(),
+            text.clone(),
+            None,
+            Vec::new(),
+        );
         request(old + 1, 60 + (i % 2) as u32);
         let frame = runtime()
             .block_on(next_frame(sid, frame.number))
@@ -222,7 +249,16 @@ fn w1_queued_commit_and_show_before_next_frame_never_stale() {
         s.spawn(move || {
             for i in 48..400 {
                 let (post, text) = (format!("post-{i}"), format!("text-{i}"));
-                do_send_post(sid, chat.clone(), post, text, None, Vec::new()).unwrap();
+                do_send_post(
+                    sid,
+                    chat.clone(),
+                    post,
+                    text.clone(),
+                    text,
+                    None,
+                    Vec::new(),
+                )
+                .unwrap();
             }
         });
         while observe::rows(&app.next().unwrap().windows[0])
@@ -260,6 +296,7 @@ fn an_opened_chat_is_prepared_before_the_others() {
             sid,
             chat.clone(),
             format!("{chat} {n}"),
+            "x".into(),
             "x".into(),
             None,
             vec![],
@@ -346,10 +383,18 @@ fn each_subtitle_opening_keeps_only_its_own_selection() {
             .unwrap()
             .unwrap();
         let files = looked(sid, vec![file]).unwrap();
-        do_send_post(sid, chat.clone(), name.into(), name.into(), None, files)
-            .unwrap()
-            .item
-            .unwrap()
+        do_send_post(
+            sid,
+            chat.clone(),
+            name.into(),
+            name.into(),
+            name.into(),
+            None,
+            files,
+        )
+        .unwrap()
+        .item
+        .unwrap()
     };
     let item = post("one.mkv", b"film");
     let words = b"1\n00:00:01,000 --> 00:00:02,000\nShared\n";
@@ -476,7 +521,17 @@ fn a_session_whose_node_has_ended_answers_every_call() {
     let session = create_profile(path(), "one".into(), true).unwrap();
     let sid = session.session_id;
     let chat = session.default_chat_id_hex;
-    let send = |name: &str| do_send_post(sid, chat.clone(), name.into(), name.into(), None, vec![]);
+    let send = |name: &str| {
+        do_send_post(
+            sid,
+            chat.clone(),
+            name.into(),
+            name.into(),
+            name.into(),
+            None,
+            vec![],
+        )
+    };
     let item = send("saved").unwrap().item.unwrap();
     // Two single-pixel frames, black and white, repeating. Leave the
     // decoder open across the end of the node.
@@ -626,7 +681,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         ),
         (
             "do_edit_post",
-            said(do_edit_post(sid, c(), op(), item(), text(), None)),
+            said(do_edit_post(sid, c(), op(), item(), text(), text(), None)),
         ),
         (
             "do_withdraw_post",
@@ -642,6 +697,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
                 sid,
                 c(),
                 op(),
+                text(),
                 text(),
                 vec!["yes".into(), "no".into()],
                 false,
@@ -952,6 +1008,7 @@ fn a_session_whose_node_has_ended_answers_every_call() {
         chat.clone(),
         "late".into(),
         "late".into(),
+        "late".into(),
         None,
         vec![],
     )
@@ -976,6 +1033,7 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
     let parent = do_send_post(
         session.session_id,
         chat.clone(),
+        "p".into(),
         "p".into(),
         "p".into(),
         None,
@@ -1020,12 +1078,14 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
         let on = done.item_hex.clone();
         match &*op {
             "" => {}
-            "change" => drop(do_edit_post(id, chat.clone(), op.clone(), on, text, None).unwrap()),
+            "change" => drop(
+                do_edit_post(id, chat.clone(), op.clone(), on, text.clone(), text, None).unwrap(),
+            ),
             _ => {
                 let on = Some(on).filter(|on| !on.is_empty());
                 let waits = done.files.iter().map(|_| file.clone()).collect();
                 let files = looked(id, waits).unwrap();
-                do_send_post(id, chat.clone(), op.clone(), text, on, files).unwrap();
+                do_send_post(id, chat.clone(), op.clone(), text.clone(), text, on, files).unwrap();
             }
         }
         left.retain(|action| action.is_empty() || *action != op);
@@ -1053,6 +1113,7 @@ fn a_saved_draft_lives_until_its_own_message_is_saved() {
         id,
         chat.clone(),
         "new".into(),
+        text.clone(),
         text,
         Some(parent),
         Vec::new(),
@@ -1089,6 +1150,7 @@ fn a_row_without_a_readable_body_is_damaged_at_its_place() {
         id,
         chat.clone(),
         "post".into(),
+        "text".into(),
         "text".into(),
         None,
         Vec::new(),

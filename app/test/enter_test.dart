@@ -49,6 +49,42 @@ void main() {
   }
 
   testWidgets(
+    'Enter makes a line in code and sends after the fence',
+    (t) async {
+      final store = await pumpApp(t);
+      const first = '```dart';
+      const code = '$first\n\tprint(42);';
+      const whole = '$code\n```';
+      for (final text in [first, code, whole]) {
+        t.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(
+              offset: text == whole ? code.length : text.length,
+            ),
+          ),
+        );
+        await unhandled(LogicalKeyboardKey.enter);
+        expect(sent(store), isEmpty);
+      }
+      t.testTextInput.updateEditingValue(
+        TextEditingValue(
+          text: whole,
+          selection: TextSelection.collapsed(offset: whole.length),
+        ),
+      );
+      await t.sendKeyEvent(LogicalKeyboardKey.enter);
+      await t.pumpAndSettle();
+      expect(sent(store), [whole]);
+    },
+    variant: TargetPlatformVariant({
+      TargetPlatform.linux,
+      TargetPlatform.windows,
+      TargetPlatform.macOS,
+    }),
+  );
+
+  testWidgets(
     'Option and AltGr leave a reversed selection to the platform',
     (t) async {
       final store = await pumpApp(t);

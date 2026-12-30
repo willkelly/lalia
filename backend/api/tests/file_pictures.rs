@@ -92,6 +92,7 @@ fn a_failed_inventory_keeps_the_picture_and_text_until_send() {
             chat.clone(),
             draft.action_id.clone(),
             draft.text.clone(),
+            draft.text.clone(),
             None,
             looked(a, vec![picture.clone()]).unwrap(),
         )
@@ -197,7 +198,15 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
     }
 
     let named = looked(a, vec![photo.clone(), film]).unwrap();
-    let sent = do_send_post(a, chat.clone(), "x".into(), String::new(), None, named);
+    let sent = do_send_post(
+        a,
+        chat.clone(),
+        "x".into(),
+        String::new(),
+        String::new(),
+        None,
+        named,
+    );
     let item = sent.unwrap().item.unwrap();
     // Another device draws the box from the message alone, and has no pixels
     // before it has asked for them.
@@ -243,6 +252,7 @@ fn a_picture_arrives_with_its_shape_and_without_its_place() {
         a,
         chat.clone(),
         "z".into(),
+        String::new(),
         String::new(),
         None,
         looked(a, vec![paste.clone()]).unwrap(),
@@ -295,6 +305,7 @@ fn a_picture_of_a_chat_that_was_left_stays_closed() {
         a,
         chat.clone(),
         "x".into(),
+        String::new(),
         String::new(),
         None,
         looked(a, vec![picture]).unwrap(),

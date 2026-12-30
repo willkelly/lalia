@@ -458,13 +458,17 @@ impl World {
         };
         let ask = ask.clone();
         move || match ask {
-            Ask::Post(text, reply) => do_send_post(id, chat, action, text, reply, Vec::new()),
-            Ask::Edit(item, text, seen) => do_edit_post(id, chat, action, item, text, Some(seen)),
+            Ask::Post(text, reply) => {
+                do_send_post(id, chat, action, text.clone(), text, reply, Vec::new())
+            }
+            Ask::Edit(item, text, seen) => {
+                do_edit_post(id, chat, action, item, text.clone(), text, Some(seen))
+            }
             Ask::Withdraw(item) => do_withdraw_post(id, chat, action, item, false),
             Ask::React(item, on) => do_set_reaction(id, chat, action, item, "🔥".into(), on),
             Ask::Poll(text, several) => {
                 let choices = ["a", "b", "c"].map(String::from).into();
-                do_send_poll(id, chat, action, text, choices, several)
+                do_send_poll(id, chat, action, text.clone(), text, choices, several)
             }
             Ask::Vote(item, choices) => do_vote(id, chat, action, item, choices),
             Ask::Close(item, on) => do_close_poll(id, chat, action, item, on),

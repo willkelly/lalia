@@ -67,6 +67,7 @@ class Store extends ChangeNotifier {
     this.player,
     this.filmLog,
     SessionDrafts? drafts,
+    NodeChoices? openingChoices,
     TalkPortal? talkPortal,
   }) : klipy = klipy ?? Klipy.fromEnvironment(),
        _displayOnly = false,
@@ -78,6 +79,12 @@ class Store extends ChangeNotifier {
        ),
        now = clock ?? _monotonic() {
     _portal = talkPortal;
+    _openingChoices = openingChoices;
+    if (openingChoices?.openingTheme(core) case final theme?) {
+      // All the other preferences wait for the first history as usual.
+      _state.channelPrefs = ChannelPreferences(theme: theme);
+      _theme.value = theme;
+    }
     final storage = drafts ?? draftsFor(core);
     _drafts = storage == null ? null : _DraftQueue(this, storage);
     _born = now();
@@ -411,6 +418,7 @@ class Store extends ChangeNotifier {
   final paneAnchors = <String, PaneAnchor>{};
 
   _ChannelHistory? _channelHistory;
+  NodeChoices? _openingChoices;
   Future<void>? _channelIO;
   String? get channelError => _state.channelError;
   final _theme = ValueNotifier<SharedTheme?>(null);
@@ -462,6 +470,8 @@ class Store extends ChangeNotifier {
 
   void _channelPreferences(UiState previous, UiEvent event) {
     final chat = _state.keptChat;
+    final opening = _openingChoices;
+    _openingChoices = null;
     if (_state.core.recoveryHold) {
       // The recovery reader permits draft checkpoints only. In particular,
       // browsing a restored chat must not persist a new channel selection.
@@ -471,7 +481,7 @@ class Store extends ChangeNotifier {
     if (!previous.baseline || previous.channelScope != _state.channelScope) {
       _channelHistory = switch (core) {
         final DraftStore node => _ChannelHistory(
-          NodeChoices(node),
+          opening ?? NodeChoices(node),
           _state.channelScope,
         ),
         LocalCore(stateFile: final path?) => _ChannelHistory(
@@ -508,6 +518,8 @@ class Store extends ChangeNotifier {
     } else if (event is SetChatFont &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingFont = event.variableWidth;
+    } else if (event is SetLineChoice && event.scope == _state.channelScope) {
+      _channelHistory?.pendingLines[event.choice] = event.value;
     } else if (event is NoLongerAdminRead &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingAdmin = false;
@@ -1954,6 +1966,7 @@ class _ChannelHistory {
   (SavedWindow?,)? pendingWindow;
   (SharedTheme?, String?)? pendingTheme;
   bool? pendingFont;
+  final pendingLines = <LineChoice, bool?>{};
   bool? pendingMedia;
   int? pendingVolume;
   String? pendingLanguage;
@@ -1973,6 +1986,7 @@ class _ChannelHistory {
       pendingTheme != null ||
       pendingChat != null ||
       pendingFont != null ||
+      pendingLines.isNotEmpty ||
       pendingMedia != null ||
       pendingVolume != null ||
       pendingLanguage != null ||
@@ -2028,6 +2042,8 @@ class _ChannelHistory {
     pendingChat = null;
     final font = pendingFont;
     pendingFont = null;
+    final lines = Map.of(pendingLines);
+    pendingLines.clear();
     final media = pendingMedia;
     pendingMedia = null;
     final volume = pendingVolume;
@@ -2065,6 +2081,7 @@ class _ChannelHistory {
         theme != null ||
         chat != null && chat != loaded.lastChat ||
         font != null && font != loaded.variableWidth ||
+        lines.isNotEmpty ||
         media != null && media != loaded.externalMedia ||
         volume != null && volume != loaded.filmVolume ||
         language != null && language != loaded.filmSound ||
@@ -2077,6 +2094,7 @@ class _ChannelHistory {
         talk != null && talk != loaded.talk ||
         mark != null) {
       choices = choices
+          .withLines(lines)
           .switched(effects)
           .copyWith(
             window: window,

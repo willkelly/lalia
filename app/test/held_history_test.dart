@@ -72,6 +72,7 @@ class _SlowDisks extends QuietBridge {
     required String opId,
     required String targetUiIdHex,
     required String text,
+    required String outsideCode,
     String? baseFpHex,
   }) async {
     edits.add((chatIdHex, targetUiIdHex, text));
@@ -169,6 +170,7 @@ class _SlowDisks extends QuietBridge {
     required String chatIdHex,
     required String clientMsgId,
     required String text,
+    required String outsideCode,
     String? replyToUiIdHex,
     required List<LookedFileDto> files,
   }) async {
@@ -205,6 +207,7 @@ class _SlowDisks extends QuietBridge {
     required String chatIdHex,
     required String clientMsgId,
     required String question,
+    required String outsideCode,
     required List<String> choices,
     required bool several,
   }) async {
@@ -521,7 +524,7 @@ Future<void> _history(
       expect(
         [
           for (final t in tester.widgetList<Text>(
-            find.byType(Text, skipOffstage: false),
+            find.bySubtype<Text>(skipOffstage: false),
           ))
             if (t.data case final String line
                 when line.startsWith('Waiting for the disk with ') ||
