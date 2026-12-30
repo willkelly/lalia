@@ -119,6 +119,12 @@ jobs:
           rustup toolchain install "$RUST" --profile minimal
           rustup default "$RUST"
           rustc -vV
+      - &windows-symbols
+        name: Keep symbols for the Windows pack, including the static voice engine
+        if: runner.os == 'Windows'
+        run: |
+          echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
+          echo "LALIA_WINDOWS_SYMBOLS=$(cygpath -m "$PWD/out/symbols")" >> "$GITHUB_ENV"
       # Only so that our own build of the release can be compared with this one.
       - name: Say which release this is
         if: inputs.release != ''
@@ -193,6 +199,28 @@ jobs:
         run: python3 tool/desktop-pack-test.py Archive.test_a_library_for_a_newer_macos_is_refused
       - name: Pack
         run: python3 tool/desktop-pack.py ${{ matrix.system }} out
+      - &match-symbols
+        name: Keep the pack's checksum with its symbols before building another window
+        if: runner.os == 'Windows'
+        run: |
+          cp target/release/lalia_api.pdb out/lalia-windows*.zip.sha256 out/symbols/
+          cd out/symbols
+          test -s lalia.pdb
+          test -s lalia_api.pdb
+          if [[ -f lalia-windows-films.zip.sha256 ]]; then
+            test -s lalia_player.pdb
+            test -s lalia_subtitles.pdb
+          fi
+          echo "$GITHUB_SHA" > commit.txt
+          sha256sum *.pdb > symbols.sha256
+      - &upload-symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: symbols-windows${{ inputs.windows_voice && '-films' || '' }}
+          path: out/symbols
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lalia-${{ matrix.system }}
@@ -284,6 +312,7 @@ jobs:
       - name: Install Flutter on Windows
         run: *windows-flutter
       - *check-tools
+      - *windows-symbols
       - name: Build the Rust library and profile tool
         run: cargo build --release --locked -p lalia-api --lib --bins $FEATURES,windows-films
       - name: Build the player DLL and check all six films with the pinned GStreamer SDK
@@ -318,6 +347,8 @@ jobs:
           bash ../tool/parts/film-clock.sh
       - name: Pack the trial, check sharing and voice, play six films with the unpacked DLL
         run: python3 tool/desktop-pack.py windows-films out
+      - *match-symbols
+      - *upload-symbols
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lalia-windows-films

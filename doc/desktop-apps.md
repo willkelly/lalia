@@ -11,6 +11,13 @@ start, each copy pastes a file and the other one downloads it. Pictures and logs
 kept for a week as the artifact `check-…`, also when the check fails. No relay
 is contacted.
 
+Each Windows pack also has a separate `symbols-windows` or
+`symbols-windows-films` artifact for seven days. Save it by the SHA-256 of
+the ZIP in the artifact's checksum file. Keep it out of the public release.
+The trial's `lalia.pdb` includes voice, which is linked into `lalia.exe`.
+Anyone signed in can download artifacts of a public run. The PDBs can
+contain source paths on the build machine, including the runner's home.
+
 | | Built on | Needs | Left out |
 | --- | --- | --- | --- |
 | Linux | Ubuntu 22.04 | glibc 2.35, GTK 3, OpenGL, libpulse. PipeWire to share a screen | nothing |

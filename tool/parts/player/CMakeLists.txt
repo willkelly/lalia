@@ -63,6 +63,9 @@ if(LALIA_WINDOWS_FILMS)
   target_link_libraries(film_sdk INTERFACE PkgConfig::GST PkgConfig::FILM)
   include("${player}/subtitles.cmake")
   lalia_subtitles(lalia_player film_sdk)
+  include("${player}/../windows/symbols.cmake")
+  lalia_symbols(lalia_player rubberband)
+  lalia_symbols(lalia_subtitles subtitle_drawing ass unibreak)
 
   # Exercise the exported functions and feed with the bus on the EXE side.
   add_executable(player_dll_check dll_check.cc "${runner}/media_bus.cc")

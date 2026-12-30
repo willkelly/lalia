@@ -95,6 +95,9 @@ if(LALIA_WINDOWS_FILMS)
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_WINDOWS_FILMS)
 endif()
 
+include(../symbols.cmake)
+lalia_symbols(${BINARY_NAME} notifications voice_worker apm)
+
 # Only the settings test loads the core, to create a private directory.
 # No Flutter engine or device code.
 if(EXISTS "${voice_headers}/line.h")
