@@ -1508,6 +1508,7 @@ impl Node {
         if let Some(own) = self.folders.view().own.get_mut(key) {
             own.unsent = unsent;
         }
+        self.folders.has_noted_unsent();
     }
 
     /// The chat could not be written when the last look ended.

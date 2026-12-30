@@ -102,6 +102,22 @@ fn a_word_that_nobody_says_is_waited_for_in_vain() {
     assert!(why.contains("jobs"), "does not say what is owed: {why}");
 }
 
+/// Also if the verdict comes in the middle of a step, after the wait has
+/// looked for it and before the test as a whole does.
+#[test]
+fn the_wait_inside_says_what_it_lacks() {
+    let why = fails(FAST, async |_node| {
+        let missing = || "nobody says it".into();
+        let word = worker::waits_or("a word", missing, pending::<()>());
+        tokio::join!(word, async { worker::give_up() });
+    });
+    assert!(
+        why.starts_with("WAITS IN VAIN: waits for a word ("),
+        "{why}"
+    );
+    assert!(why.contains("nobody says it"), "{why}");
+}
+
 #[test]
 fn changes_without_end_are_named() {
     let why = fails(Duration::from_millis(10), async |node| {

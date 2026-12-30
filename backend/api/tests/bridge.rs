@@ -5,6 +5,10 @@ use lalia_api::api::*;
 use lalia_node::origin::{Answers, Changing, File, FileCopy, Fixed, Origin};
 use lalia_node::{AudienceId, DeviceId, MemberId, SignedEnvelope};
 
+#[cfg(unix)]
+#[path = "support/player.rs"]
+mod player;
+
 #[path = "support/mentions.rs"]
 mod mentions;
 
@@ -1856,10 +1860,32 @@ fn files_by_edits(in_page: bool) {
     assert_eq!(finds("jpg 1"), both_found);
     react(&mut app, &item, "🎉");
 
+    #[cfg(unix)]
+    let (id, mut playing) = {
+        let key = FileKeyDto {
+            chat_id_hex: chat.clone(),
+            feature: FeatureDto::Chat,
+            item: item.clone(),
+            part: 0,
+        };
+        let id = do_prepare_film(person.session_id, key).unwrap();
+        let opened = block_on(do_film(person.session_id, id)).unwrap();
+        assert_eq!(opened.outcome, FilmOutcomeDto::Ready);
+        let mut playing = player::take(person.session_id, id).unwrap();
+        assert_eq!(player::read(&mut playing, 0, 1).unwrap(), &FILE[..1]);
+        (id, playing)
+    };
+
     // The first is taken out on Discord, so the second moves to its place.
     write("moved", &both[1..], None).unwrap();
     let two = vec![SECOND.to_owned()];
     assert_eq!(shows(&mut app, "moved"), (item.clone(), two, 0));
+    #[cfg(unix)]
+    {
+        player::read(&mut playing, 0, 1).unwrap_err();
+        drop(playing);
+        assert!(block_on(do_film_gone(person.session_id, id)).unwrap());
+    }
     assert_eq!(finds("jpg"), [hit("jpg", SECOND)]);
     let file = get(&mut app, &item, 0, SECOND, second);
     assert_eq!((file.width, file.height), (Some(30), Some(20)));

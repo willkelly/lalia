@@ -912,7 +912,7 @@ class _MessageLineState extends State<MessageLine> {
                       _chat.copyWith(
                         fontSize: _logFontSize,
                         color: opens ? look.aqua : look.dim,
-                        decoration: opens ? TextDecoration.underline : null,
+                        fontWeight: opens ? FontWeight.w600 : null,
                       ),
                     ),
                   ),

@@ -290,6 +290,7 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
         assert!(take(a, old).is_none());
         drop_film(a, old);
         assert!(waits(film.as_mut()));
+        let late = do_prepare_film(a, key(&item)).unwrap();
         do_cancel_file(a, key(&item)).unwrap();
         assert_eq!(
             ends(&run, "a click on Play", film).unwrap(),
@@ -299,6 +300,9 @@ fn a_film_goes_to_one_player_and_every_wait_for_it_ends() {
             },
             "Cancel wins"
         );
+        let answer = ends(&run, "Play claimed after Cancel", do_film(a, late)).unwrap();
+        assert_eq!(answer.outcome, FilmOutcomeDto::Stopped);
+        assert!(answer.film.is_none());
     }
     // Without a player, and without the bytes.
     let film = FilmIdDto {

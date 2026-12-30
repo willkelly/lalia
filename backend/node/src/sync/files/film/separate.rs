@@ -16,7 +16,7 @@ use lalia_proto::files::{ListedFile, clean_name};
 use lalia_proto::ids::BlobHash;
 use lalia_proto::sync_gate::FeatureLabel;
 
-use super::{Node, Own};
+use super::{Node, Opening, Own};
 use crate::film::subtitles::{
     Choice, Dvd, Error, FILE, Format, Index, Place, SUB, Text, beside, read_text,
 };
@@ -123,9 +123,10 @@ struct Part {
     source: Source,
 }
 
+#[derive(Clone)]
 pub struct DvdIndex {
     file: SubtitleFile,
-    source: ReadFrom,
+    source: Arc<ReadFrom>,
     index: Arc<Index>,
 }
 
@@ -363,18 +364,41 @@ impl Node {
             .collect())
     }
 
+    /// Take the watch at the choice, before the caller starts a task. For
+    /// a path without a hash there is no file key until the list arrives.
+    fn choose_subtitles(&self, part: &Part) -> Option<Opening> {
+        match &part.source {
+            Source::Attachment(key, _) => Some(self.files.open_subtitles(key)),
+            Source::Folder(share, _, Some(hash), _) => {
+                let key = folder_film(share.0, &share.1, *hash);
+                Some(self.files.open_subtitles(&key))
+            }
+            Source::Folder(_, _, None, _) | Source::Own(..) | Source::Local(..) => None,
+        }
+    }
+
     /// None if the source was withdrawn. Dropping the future ends just this
     /// use. The choice and its bytes can outlive the player that showed it.
-    pub async fn read_subtitles(
+    pub fn read_subtitles<F: Fn(FileState)>(
         self: &Arc<Self>,
         choice: &SubtitleFile,
+        status: F,
+    ) -> impl Future<Output = Result<Option<Text>, Error>> + use<F> {
+        let open = self.choose_subtitles(&choice.first);
+        self.clone().read_text_file(choice.clone(), open, status)
+    }
+
+    async fn read_text_file(
+        self: Arc<Self>,
+        choice: SubtitleFile,
+        open: Option<Opening>,
         status: impl Fn(FileState),
     ) -> Result<Option<Text>, Error> {
         if choice.first.size > FILE as u64 {
             return Err(Error::TooLarge);
         }
         let Some((source, bytes)) = self
-            .subtitle_bytes(&choice.first, status)
+            .subtitle_bytes(&choice.first, open, status)
             .await
             .map_err(|_| Error::Unreadable)?
         else {
@@ -390,9 +414,19 @@ impl Node {
         text.map(Some)
     }
 
-    pub async fn subtitle_index(
+    pub fn subtitle_index<F: Fn(FileState)>(
         self: &Arc<Self>,
         file: SubtitleFile,
+        status: F,
+    ) -> impl Future<Output = Result<Option<DvdIndex>, Error>> + use<F> {
+        let open = self.choose_subtitles(&file.first);
+        self.clone().read_index(file, open, status)
+    }
+
+    async fn read_index(
+        self: Arc<Self>,
+        file: SubtitleFile,
+        open: Option<Opening>,
         status: impl Fn(FileState),
     ) -> Result<Option<DvdIndex>, Error> {
         let sub = file.pictures.as_ref().ok_or(Error::Unreadable)?;
@@ -400,7 +434,7 @@ impl Node {
             return Err(Error::TooLarge);
         }
         let Some((source, bytes)) = self
-            .subtitle_bytes(&file.first, status)
+            .subtitle_bytes(&file.first, open, status)
             .await
             .map_err(|_| Error::Unreadable)?
         else {
@@ -415,14 +449,28 @@ impl Node {
         }
         Ok(Some(DvdIndex {
             file,
-            source,
+            source: Arc::new(source),
             index: Arc::new(index),
         }))
     }
 
-    pub async fn subtitle_pictures(
+    pub fn subtitle_pictures<F: Fn(FileState)>(
         self: &Arc<Self>,
         pair: &DvdIndex,
+        status: F,
+    ) -> impl Future<Output = Result<Option<Dvd>, Error>> + use<F> {
+        let open = pair
+            .file
+            .pictures
+            .as_ref()
+            .and_then(|p| self.choose_subtitles(p));
+        self.clone().read_pictures(pair.clone(), open, status)
+    }
+
+    async fn read_pictures(
+        self: Arc<Self>,
+        pair: DvdIndex,
+        open: Option<Opening>,
         status: impl Fn(FileState),
     ) -> Result<Option<Dvd>, Error> {
         let part = pair.file.pictures.as_ref().ok_or(Error::Unreadable)?;
@@ -440,7 +488,7 @@ impl Node {
         };
         let read = tokio::select! {
             result = gone => return result,
-            result = self.subtitle_bytes(part, status) => result.map_err(|_| Error::Unreadable)?,
+            result = self.subtitle_bytes(part, open, status) => result.map_err(|_| Error::Unreadable)?,
         };
         let Some((source, bytes)) = read else {
             return Ok(None);
@@ -560,6 +608,7 @@ impl Node {
     async fn subtitle_bytes(
         self: &Arc<Self>,
         choice: &Part,
+        mut open: Option<Opening>,
         status: impl Fn(FileState),
     ) -> Result<Option<(ReadFrom, bytes::Bytes)>> {
         let size = choice.size;
@@ -604,6 +653,8 @@ impl Node {
                     }
                     match self.wait_for_file(share.clone(), path.clone()).await? {
                         Waited::Ready(hash) => {
+                            let key = folder_film(share.0, &share.1, hash);
+                            open = Some(self.files.open_subtitles(&key));
                             // Before the first hash we have only the original
                             // path, length and date. Bind that entry once.
                             let Some(list) = self.subtitle_list(share).await? else {
@@ -629,7 +680,7 @@ impl Node {
         };
         // The writer can still run after this future is dropped. Keep its
         // watch alive until the writer has finished marking the row.
-        let open = self.files.open_subtitles(&key);
+        let open = open.context("no watch on a subtitle file")?;
         let mut changed = self.watch_files();
         loop {
             changed.borrow_and_update();
@@ -637,7 +688,10 @@ impl Node {
             let folders = self.folders.clone();
             let asked = self
                 .save_input(move |s| {
-                    let key = &writing.key;
+                    if writing.cancelled(&s.files) {
+                        return Ok(Some(Asked::NotFound));
+                    }
+                    let key = &writing.film.key;
                     if let Some((share, _)) = film_of(key) {
                         let files = match current(s, &folders, &(key.chat, share.to_vec()))? {
                             List::Pending => return Ok(None),
@@ -670,7 +724,7 @@ impl Node {
         self.try_files_again().await?;
         loop {
             changed.borrow_and_update();
-            if !self.subtitle_current(&key, choice).await? {
+            if open.cancelled(&self.files) || !self.subtitle_current(&key, choice).await? {
                 return Ok(None);
             }
             let Some(row) = self.film_row(&key).await? else {
@@ -683,7 +737,7 @@ impl Node {
                 return Ok(None);
             }
             if let Some(bytes) = self.whole_bytes(&row).await? {
-                return Ok(Some((ReadFrom::File(key), bytes)));
+                return Ok((!open.cancelled(&self.files)).then_some((ReadFrom::File(key), bytes)));
             }
             let state = {
                 let exchange = self.files.exchange();

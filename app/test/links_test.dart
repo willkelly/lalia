@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart' show FontWeight, Text;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart' hide text;
 import 'package:lalia/core/links.dart';
@@ -8,6 +9,7 @@ import 'package:lalia/core/markup.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/calendar_time.dart';
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/theme.dart';
 
 import 'support/app.dart';
 import 'support/commands.dart';
@@ -277,6 +279,11 @@ void main() {
         reason: label,
       );
     }
+    // Told apart by weight and ink, without a line under it.
+    final link = tester.widget<Text>(find.text(url)).style!;
+    expect(link.decoration, isNull);
+    expect(link.fontWeight, FontWeight.w600);
+    expect(link.color, Look.standard.accent);
     handle.dispose();
   });
 

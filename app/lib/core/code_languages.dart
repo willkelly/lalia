@@ -31,6 +31,7 @@ class _Language {
     this.tags,
     String keywords, {
     String constants = '',
+    String types = '',
     this.lines = const ['//'],
     this.block = ('/*', '*/'),
     this.nests = false,
@@ -41,17 +42,21 @@ class _Language {
     this.keys,
     this.numbers = _Numbers.radix,
     this.program = true,
+    bool names = true,
     this.fold = false,
     this.lineStart = false,
     this.wordStart = false,
     this.valueQuotes = false,
     this.rust = false,
     this.diff = false,
-  }) : words = {
+  }) : names = names && program,
+       words = {
          for (final s in keywords.split(' '))
            if (s.isNotEmpty) s: CodeRole.keyword,
          for (final s in constants.split(' '))
            if (s.isNotEmpty) s: CodeRole.constant,
+         for (final s in types.split(' '))
+           if (s.isNotEmpty) s: CodeRole.type,
        } {
     assert(words.keys.every((s) => s.length <= 32));
     assert(quotes.length <= 12 && prefixes.length <= 3 && lines.length <= 2);
@@ -62,6 +67,17 @@ class _Language {
         ...lines,
         if (block case (final a, final b)) ...[a, b],
       ].every((s) => s.isNotEmpty && s.length <= 5),
+    );
+    // Such a language can be read twice, and each place only 128 times.
+    assert(
+      !this.names ||
+          [
+                for (final q in quotes) q.open,
+                for (final p in prefixes) p.$1,
+                ...lines,
+                if (block case (final a, _)) a,
+              ].fold(0, (sum, s) => sum + s.length) <=
+              24,
     );
   }
   final String tags, extra;
@@ -75,6 +91,7 @@ class _Language {
   final _Numbers numbers;
   final bool nests,
       program,
+      names,
       fold,
       lineStart,
       wordStart,
@@ -109,7 +126,9 @@ final _languages = {
     _Language(
       'rust rs',
       'as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait type union unsafe use where while yield',
-      constants: 'true false None',
+      constants: 'true false None Some Ok Err',
+      types:
+          'bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize',
       nests: true,
       rust: true,
     ),
@@ -117,6 +136,7 @@ final _languages = {
       'dart',
       '$_class abstract as assert async await base const covariant deferred dynamic enum export extends extension external factory final get hide implements import in interface is late library mixin new of on operator part required rethrow sealed set show static super sync typedef var void when with yield',
       constants: _values,
+      types: 'bool double int num',
       nests: true,
       quotes: const [
         _Quote('r"""', end: '"""', escape: null, multi: true),
@@ -158,6 +178,8 @@ final _languages = {
       'go',
       'break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var',
       constants: 'true false nil iota',
+      types:
+          'any bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr',
       quotes: const [_Quote('`', escape: null, multi: true), ..._both],
     ),
     _Language(
@@ -190,6 +212,8 @@ final _languages = {
       'and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case',
       stringPrefixes: const {'r', 'u', 'b', 'f', 'br', 'rb', 'fr', 'rf'},
       constants: 'True False None',
+      types:
+          'bool bytes complex dict float frozenset int list object set str tuple',
       lines: const ['#'],
       block: null,
       quotes: const [..._triple, ..._both],
@@ -197,6 +221,7 @@ final _languages = {
     _Language(
       'bash sh shell',
       'case do done elif else esac fi for function if in local then until while export return',
+      names: false,
       constants: 'true false',
       lines: const ['#'],
       wordStart: true,
@@ -229,7 +254,7 @@ final _languages = {
       program: false,
       numbers: _Numbers.decimal,
     ),
-    _Language('diff patch', '', diff: true),
+    _Language('diff patch', '', diff: true, names: false),
     _Language(
       'yaml yml',
       '',
@@ -307,6 +332,7 @@ final _languages = {
     _Language(
       'powershell ps1',
       'begin break catch class continue do else elseif end finally for foreach function if in param process return switch throw trap try until while',
+      names: false,
       fold: true,
       lines: const ['#'],
       block: ('<#', '#>'),
@@ -320,6 +346,7 @@ final _languages = {
     _Language(
       'scheme scm',
       'and begin case cond define define-syntax do else if lambda let let* letrec or quote set! syntax-rules',
+      names: false,
       constants: '#t #f',
       lines: const [';'],
       block: ('#|', '|#'),
@@ -330,6 +357,7 @@ final _languages = {
     _Language(
       'lisp cl',
       'and case cond defmacro defun defvar do if lambda let let* loop or progn quote setf setq unless when',
+      names: false,
       constants: 't nil',
       fold: true,
       lines: const [';'],
@@ -341,6 +369,7 @@ final _languages = {
     _Language(
       'nix',
       'assert else if in inherit let or rec then with',
+      names: false,
       constants: _values,
       lines: const ['#'],
       extra: "-'",

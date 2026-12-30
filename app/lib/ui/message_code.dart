@@ -95,12 +95,16 @@ class _CodeText {
 }
 
 Color _codeInk(Look look, CodeRole role) => switch (role) {
-  CodeRole.plain || CodeRole.call || CodeRole.type => look.text,
+  CodeRole.plain => look.text,
   CodeRole.keyword => look.nameColour(0),
+  CodeRole.type => look.nameColour(6),
   CodeRole.comment => look.textFaint,
   CodeRole.string || CodeRole.added => look.accent,
   CodeRole.constant || CodeRole.number => look.warning,
-  CodeRole.key || CodeRole.variable || CodeRole.header => look.dmNumber,
+  CodeRole.call ||
+  CodeRole.key ||
+  CodeRole.variable ||
+  CodeRole.header => look.dmNumber,
   CodeRole.removed => look.danger,
 };
 

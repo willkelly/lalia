@@ -1,4 +1,5 @@
 //! Files on their way into the message field, and the pixels of pictures.
+use bytes::Bytes as Buffer;
 use iroh_blobs::api::{self, RequestError, TempTag};
 use lalia_core::{Chosen, Original, OwnPath, PlaceData};
 use lalia_pictures::{
@@ -11,10 +12,10 @@ use super::in_place::open_plain;
 use super::*;
 
 /// What goes into the store, if it does not stay where it is.
-enum Source {
+pub(super) enum Source {
     /// Too large for the memory. Judged by its start, which has this hash.
     File(PathBuf, BlobHash),
-    Content(Vec<u8>),
+    Content(Buffer),
 }
 
 struct Prepared {
@@ -31,7 +32,7 @@ impl Prepared {
     fn of(bytes: Vec<u8>, place: Option<PlaceData>) -> Self {
         Self {
             shape: shape(&bytes).map(|s| (s.width, s.height)),
-            source: Source::Content(bytes),
+            source: Source::Content(bytes.into()),
             lies: None,
             place,
             original: None,
@@ -173,15 +174,89 @@ fn named(name: &str, bytes: &[u8]) -> String {
     clean_name(&format!("{stem}.{ending}"))
 }
 
-/// The store deleted the same bytes at that moment, because nothing had needed
-/// them before.
-const LOST: &str = "Lalia lost this file while it was added. Choose it again.";
-
-/// The store can also meet that while it still adds: it puts the file in its
-/// place, a deletion that ran takes it away, and then it cannot open it.
-pub(super) fn is_gone(error: &RequestError) -> bool {
+/// The source may be gone, or the store could no longer open its copy.
+fn is_gone(error: &RequestError) -> bool {
     matches!(error, RequestError::Inner { source: api::Error::Io(error), .. }
         if error.kind() == ErrorKind::NotFound)
+}
+
+impl Source {
+    /// An add that failed before it could give us a tag left no hash either.
+    async fn hash(&self, files: &Files, disk: &str) -> Result<iroh_blobs::Hash> {
+        match self {
+            Self::Content(bytes) => {
+                let bytes = bytes.clone();
+                Ok(tokio::task::spawn_blocking(move || iroh_blobs::Hash::new(bytes)).await?)
+            }
+            Self::File(path, _) => {
+                let before = files.before_read(path);
+                let path = path.clone();
+                let read = move || -> std::io::Result<_> {
+                    let mut hash = blake3::Hasher::new();
+                    hash.update_reader(open_plain(&path)?)?;
+                    Ok(iroh_blobs::Hash::from_bytes(*hash.finalize().as_bytes()))
+                };
+                Ok(files.disks.on(disk, before, read).await??)
+            }
+        }
+    }
+
+    async fn add(&self, files: &Files, store: &FsStore) -> api::RequestResult<TempTag> {
+        let tag = match self {
+            Self::File(path, _) => store.blobs().add_path(path).temp_tag().await,
+            Self::Content(bytes) => store.blobs().add_bytes(bytes.clone()).temp_tag().await,
+        }?;
+        files.after_add();
+        Ok(tag)
+    }
+
+    pub(super) async fn copy(&self, files: &Files, disk: &str) -> Result<(TempTag, u64)> {
+        let store = files.store().await?;
+        files.before_copy();
+        let added = self.add(files, store).await;
+        self.finish(files, disk, added).await
+    }
+
+    /// After the sync a run can no longer take the new copy with the old.
+    async fn size(files: &Files, tag: &TempTag) -> Result<Option<u64>> {
+        files.store().await?.sync_db().await?;
+        files
+            .whole(BlobHash::from_bytes(*tag.hash().as_bytes()))
+            .await
+    }
+
+    pub(super) async fn finish(
+        &self,
+        files: &Files,
+        disk: &str,
+        added: api::RequestResult<TempTag>,
+    ) -> Result<(TempTag, u64)> {
+        let store = files.store().await?;
+        let tag = match added {
+            Ok(tag) => {
+                if let Some(size) = Self::size(files, &tag).await? {
+                    return Ok((tag, size));
+                }
+                tag
+            }
+            Err(error) if is_gone(&error) => {
+                let hash = self.hash(files, disk).await.map_err(read_error)?;
+                store.tags().temp_tag(hash).await?
+            }
+            Err(error) => return Err(read_error(error)),
+        };
+        // The run that took the copy visits each hash once. A later run
+        // sees this tag or protects what was added since it began.
+        let again = self.add(files, store).await.map_err(read_error)?;
+        ensure!(again.hash() == tag.hash(), in_place::CHANGED);
+        let size = Self::size(files, &tag).await?;
+        let size = size.context("read the file: the store lost the second copy")?;
+        Ok((tag, size))
+    }
+}
+
+fn read_error(error: impl std::fmt::Display) -> anyhow::Error {
+    anyhow::anyhow!("read the file: {error:#}")
 }
 
 impl Files {
@@ -428,7 +503,7 @@ impl Node {
 
     /// Puts the list of a shared folder into the store, as `keep` does.
     pub(in crate::sync) async fn keep_list(&self, bytes: Vec<u8>) -> Result<(TempTag, u64)> {
-        let source = Source::Content(bytes);
+        let source = Source::Content(bytes.into());
         let kept = self
             .keep(String::new(), source, None, None, "", None)
             .await?;
@@ -476,47 +551,20 @@ impl Node {
             }
         };
         self.files.has_room(self, needed).await?;
-        let store = self.files.store().await?;
-        self.files.before_copy();
-        let own = match &source {
-            Source::File(path, _) => Some(path.clone()),
-            Source::Content(_) => None,
-        };
-        let (added, judged) = match source {
-            Source::File(path, start) => {
-                (store.blobs().add_path(path).temp_tag().await, Some(start))
-            }
-            Source::Content(bytes) => (store.blobs().add_bytes(bytes).temp_tag().await, None),
-        };
-        if added.as_ref().is_err_and(is_gone) {
-            // The person's own file, or what the store made of it.
-            let there = if let Some(own) = own {
-                let before = self.files.before_read(&own);
-                self.files
-                    .disks
-                    .on(disk, before, move || own.exists())
-                    .await?
-            } else {
-                true
-            };
-            ensure!(!there, LOST);
-        }
-        let tag = added.map_err(|e| anyhow::anyhow!("read the file: {e:#}"))?;
+        let (tag, size) = source.copy(&self.files, disk).await?;
         let hash = BlobHash::from_bytes(*tag.hash().as_bytes());
-        store.sync_db().await?;
-        let size = self.files.whole(hash).await?;
-        let size = size.context(LOST)?;
-        if let Some(judged) = judged {
+        if let Source::File(_, judged) = source {
             // It was read a second time for the store.
             let start = if let Some(copy) = self.files.copy_path(hash, size) {
                 let start = move || start_of(&copy, |_| Ok(())).map(|start| hash_of(&start));
                 self.tasks.blocking(start).await??
             } else {
                 let start = 0..size.min(MAX_BYTES + 1);
+                let store = self.files.store().await?;
                 let start = store.blobs().export_ranges(blob(hash), start);
                 hash_of(&start.concatenate().await?)
             };
-            ensure!(start == judged, "This file has changed. Choose it again.");
+            ensure!(start == judged, in_place::CHANGED);
         }
         let file = FileRef {
             hash,
@@ -559,7 +607,7 @@ impl Node {
         let bytes = self.files.bytes(hash, size, 0..size).await;
         let bytes = bytes.map_err(|e| {
             self.files.doubt(hash);
-            anyhow::anyhow!("read the file: {e:#}")
+            read_error(e)
         })?;
         let Some(bytes) = bytes else {
             if uses.iter().any(|r| r.stored) {

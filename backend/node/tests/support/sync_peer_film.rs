@@ -18,6 +18,7 @@ use tokio_util::task::AbortOnDropHandle;
 struct Player {
     socket: film_stream::Stream,
     loaded: watch::Receiver<Loaded>,
+    content: Content,
     /// The person moved the original while this player was open.
     moved: bool,
 }
@@ -91,8 +92,8 @@ impl Films {
     /// Count the click before the task can run.
     fn click(&mut self, p: &Peer, key: &FileKey) -> Task<Answer> {
         self.clicks += 1;
-        let (node, key, click) = (p.node.clone(), key.clone(), self.clicks);
-        spawn(async move { open(&node, &key, click).await })
+        let play = p.node.prepare_film(key, self.clicks);
+        spawn(open(play))
     }
 
     pub(super) fn moved(&mut self, seed: u8, content: Content) {
@@ -128,7 +129,12 @@ impl Films {
         let mut playing = Vec::new();
         for film in self.open.iter().filter(|film| film.seed == p.seed) {
             let opened = film.gone.is_some() && !film.touched(p);
-            if opened && p.node.may_play(&film.key).await.unwrap() {
+            if opened
+                && p.node
+                    .may_play_file(&film.key, Some(film.player.as_ref().unwrap().content))
+                    .await
+                    .unwrap()
+            {
                 playing.push((film.key.clone(), film.content));
             }
         }
@@ -219,16 +225,15 @@ async fn read(player: &mut Player, len: usize) -> Option<(Vec<u8>, bool)> {
     Some((all, whole))
 }
 
-async fn open(node: &Arc<Node>, key: &FileKey, click: u32) -> Answer {
-    let film = node
-        .film_when_here(key, click)
-        .await
-        .map_err(|e| e.to_string())?;
+async fn open(play: lalia_node::sync::files::FilmClick) -> Answer {
+    let film = play.when_here().await.map_err(|e| e.to_string())?;
     Ok(film.map(|film| {
         let loaded = film.loaded();
+        let content = film.content().unwrap();
         Player {
             socket: film_stream::open(film),
             loaded,
+            content,
             moved: false,
         }
     }))
@@ -318,6 +323,90 @@ fn play_follows_the_content_at_the_clicked_part() {
     let named = BTreeMap::from([(item, vec![replacement, first_file])]);
     assert!(!is_named(&named, &part, first));
     assert!(is_named(&named, &part, next));
+
+    // The same edit at a real player. The receiver loses its row; the
+    // bridge has a new row of the same size at the same place.
+    evidence::fixed(|| worker::run(replaced()));
+}
+
+async fn replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+    let mut totals = Seen::default();
+    h.bridge = true;
+    h.features.keeps = Pick(0);
+    h.connect().await;
+    h.add_peer(0, 3_600_000).await;
+    let event = h.next_event();
+    let id = (Bridged.a(), h.peers[2].message(event));
+    let post = features::with_file(features::post(id, "A".into()), "note.txt");
+    let send = h.send(
+        2,
+        Bridged,
+        Some(event),
+        Ask::Again(&post, false),
+        &mut totals,
+    );
+    let (_, sent, _) = send.await.unwrap();
+    let part = key(sent.fact.item.as_ref().unwrap(), 0);
+    h.drain(0).await;
+    h.want_file(0, part.clone(), None).await;
+    h.files_done().await;
+    let mut players = Vec::new();
+    for i in [0, 2] {
+        let node = &h.peers[i].node;
+        let film = node.film_when_here(&part, 1).await.unwrap().unwrap();
+        let content = film.content().unwrap();
+        assert_eq!(content, (sent.files[0].blob_hash, sent.files[0].size));
+        assert!(node.may_play_file(&part, Some(content)).await.unwrap());
+        assert!(
+            !node
+                .may_play_file(&part, Some((content.0, content.1 + 1)))
+                .await
+                .unwrap()
+        );
+        players.push(film);
+    }
+    h.peers[2].set_clock(3_600_100);
+    let event = h.next_event();
+    let edit = bridge::replace_file(sent.fact, h.peers[2].message(event), "film.txt");
+    let send = h.send(
+        2,
+        Bridged,
+        Some(event),
+        Ask::Again(&edit, false),
+        &mut totals,
+    );
+    send.await.unwrap();
+    h.drain(0).await;
+    for (i, player) in [0, 2].into_iter().zip(players) {
+        let node = &h.peers[i].node;
+        assert_eq!(
+            node.posted_name(&part).await.unwrap().as_deref(),
+            Some("film.txt")
+        );
+        let row = row(node, &part);
+        if i == 0 {
+            assert!(row.is_none(), "{row:?}");
+        } else {
+            let file = row.unwrap().file;
+            assert_eq!(file.size, player.size());
+            assert_ne!(file.hash, player.content().unwrap().0);
+        }
+        assert!(node.may_play(&part).await.unwrap());
+        assert!(
+            !node.may_play_file(&part, player.content()).await.unwrap(),
+            "the old film is gone at {i}"
+        );
+        waits("the replaced film", node.film_gone(&part, player.content()))
+            .await
+            .unwrap();
+        drop(player);
+    }
+    h.disconnect(&mut Trace::default()).await;
+    for p in &h.peers {
+        live::close(p).await;
+    }
 }
 
 /// For a failure: what this device says of a file.
@@ -526,6 +615,8 @@ fn losing_access_closes_a_local_player() {
             h.files_rest().await;
             let barred = row(&node, &key).expect("closing the players lost the row");
             assert_eq!(barred.bytes, Bytes::Barred);
+            let content = (local.file.hash, local.file.size);
+            assert!(!node.may_play_file(&key, Some(content)).await.unwrap());
             assert_eq!(barred.lies, Some(PathState::There));
             assert!(node.files_in_store().await.unwrap().is_empty());
             drop(node);
@@ -805,9 +896,10 @@ impl History {
                 match answer {
                     Ok(Some(player)) => {
                         seen.count(OPENED);
+                        let content = player.content;
                         film.player = Some(player);
                         let (node, key) = (p.node.clone(), film.key.clone());
-                        let gone = async move { node.film_gone(&key).await };
+                        let gone = async move { node.film_gone(&key, Some(content)).await };
                         film.gone = Some(spawn(gone));
                     }
                     Ok(None) => {

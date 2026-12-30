@@ -19,6 +19,123 @@ async fn close(files: Files) {
     files.close_store().await;
 }
 
+/// The store moves the new bytes to the old name, opens them and then
+/// records them. Let a real run take them at that name. Give the result of
+/// the open, or the tag if the open already succeeded, to the same code as
+/// a chosen file.
+async fn taken_while_adding(opened: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (files, mut asked) = open(dir.path());
+    let bytes = vec![7; 1 << 16];
+    let hash = add(&files, &bytes).await;
+    let size = u64::try_from(bytes.len()).unwrap();
+    let path = files.copy_path(hash, size).unwrap();
+    asked.recv().await.unwrap().send(None).unwrap();
+    let sweep = asked.recv().await.unwrap();
+    let store = files.store().await.unwrap();
+    let tag = store.tags().temp_tag(blob(hash)).await.unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let file = opened.then(|| std::fs::File::open(&path).unwrap());
+    sweep.send(Some(Default::default())).unwrap();
+    let next = asked.recv().await.unwrap();
+    assert_eq!(files.whole(hash).await.unwrap(), None);
+    let added = if opened {
+        drop(file);
+        Ok(tag)
+    } else {
+        drop(tag);
+        let error = std::fs::File::open(path).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+        Err(error.into())
+    };
+    let source = pictures::Source::Content(bytes.clone().into());
+    let (tag, kept) = source.finish(&files, "", added).await.unwrap();
+    assert_eq!((tag.hash(), kept), (blob(hash), size));
+    next.send(Some(Default::default())).unwrap();
+    let later = asked.recv().await.unwrap();
+    later.send(Some(Default::default())).unwrap();
+    asked.recv().await.unwrap().send(None).unwrap();
+    assert_eq!(files.stored(hash).await.unwrap(), Some(size));
+    drop(tag);
+    close(files).await;
+    let (files, _asked) = open(dir.path());
+    let blobs = files.store().await.unwrap().blobs();
+    assert_eq!(blobs.get_bytes(blob(hash)).await.unwrap(), bytes);
+    close(files).await;
+}
+
+#[tokio::test]
+async fn adding_again_when_the_store_cannot_open_the_new_copy() {
+    taken_while_adding(false).await;
+}
+
+#[tokio::test]
+async fn adding_again_when_the_store_loses_the_open_copy() {
+    taken_while_adding(true).await;
+}
+
+#[tokio::test]
+async fn adding_again_reports_a_second_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let (files, _asked) = open(dir.path());
+    let bytes = vec![7; 1 << 16];
+    let path = dir.path().join("note.txt");
+    std::fs::write(&path, &bytes).unwrap();
+    let hash = BlobHash::from_bytes(*iroh_blobs::Hash::new(&bytes).as_bytes());
+    let source = pictures::Source::File(path, hash);
+    let copy = files.copy_path(hash, 1 << 16).unwrap();
+    let lost = std::fs::File::open(&copy).unwrap_err();
+    files.after_next_copy(Box::new(move || std::fs::remove_file(copy).unwrap()));
+    let result = source.finish(&files, "", Err(lost.into())).await;
+    let error = result.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "read the file: the store lost the second copy"
+    );
+    close(files).await;
+}
+
+#[tokio::test]
+async fn adding_again_keeps_the_list_of_a_shared_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    let bytes = vec![3; 1 << 16];
+    let hash = BlobHash::from_bytes(*iroh_blobs::Hash::new(&bytes).as_bytes());
+    let path = node.files.copy_path(hash, 1 << 16).unwrap();
+    node.after_next_copy(move || std::fs::remove_file(path).unwrap());
+    let (tag, size) = node.keep_list(bytes.clone()).await.unwrap();
+    assert_eq!((tag.hash(), size), (blob(hash), 1 << 16));
+    let blobs = node.files.store().await.unwrap().blobs();
+    assert_eq!(blobs.get_bytes(blob(hash)).await.unwrap(), bytes);
+    drop(tag);
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn adding_again_rejects_a_change_beyond_the_start_of_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = input_tests::open(&dir.path().join("store.db")).await;
+    let size = lalia_pictures::MAX_BYTES + 2;
+    let path = dir.path().join("film.mkv");
+    let film = std::fs::File::create(&path).unwrap();
+    film.set_len(size).unwrap();
+    let mut hash = blake3::Hasher::new();
+    hash.update_reader(std::fs::File::open(&path).unwrap())
+        .unwrap();
+    let hash = BlobHash::from_bytes(*hash.finalize().as_bytes());
+    let copy = node.files.copy_path(hash, size).unwrap();
+    node.after_next_copy(move || {
+        std::fs::remove_file(copy).unwrap();
+        film.set_len(size - 1).unwrap();
+    });
+    let chat = AudienceId::from_bytes([1; 32]);
+    let number = node.next_draft_file().await.unwrap();
+    let add = node.add_draft_file(number, chat, FeatureLabel::Chat, path, false);
+    assert_eq!(add.await.unwrap_err().to_string(), in_place::CHANGED);
+    assert!(node.file_table().unwrap().is_empty());
+    node.shutdown().await.unwrap();
+}
+
 /// A device can stop while its store is being opened, and start again at once.
 /// The store empties its folder for unfinished files while it already holds the
 /// lock of its database, so many of them keep it there.
@@ -51,32 +168,11 @@ async fn a_store_that_was_just_opening_can_be_opened_again() {
     files.close_store().await;
 }
 
-/// As the app does it. None if the store has lost the file meanwhile.
-async fn add(files: &Files, bytes: &[u8]) -> Option<BlobHash> {
-    let store = files.store().await.unwrap();
-    let added = store.blobs().add_bytes(bytes.to_vec()).temp_tag().await;
-    if added.as_ref().is_err_and(pictures::is_gone) {
-        return None;
-    }
-    let hash = BlobHash::from_bytes(*added.unwrap().hash().as_bytes());
-    store.sync_db().await.unwrap();
-    let size = files.whole(hash).await.unwrap()?;
+async fn add(files: &Files, bytes: &[u8]) -> BlobHash {
+    let source = pictures::Source::Content(bytes.to_vec().into());
+    let (tag, size) = source.copy(files, "").await.unwrap();
     assert_eq!(size, u64::try_from(bytes.len()).unwrap());
-    Some(hash)
-}
-
-/// The next run of the store. True if it forgets the file. As in the app, that
-/// is decided when the run has begun: the store itself protects only what is
-/// added from then on.
-async fn run(files: &Files, asked: &mut KeepAsked, hash: BlobHash) -> bool {
-    let answer = asked.recv().await.unwrap();
-    let forgets = files.to_forget().contains(&hash);
-    assert!(!locked(&files.view).collection.holds_back(&hash));
-    let keep = [hash].into_iter().filter(|_| !forgets);
-    answer.send(Some(keep.map(blob).collect())).unwrap();
-    // It is over when the one after it begins.
-    asked.recv().await.unwrap().send(None).unwrap();
-    forgets
+    BlobHash::from_bytes(*tag.hash().as_bytes())
 }
 
 /// The disk can refuse to read a file that is there. Whoever took that for a
@@ -87,7 +183,7 @@ async fn a_file_that_cannot_be_read_now_is_not_lost() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let (files, _asked) = open(dir.path());
-    let hash = add(&files, &[7; 1 << 16]).await.unwrap();
+    let hash = add(&files, &[7; 1 << 16]).await;
     let path = files.copy_path(hash, 1 << 16).unwrap();
     close(files).await;
     let rights = |mode| {
@@ -134,7 +230,7 @@ async fn history(tc: &TestCase) -> Option<(bool, bool, bool, Again)> {
     let bytes = vec![7; if large { 5 << 20 } else { 1 << 16 }];
     let dir = tempfile::tempdir().unwrap();
     let (files, _asked) = open(dir.path());
-    let hash = add(&files, &bytes).await.unwrap();
+    let hash = add(&files, &bytes).await;
     let path = Options::new(files.dir.as_ref().unwrap()).path;
     close(files).await;
     let path = match of_hashes {
@@ -152,33 +248,25 @@ async fn history(tc: &TestCase) -> Option<(bool, bool, bool, Again)> {
     assert_eq!(files.stored(hash).await.unwrap(), None);
     assert!(locked(&files.view).collection.holds_back(&hash));
     if again == Again::BeforeTheRun {
-        assert_eq!(add(&files, &bytes).await, Some(hash));
+        assert_eq!(add(&files, &bytes).await, hash);
         // The store protects by itself what was added since its run began.
         // So that run has to end first.
         asked.recv().await.unwrap().send(None).unwrap();
     }
-    let mut here = again == Again::BeforeTheRun;
+    // The run has read the tags. Only the file already added is whole.
+    let answer = asked.recv().await.unwrap();
+    let forgets = files.to_forget().contains(&hash);
+    assert_eq!(forgets, again != Again::BeforeTheRun);
+    assert!(!locked(&files.view).collection.holds_back(&hash));
+    let keep = [hash].into_iter().filter(|_| !forgets);
+    answer.send(Some(keep.map(blob).collect())).unwrap();
     if again == Again::DuringTheRun {
-        let wait = |n: usize| Duration::from_micros(u64::try_from(n * 100).unwrap());
-        let (first, second) = (wait(below(40)), wait(below(40)));
-        let ((), added) = tokio::join!(
-            async {
-                tokio::time::sleep(first).await;
-                run(&files, &mut asked, hash).await;
-            },
-            async {
-                tokio::time::sleep(second).await;
-                add(&files, &bytes).await
-            }
-        );
-        here = added.is_some();
-    } else {
-        let forgets = run(&files, &mut asked, hash).await;
-        assert_eq!(forgets, again != Again::BeforeTheRun);
+        assert_eq!(add(&files, &bytes).await, hash);
     }
-    if !here {
-        // The person chooses it once more, or a fetch brings it.
-        assert_eq!(add(&files, &bytes).await, Some(hash));
+    // The run is over when the one after it begins.
+    asked.recv().await.unwrap().send(None).unwrap();
+    if again == Again::Never {
+        assert_eq!(add(&files, &bytes).await, hash);
     }
     // What was said is true of the disk, not only of a file that is open.
     close(files).await;

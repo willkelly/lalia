@@ -286,6 +286,7 @@ pub(super) struct Players {
 struct Uses {
     film: Option<Weak<OpenFilm>>,
     subtitles: Option<Weak<OpenFilm>>,
+    cancels: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -316,6 +317,22 @@ pub(super) struct OpenFilm {
     pub(super) key: FileKey,
     kind: Use,
     files: Weak<Files>,
+}
+
+/// A click keeps the use alive, even before its task has started. A later
+/// click can share the use but have seen a different number of Cancels.
+#[cfg(any(unix, windows))]
+#[derive(Clone)]
+pub(super) struct Opening {
+    pub(super) film: Arc<OpenFilm>,
+    cancels: u64,
+}
+
+#[cfg(any(unix, windows))]
+impl Opening {
+    pub(super) fn cancelled(&self, files: &Files) -> bool {
+        locked(&files.films.players).open[&self.film.key].cancels != self.cancels
+    }
 }
 
 impl Drop for OpenFilm {
@@ -363,21 +380,23 @@ impl Drop for OpenFilm {
 
 impl Files {
     #[cfg(any(unix, windows))]
-    pub(super) fn open_film(self: &Arc<Self>, key: &FileKey) -> Arc<OpenFilm> {
+    pub(super) fn open_film(self: &Arc<Self>, key: &FileKey) -> Opening {
         self.open_use(key, Use::Film)
     }
 
     #[cfg(any(unix, windows))]
-    pub(super) fn open_subtitles(self: &Arc<Self>, key: &FileKey) -> Arc<OpenFilm> {
+    pub(super) fn open_subtitles(self: &Arc<Self>, key: &FileKey) -> Opening {
         self.open_use(key, Use::Subtitles)
     }
 
     #[cfg(any(unix, windows))]
-    fn open_use(self: &Arc<Self>, key: &FileKey, kind: Use) -> Arc<OpenFilm> {
+    fn open_use(self: &Arc<Self>, key: &FileKey, kind: Use) -> Opening {
         let mut players = locked(&self.films.players);
-        let current = players.open.entry(key.clone()).or_default().slot(kind);
-        if let Some(open) = current.as_ref().and_then(Weak::upgrade) {
-            return open;
+        let uses = players.open.entry(key.clone()).or_default();
+        let cancels = uses.cancels;
+        let current = uses.slot(kind);
+        if let Some(film) = current.as_ref().and_then(Weak::upgrade) {
+            return Opening { film, cancels };
         }
         let open = Arc::new(OpenFilm {
             key: key.clone(),
@@ -387,7 +406,20 @@ impl Files {
         *current = Some(Arc::downgrade(&open));
         drop(players);
         self.turns.send_replace(());
-        open
+        Opening {
+            film: open,
+            cancels,
+        }
+    }
+
+    pub(super) fn cancel_openings(&self, key: &FileKey) {
+        let mut players = locked(&self.films.players);
+        if let Some(uses) = players.open.get_mut(key) {
+            uses.cancels += 1;
+            drop(players);
+            // Even a wait for a list, before there is a row to remove.
+            self.view_changed();
+        }
     }
 
     /// What was wanted only for a film that is closed is wanted no more.

@@ -44,6 +44,14 @@ async fn separate_subtitles_preserve_the_turn_and_close_order_of_films() {
         date_ms: None,
     };
     let files = &node.files;
+    // A path from my own folder has no watch to close, even if I give
+    // up the click before the task can look at the disk.
+    let closed = files.films.closed.subscribe();
+    let own = lalia_core::unread_film(chat, &[1; 48], "a.mp4");
+    let play = node.prepare_film(&own, 1);
+    assert!(files.open_films().is_empty());
+    drop(play);
+    assert!(!closed.has_changed().unwrap());
     let older = files.open_film(&key(1));
     let later = files.open_film(&key(2));
     let same = files.open_subtitles(&key(1));
@@ -172,7 +180,7 @@ async fn waiting_for_pieces_never_rereads_the_table() {
     let files = &node.files;
     let play = |n| {
         node.film(
-            files.open_film(&key(n)),
+            files.open_film(&key(n)).film,
             n,
             hash(n),
             1024,

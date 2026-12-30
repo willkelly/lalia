@@ -621,6 +621,7 @@ impl Live<'_> {
         let p = &self.h.peers[i];
         looks_settle(p).await;
         files::past_refusals(p, "its own lists", p.node.lists_read()).await;
+        files::past_refusals(p, "its own new lists", p.node.lists_sent()).await;
         let new = self.h.features.learn_folders(p);
         let Some(folders) = &mut self.folders else {
             return;

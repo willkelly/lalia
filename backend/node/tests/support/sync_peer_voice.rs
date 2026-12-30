@@ -470,7 +470,7 @@ impl App {
         self.volumes.insert(NOBODY, other);
     }
 
-    async fn heard_clicks(&mut self, node: &Node) -> Arc<View> {
+    pub(super) async fn heard_clicks(&mut self, node: &Node) -> Arc<View> {
         self.hears_clicks(node);
         let fence = (seed_member(NOBODY), self.volumes[&NOBODY]);
         let heard = |v: &Arc<View>| v.volumes.get(&fence.0) == Some(&fence.1);

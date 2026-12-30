@@ -6,6 +6,7 @@ use std::io;
 use std::os::unix::net::UnixStream as Socket;
 
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt};
+use lalia_proto::ids::BlobHash;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(unix)]
 use tokio::net::UnixStream;
@@ -48,6 +49,12 @@ impl Loaded {
 /// A film whose size is known.
 pub trait FilmSource: Send + 'static {
     fn size(&self) -> u64;
+
+    /// The bytes that opened at this part of the message. An own file
+    /// played by path has no hash yet.
+    fn content(&self) -> Option<(BlobHash, u64)> {
+        None
+    }
 
     fn loaded(&self) -> watch::Receiver<Loaded>;
 

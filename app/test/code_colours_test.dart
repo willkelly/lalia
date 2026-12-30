@@ -25,14 +25,15 @@ class _Counted extends ListBase<int> {
   void operator []=(int i, int value) => throw UnsupportedError('read only');
 }
 
-// At each position at most 18 opener comparisons can start (12 quotes,
-// 3 prefixes, 2 line starts, 1 block), each up to 5 places wide. The
-// remaining 38 cover token dispatch, word/number reads, the previous
-// token's end, and one look ahead across a space run. Count even the
-// unsuccessful comparisons. A limit on the sum alone misses a hot spot.
-List<(String, CodeRole)> read(String tag, String s, {bool names = false}) {
+// One reading compares at most 24 places of openers with a position: each
+// opener starts once at each place, so its length bounds them. Another 38
+// cover token dispatch, word/number reads, the previous token's end, and
+// one look ahead across a space run. A block with too many names is read
+// twice: 2 * (24 + 38) = 124. Count even the unsuccessful comparisons.
+// A limit on the sum alone misses a hot spot.
+List<(String, CodeRole)> read(String tag, String s) {
   final input = _Counted(s);
-  final runs = codeColours(tag, input, names: names);
+  final runs = codeColours(tag, input);
   final over = input.reads.indexWhere((n) => n > 128);
   if (over >= 0) fail('$tag read position $over ${input.reads[over]} times');
   expect(
@@ -208,7 +209,7 @@ void main() {
       ('\r\n', CodeRole.plain),
       ('fn', CodeRole.keyword),
     ]);
-    expect(read('dart', 'Foo (Bar) if (', names: true), [
+    expect(read('dart', 'Foo (Bar) if ('), [
       ('Foo', CodeRole.call),
       (' (', CodeRole.plain),
       ('Bar', CodeRole.type),
@@ -216,7 +217,6 @@ void main() {
       ('if', CodeRole.keyword),
       (' (', CodeRole.plain),
     ]);
-    expect(read('dart', 'Foo(Bar)'), [('Foo(Bar)', CodeRole.plain)]);
   });
   test('keys use the right sign and position', () {
     for (final (tag, s, keys) in [
@@ -238,6 +238,54 @@ void main() {
         reason: tag,
       );
     }
+  });
+  test('calls, types and values are told apart as in the chosen samples', () {
+    Iterable<String> of(String tag, String s, CodeRole role) =>
+        read(tag, s).where((p) => p.$2 == role).map((p) => p.$1);
+    const rust =
+        'fn free(used: &[Tile]) -> Option<u32> {\n'
+        '  let n = used.iter().sum::<u32>();\n'
+        '  if n != 3 { println!("x"); return None; }\n'
+        '  let v = Vec::<u8>::new();\n'
+        '  Some(vec! [n])\n}';
+    expect(of('rust', rust, CodeRole.call), [
+      'free',
+      'iter',
+      'sum',
+      'println!',
+      'new',
+      'vec!',
+    ]);
+    expect(of('rust', rust, CodeRole.type), [
+      'Tile',
+      'Option',
+      'u32',
+      'u32',
+      'Vec',
+      'u8',
+    ]);
+    expect(of('rust', rust, CodeRole.constant), ['None', 'Some']);
+    const python = 'def roll(dice):\n  return map(int, dice.split("d"))';
+    expect(of('python', python, CodeRole.call), ['roll', 'map', 'split']);
+    expect(of('python', python, CodeRole.type), ['int']);
+    // A bracket or a capital says nothing about a call or a type here.
+    for (final tag in ['sh', 'ps1', 'scheme', 'lisp', 'nix', 'json', 'sql']) {
+      expect(read(tag, 'Foo (Bar)'), [('Foo (Bar)', CodeRole.plain)]);
+    }
+  });
+  test('a block with too many names keeps its other colours', () {
+    final s = 'if a(B) ' * 80;
+    expect(read('dart', s).map((p) => p.$2).toSet(), {
+      CodeRole.keyword,
+      CodeRole.call,
+      CodeRole.type,
+      CodeRole.plain,
+    });
+    expect(read('dart', s * 2).map((p) => p.$2).toSet(), {
+      CodeRole.keyword,
+      CodeRole.plain,
+    });
+    expect(read('dart', s * 4), isEmpty);
   });
   test('the unit and merged run limits never give a partial reading', () {
     for (final n in [16383, 16384, 16385]) {
@@ -267,12 +315,12 @@ void main() {
           '\r\n',
         ]) {
           final s = (unit * (16384 ~/ unit.length + 1)).substring(0, 16384);
-          read(entry.split(' ').first, s, names: true);
+          read(entry.split(' ').first, s);
         }
       }
       read('rust', 'r${'#' * 500}"${'"${'#' * 499}' * 30}');
       read('json', '"key"${' ' * 16000}:');
-      read('dart', 'Call${'\t' * 16000}(', names: true);
+      read('dart', 'Call${'\t' * 16000}(');
       read('rust', 'abc ' * 4096);
     },
   );
@@ -312,6 +360,6 @@ void main() {
           ),
         )
         .join();
-    expect(read(tag, s, names: true).isEmpty, s.isEmpty);
+    expect(read(tag, s).isEmpty, s.isEmpty);
   });
 }

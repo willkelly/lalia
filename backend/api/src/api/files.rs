@@ -275,7 +275,7 @@ pub fn do_prepare_film(session_id: u64, key: FileKeyDto) -> Result<u32, ApiError
     }
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     {
-        Ok(rt.films.prepare(key)?)
+        Ok(rt.films.prepare(|id| rt.node.prepare_film(&key, id))?)
     }
     #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     {
@@ -294,7 +294,8 @@ pub async fn do_film(session_id: u64, id: u32) -> Result<FilmOpenDto, ApiError> 
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     {
         use lalia_node::film::FilmSource;
-        let (key, mut opening) = rt.films.claim(id)?;
+        let (play, mut opening) = rt.films.claim(id)?;
+        let key = play.key().clone();
         let dropped = FilmOpenDto {
             outcome: FilmOutcomeDto::Dropped,
             film: None,
@@ -302,7 +303,7 @@ pub async fn do_film(session_id: u64, id: u32) -> Result<FilmOpenDto, ApiError> 
         let answer = tokio::select! {
             biased;
             _ = &mut opening.dropped => return Ok(dropped),
-            film = rt.node.film_when_here(&key, id) => film,
+            film = play.when_here() => film,
         };
         let film = match answer {
             Ok(Some(film)) => film,
@@ -342,18 +343,22 @@ pub async fn do_film_gone(session_id: u64, id: u32) -> Result<bool, ApiError> {
     };
     #[cfg(any(unix, all(windows, feature = "windows-films")))]
     {
-        let Some((key, read)) = rt.films.read(id) else {
+        let Some(read) = rt.films.read(id) else {
             return Ok(false);
         };
         let mut closed = rt.closed_tx.subscribe();
         tokio::select! {
-            _ = rt.node.film_gone(&key) => {}
-            _ = read => {}
+            _ = rt.node.film_gone(&read.key, read.content) => {}
+            _ = read.task => {}
             _ = closed.wait_for(|&closed| closed) => {}
         }
         rt.films.forget(id);
         // A session that closed answers nothing: only the player ended.
-        Ok(rt.node.may_play(&key).await.is_ok_and(|may| !may))
+        Ok(rt
+            .node
+            .may_play_file(&read.key, read.content)
+            .await
+            .is_ok_and(|may| !may))
     }
     #[cfg(not(any(unix, all(windows, feature = "windows-films"))))]
     {

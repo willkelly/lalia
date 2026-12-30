@@ -282,6 +282,9 @@ impl History {
             }
             Act::Breaks => {
                 if app(screens).is_some() {
+                    // A click on the same app changes nothing. If it is heard
+                    // after the break, it starts the recording again.
+                    voice.heard_clicks(node).await;
                     voice.recorder = None;
                     voice.told(vec![Notice::ShareSoundFailed]);
                     voice::saw(seen, "recording broke");

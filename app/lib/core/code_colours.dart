@@ -25,7 +25,7 @@ const codeColourLimit = 16384;
 
 /// Return no runs for ordinary ink. Pass [String.codeUnits] so the same
 /// reader can also be used with a list that counts visits to each place.
-List<CodeRun> codeColours(String tag, List<int> text, {bool names = false}) {
+List<CodeRun> codeColours(String tag, List<int> text) {
   if (tag.isEmpty ||
       tag.length > 16 ||
       text.isEmpty ||
@@ -34,7 +34,13 @@ List<CodeRun> codeColours(String tag, List<int> text, {bool names = false}) {
   }
   final language = _languages[tag.toLowerCase()];
   if (language == null) return const [];
-  return _Reader(language, text, names && language.program).read();
+  // Names and types make many more runs. A long block goes without them
+  // before it goes without any colour.
+  if (language.names) {
+    final runs = _Reader(language, text, true).read();
+    if (runs.isNotEmpty) return runs;
+  }
+  return _Reader(language, text, false).read();
 }
 
 bool _space(int c) => c == 32 || c == 9;
@@ -206,10 +212,19 @@ class _Reader {
           }
         }
         final role = lang.words[lang.fold ? s.toLowerCase() : s];
-        if (role != null) return role;
+        if (role != null && (names || role != CodeRole.type)) return role;
       }
       if (names) {
-        if (at(nextNonSpace()) == 40) return CodeRole.call;
+        if (at(nextNonSpace(pos)) == 40) return CodeRole.call;
+        if (lang.rust && !_upper(c)) {
+          // `vec![1]` and `sum::<u32>()`. In `a != b` nothing opens.
+          if (here == 33 &&
+              '([{'.codeUnits.contains(at(nextNonSpace(pos + 1)))) {
+            pos++;
+            return CodeRole.call;
+          }
+          if (matches('::<')) return CodeRole.call;
+        }
         if (_upper(c)) return CodeRole.type;
       }
       return CodeRole.plain;
@@ -230,8 +245,7 @@ class _Reader {
     }
   }
 
-  int nextNonSpace() {
-    var i = pos;
+  int nextNonSpace(int i) {
     while (_space(at(i))) {
       i++;
     }
@@ -245,7 +259,7 @@ class _Reader {
         !first && !rule.anywhere && !(rule.yaml && afterDash)) {
       return false;
     }
-    final i = nextNonSpace();
+    final i = nextNonSpace(pos);
     if (at(i) != rule.sign.codeUnitAt(0)) return false;
     final next = at(i + 1);
     return !rule.yaml || next == -1 || _space(next) || _break(next);

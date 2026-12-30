@@ -641,6 +641,14 @@ impl History {
         if up {
             self.connect().await;
         }
+        // If only this device knew that the person confirmed the new one, they
+        // have to say it again.
+        if self.head.kind(bridge::THIRD[0]) == Member(1)
+            && let Some(by) = self.confirmed_by.take()
+        {
+            self.unconfirmed = Some((0, by));
+            self.confirm_joined().await;
+        }
     }
 
     /// The writer of this key forgot it, and nobody has the wrap that could

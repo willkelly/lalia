@@ -102,7 +102,7 @@ impl Available for FilmIndex {
             Source::Posted(node, key, hash) => {
                 let node = node.upgrade()?;
                 let range = offset..end;
-                if !may_read(&node, key, *hash).await.ok()? {
+                if !may_read(&node, key, *hash, self.size).await.ok()? {
                     return None;
                 }
                 let files = &node.files;

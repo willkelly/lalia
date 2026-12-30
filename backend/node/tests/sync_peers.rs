@@ -638,7 +638,7 @@ struct History {
     /// The third device signs in and nobody has confirmed it yet: the step
     /// before which its person does, and on which device the service says so.
     unconfirmed: Option<(usize, usize)>,
-    confirmed_later: bool,
+    confirmed_by: Option<usize>,
     /// The later keys of each sender that the third device was not there for.
     before_joining: BTreeSet<(Room, Key)>,
     // The next Link keeps its records back.
@@ -720,7 +720,7 @@ impl History {
             bridge: false,
             only_files: false,
             unconfirmed: None,
-            confirmed_later: false,
+            confirmed_by: None,
             before_joining: BTreeSet::new(),
             hold: false,
             connected: None,
@@ -787,7 +787,7 @@ impl History {
             let head = self.head.next().with(bridge::THIRD[0], Approved(1, 1));
             self.update(i, head).await;
             self.absorb();
-            self.confirmed_later = true;
+            self.confirmed_by = Some(i);
             self.features.seen.count(seen::CONFIRMED_LATER);
         }
     }
@@ -1951,14 +1951,17 @@ impl History {
             if record.kind == Kind::Entry && record.status == Status::Admitted {
                 let k = self.sender_key(r, record.signer, record.event.unwrap(), hash);
                 let old = self.before_joining.contains(&(r, k));
-                let cell = seen::OLD_KEYS[usize::from(self.confirmed_later)];
+                let cell = seen::OLD_KEYS[usize::from(self.confirmed_by.is_some())];
                 totals.many(cell, usize::from(old));
             }
         }
     }
     fn count_deliveries(&self, totals: &mut Seen) {
-        let mut witnesses = BTreeSet::new();
+        let mut witnesses = BTreeMap::<_, usize>::new();
         for p in &self.peers {
+            // The hub asks each one that offers the chat. Two can answer
+            // before it knows the chat, each with another witness.
+            let givers = if p.seed == 1 { self.peers.len() - 1 } else { 1 };
             for &(r, hash) in self.originals.keys() {
                 if !p.model.reads(r, p.seed) {
                     continue;
@@ -1980,9 +1983,12 @@ impl History {
                         continue;
                     }
                     // It came with the DM itself, on the network stream.
+                    let given = witnesses.entry((p.seed, r)).or_default();
+                    *given += 1;
                     assert!(
-                        r.dm() && witnesses.insert((p.seed, r)),
-                        "two introductions of {r:?}"
+                        r.dm() && *given <= givers,
+                        "{given} introductions of {r:?} by {givers} at device {}",
+                        p.seed
                     );
                     totals.count(seen::LEARNED);
                     totals.many(

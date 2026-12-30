@@ -403,7 +403,7 @@ impl History {
         assert!(!self.run_out(goal).await, "the disk stopped nothing");
         // The store of files clears up in real time. What it saves on the
         // good disk would show that the disk works.
-        self.peers[w].node.files_rest().await.unwrap();
+        self.files_rest_at(&[&self.peers[w]]).await;
         self.peers[w].mend();
         let before = self.work_done();
         assert!(!self.run_out(goal).await);

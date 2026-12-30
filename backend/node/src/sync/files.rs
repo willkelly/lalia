@@ -45,7 +45,7 @@ pub use collect::NoRoom;
 use collect::{AskKeep, Collection, KeepAsked};
 use fetch::{PIECE, len, pieces};
 #[cfg(any(unix, windows))]
-pub use film::{DvdIndex, FilmIndex, SubtitleFile};
+pub use film::{DvdIndex, FilmClick, FilmIndex, SubtitleFile};
 pub(super) use give::Give;
 pub use in_place::LeftFiles;
 pub use lalia_core::house::Progress as HouseProgress;
@@ -961,7 +961,16 @@ impl Node {
     }
 
     pub async fn cancel_file(&self, key: FileKey) -> Result<()> {
-        self.save_input(move |s| s.store.cancel_file(&key)).await
+        self.save_input(move |s| {
+            // A copy that is here plays on. A refused Cancel stops nothing.
+            let here = s.store.file(&key)?.is_some_and(|r| r.bytes.may_be_read());
+            s.store.cancel_file(&key)?;
+            if !here {
+                s.files.cancel_openings(&key);
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Something that a person saves. A failure is told to them, and they do

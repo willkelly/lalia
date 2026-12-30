@@ -26,6 +26,8 @@ impl Folders {
 
     pub(super) fn has_read(&self, _: u64, _: u64) {}
 
+    pub(super) fn has_noted_unsent(&self) {}
+
     pub(super) fn has_followed(&self) {}
 
     pub(super) fn has_answered(&self, _: u64, _: u64) {}
@@ -140,6 +142,8 @@ mod drawn {
         read_finished: Mutex<Option<oneshot::Sender<Finished>>>,
         /// A reading of the lists waits for that.
         pub(in crate::sync) lists_held: watch::Sender<bool>,
+        /// A list goes out, or has gone out.
+        pub(in crate::sync) unsent: watch::Sender<()>,
         /// What is wanted follows one more list.
         followed: watch::Sender<()>,
         /// The lists are read as the chats and files were at these revisions,
@@ -219,6 +223,10 @@ mod drawn {
             }
         }
 
+        pub fn has_noted_unsent(&self) {
+            self.probe.unsent.send_replace(());
+        }
+
         pub fn has_followed(&self) {
             self.probe.followed.send_replace(());
         }
@@ -258,6 +266,13 @@ mod drawn {
             view.own
                 .values()
                 .any(|own| own.runs || own.reads || is_due(own))
+        }
+
+        /// A list waits to go out into a chat that may be written.
+        pub(in crate::sync) fn owes_list(&self, writes: impl Fn(AudienceId) -> bool) -> bool {
+            let view = self.view();
+            let mut own = view.own.iter();
+            own.any(|((chat, _), own)| own.unsent && writes(*chat))
         }
 
         pub(in crate::sync) fn is_noticed(&self) -> bool {

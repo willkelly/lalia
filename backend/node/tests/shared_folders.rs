@@ -1360,7 +1360,7 @@ impl World {
         assert_eq!(self.viewer.node.follows().unwrap(), []);
         if let Some(mut film) = self.film.take() {
             let node = &self.viewer.node;
-            let gone = worker::waits("the end of a film", node.film_gone(&film.key)).await;
+            let gone = worker::waits("the end of a film", node.film_gone(&film.key, None)).await;
             gone.unwrap();
             assert_eq!(node.posted_name(&film.key).await.unwrap(), None);
             assert!(node.is_film_over(&film.key).await.unwrap());

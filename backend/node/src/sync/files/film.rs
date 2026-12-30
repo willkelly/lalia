@@ -14,7 +14,7 @@ use n0_future::StreamExt;
 use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
-use super::collect::OpenFilm;
+use super::collect::{OpenFilm, Opening};
 use super::fetch::PIECE;
 use super::{Aims, Files, Wait, blob, locked};
 use crate::film::{FilmSource, Loaded};
@@ -104,40 +104,86 @@ impl Files {
     }
 }
 
+/// One Play, from the click until the player asks for its bytes.
+pub struct FilmClick {
+    node: Weak<Node>,
+    key: FileKey,
+    click: u32,
+    open: Option<Opening>,
+}
+
+impl FilmClick {
+    pub fn key(&self) -> &FileKey {
+        &self.key
+    }
+
+    pub async fn when_here(self) -> anyhow::Result<Option<impl FilmSource + use<>>> {
+        let node = self.node.upgrade().context("this device is closed")?;
+        node.open_film(self).await
+    }
+}
+
 impl Node {
+    /// Note Play before giving the work to another thread. An own path
+    /// without a hash has no download, watch or close in the file table.
+    pub fn prepare_film(self: &Arc<Self>, key: &FileKey, click: u32) -> FilmClick {
+        FilmClick {
+            node: Arc::downgrade(self),
+            key: key.clone(),
+            click,
+            open: super::unread_of(key)
+                .is_none()
+                .then(|| self.files.open_film(key)),
+        }
+    }
+
     /// Fetches a film and gives it once its first bytes are here, however long
     /// that takes. The others come while it plays. None if its item is not in
     /// the chat, or goes meanwhile, or the person stops the download.
     /// `click` is the order of the opening in this session, assigned before
     /// any asynchronous work. The newest waiting player goes first.
-    pub async fn film_when_here(
+    pub fn film_when_here(
         self: &Arc<Self>,
         key: &FileKey,
         click: u32,
-    ) -> anyhow::Result<Option<impl FilmSource + use<>>> {
-        if let Some(own) = self.own_film(key).await? {
+    ) -> impl Future<Output = anyhow::Result<Option<impl FilmSource + use<>>>> + use<> {
+        self.prepare_film(key, click).when_here()
+    }
+
+    async fn open_film(self: &Arc<Self>, play: FilmClick) -> anyhow::Result<Option<Playing>> {
+        let key = &play.key;
+        let click = play.click;
+        let Some(open) = play.open else {
+            let Some(own) = self.own_film(key).await? else {
+                return Ok(None);
+            };
             let film = self.own_from_disk(key, own).await?;
             return Ok(Some(Playing::Own(Arc::new(film), watch::Sender::new(()))));
-        }
+        };
         let mut changed = self.watch_files();
-        let open = self.files.open_film(key);
         if let Some((share, _)) = lalia_core::film_of(key)
             && let Some(listed) = self.listed_film(key)
         {
-            let film = key.clone();
+            let writing = open.clone();
             let share = share.to_vec();
             self.save_input(move |s| {
-                if super::film_folder(s, film.chat, &share)?.is_some() {
-                    s.store.name_folder_film(&film, &listed)?;
+                let film = &writing.film.key;
+                if !writing.cancelled(&s.files)
+                    && super::film_folder(s, film.chat, &share)?.is_some()
+                {
+                    s.store.name_folder_film(film, &listed)?;
                 }
                 Ok(())
             })
             .await?;
         }
-        if self.watch_file(key).await? == Asked::NotFound {
+        let Some(asked) = self.watch_file(&open).await? else {
+            return Ok(None);
+        };
+        if asked == Asked::NotFound {
             // The newest list may not have arrived. There is no source to
             // read yet, but no evidence that the film was removed either.
-            if self.may_play(key).await? {
+            if self.may_play(key).await? && !open.cancelled(&self.files) {
                 anyhow::bail!("The file is not available yet.");
             }
             return Ok(None);
@@ -146,7 +192,7 @@ impl Node {
         // Other changes wake this loop too. Keep one place in line across
         // them, and take none if the first piece is already here.
         let mut waiting: Option<Waiting> = None;
-        loop {
+        let (hash, size, here) = loop {
             changed.borrow_and_update();
             let Some(row) = self.film_row(key).await? else {
                 // This opening still holds its watch. After watch_file
@@ -154,6 +200,10 @@ impl Node {
                 // while the source remains. Do not start the download again.
                 return Ok(None);
             };
+            // A fresh click may already have restored the same row.
+            if open.cancelled(&self.files) {
+                return Ok(None);
+            }
             let (hash, size) = (row.file.hash, row.file.size);
             if waiting.as_ref().is_some_and(|w| w.place.hash != hash) {
                 waiting = None;
@@ -164,7 +214,7 @@ impl Node {
                 // has changed or moved. Others may have it.
                 Bytes::Gone if was_here && row.lies.is_some() => {
                     was_here = false;
-                    if self.watch_file(key).await? == Asked::NotFound {
+                    if self.watch_file(&open).await? != Some(Asked::Done) {
                         return Ok(None);
                     }
                     continue;
@@ -178,7 +228,7 @@ impl Node {
                 Bytes::Here | Bytes::Local => {
                     was_here = true;
                     if self.is_whole(&row).await? {
-                        return Ok(Some(self.film(open, click, hash, size, ChunkRanges::all())));
+                        break (hash, size, ChunkRanges::all());
                     }
                     if let Some(fault) = self.files.store_fault() {
                         anyhow::bail!("{fault}");
@@ -191,10 +241,11 @@ impl Node {
             tokio::select! {
                 next = changed.changed() => next?,
                 here = self.files.has_come(hash, 0..size.min(PIECE), missing), if may_begin => {
-                    return Ok(Some(self.film(open, click, hash, size, here)));
+                    break (hash, size, here);
                 }
             }
-        }
+        };
+        Ok((!open.cancelled(&self.files)).then(|| self.film(open.film, click, hash, size, here)))
     }
 
     /// The own file of a film that goes by its path. None also if this device may
@@ -228,10 +279,19 @@ impl Node {
         })
     }
 
-    async fn watch_file(&self, key: &FileKey) -> anyhow::Result<Asked> {
-        let key = key.clone();
-        let asked = self.save_input(move |s| s.store.watch_file(&key)).await?;
-        self.try_files_again().await?;
+    async fn watch_file(&self, open: &Opening) -> anyhow::Result<Option<Asked>> {
+        let writing = open.clone();
+        let asked = self
+            .save_input(move |s| {
+                if writing.cancelled(&s.files) {
+                    return Ok(None);
+                }
+                s.store.watch_file(&writing.film.key).map(Some)
+            })
+            .await?;
+        if asked.is_some() {
+            self.try_files_again().await?;
+        }
         Ok(asked)
     }
 
@@ -247,11 +307,22 @@ impl Node {
     /// before the app asks what happened. That says nothing about its source.
     /// This check never grants access to bytes: each read checks its own row.
     pub async fn may_play(&self, key: &FileKey) -> anyhow::Result<bool> {
+        self.may_play_file(key, None).await
+    }
+
+    /// After opening, the same part has to name the same bytes. A bridge
+    /// can replace one file with another without removing the message.
+    pub async fn may_play_file(
+        &self,
+        key: &FileKey,
+        content: Option<(BlobHash, u64)>,
+    ) -> anyhow::Result<bool> {
         let film = key.clone();
         let folders = self.folders.clone();
         self.input(move |s| {
+            let same = |f: &lalia_contract::FileRef| content.is_none_or(|c| c == (f.hash, f.size));
             if let Some(row) = s.store.file(&film)? {
-                return Ok(row.bytes != Bytes::Barred);
+                return Ok(row.bytes != Bytes::Barred && same(&row.file));
             }
             match s.worker.chat_status(&s.store, film.chat)? {
                 ChatStatus::Denied => return Ok(false),
@@ -260,9 +331,8 @@ impl Node {
                 ChatStatus::Ready { .. } => {}
             }
             let Some((share, hash)) = lalia_core::film_of(&film) else {
-                return Ok(
-                    s.store.named_file(&film)?.is_some() || super::own_film(s, &film)?.is_some()
-                );
+                return Ok(s.store.named_file(&film)?.as_ref().is_some_and(same)
+                    || super::own_film(s, &film)?.is_some());
             };
             let Some(folder) = super::film_folder(s, film.chat, share)? else {
                 return Ok(false);
@@ -277,9 +347,13 @@ impl Node {
 
     /// Ends when a film goes from the chat, or may no longer be read. An error
     /// if this device closes before.
-    pub async fn film_gone(&self, key: &FileKey) -> anyhow::Result<()> {
+    pub async fn film_gone(
+        &self,
+        key: &FileKey,
+        content: Option<(BlobHash, u64)>,
+    ) -> anyhow::Result<()> {
         let mut changed = self.watch_files();
-        while self.may_play(key).await? {
+        while self.may_play_file(key, content).await? {
             changed.changed().await?;
         }
         Ok(())
@@ -421,7 +495,7 @@ impl Posted {
 
     /// Of what is still being fetched the person may read what has come.
     async fn may_be_read(&self, node: &Node) -> Result<bool> {
-        may_read(node, &self.film.key, self.hash).await
+        may_read(node, &self.film.key, self.hash, self.size).await
     }
 
     /// Until these bytes are here, or the film goes. Nothing holds the node
@@ -485,15 +559,22 @@ impl Posted {
     }
 }
 
-async fn may_read(node: &Node, key: &FileKey, hash: BlobHash) -> Result<bool> {
+async fn may_read(node: &Node, key: &FileKey, hash: BlobHash, size: u64) -> Result<bool> {
     let row = node.film_row(key).await.map_err(Error::other)?;
     Ok(row.is_some_and(|row| {
         let may = row.bytes.may_be_read() || row.bytes == Bytes::Wanted;
-        row.file.hash == hash && may
+        row.file.hash == hash && row.file.size == size && may
     }))
 }
 
 impl FilmSource for Playing {
+    fn content(&self) -> Option<(BlobHash, u64)> {
+        match self {
+            Self::Posted(film) => Some((film.hash, film.size)),
+            Self::Own(..) => None,
+        }
+    }
+
     fn size(&self) -> u64 {
         match self {
             Self::Posted(film) => film.size,

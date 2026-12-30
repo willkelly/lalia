@@ -11,6 +11,12 @@ impl Files {
         #[cfg(all(test, any(windows, target_os = "macos")))]
         self.before_copy();
     }
+
+    /// Only a unit test can take away the copy inside the store.
+    pub(super) fn after_add(&self) {
+        #[cfg(test)]
+        self.after_copy();
+    }
 }
 
 /// Also the longest wait of a file that is wanted again just after it was
@@ -104,10 +110,18 @@ mod drawn {
         decided: [u64; 2],
     }
 
+    /// What the driver had heard at the end of its last step.
+    #[derive(Clone, Copy, PartialEq)]
+    struct Dealt {
+        wake: u64,
+        due: u64,
+        times: u64,
+    }
+
     #[derive(Default)]
     pub struct Probe {
-        /// Up to which wake the driver has done everything.
-        rested: watch::Sender<Option<u64>>,
+        /// Up to where the driver has done everything.
+        rested: watch::Sender<Option<Dealt>>,
         /// The next read for another device fails, once.
         read_fault: AtomicBool,
         /// The store refuses the next file that has been loaded, once.
@@ -247,7 +261,15 @@ mod drawn {
         /// The driver has looked at everything up to this wake.
         pub fn has_dealt(&self, node: &Node, wake: u64) {
             *locked(&self.probe.stepping) = None;
-            let news = self.probe.rested.send_replace(Some(wake)) != Some(wake);
+            let dealt = {
+                let view = locked(&self.view);
+                Some(Dealt {
+                    wake,
+                    due: view.due,
+                    times: view.times,
+                })
+            };
+            let news = self.probe.rested.send_replace(dealt) != dealt;
             if news
                 && self.moves().is_none()
                 && let Ok(state) = node.state.lock()
@@ -399,10 +421,15 @@ mod drawn {
             Ok(Some(stored.collect()))
         }
 
-        /// The writer has said something that the driver has not dealt with.
-        fn is_told(&self, view: &View) -> bool {
+        /// Something was said that no finished step of the driver has dealt
+        /// with. A step hears the timer first and starts the copies last.
+        fn is_told(&self) -> bool {
             let stopped = self.stopped.borrow();
-            view.due != stopped.due || stopped.database.is_none() && view.times != stopped.times
+            self.probe.rested.borrow().is_none_or(|dealt| {
+                dealt.wake != *self.wake.borrow()
+                    || dealt.due != stopped.due
+                    || stopped.database.is_none() && dealt.times != stopped.times
+            })
         }
 
         /// What the files still do by themselves. A file whose holder is away
@@ -416,9 +443,7 @@ mod drawn {
                 Some("a copy")
             } else if !view.looking.is_empty() {
                 Some("a look at a file of the person")
-            } else if *self.probe.rested.borrow() != Some(*self.wake.borrow())
-                || self.is_told(&view)
-            {
+            } else if self.is_told() {
                 Some("the driver of the files")
             } else {
                 None

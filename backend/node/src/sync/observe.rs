@@ -185,6 +185,24 @@ impl Node {
         Ok(())
     }
 
+    /// Wait until every own list has gone out whose chat may be written. A send
+    /// that had to wait for its chat runs beside the reading of the lists.
+    pub async fn lists_sent(&self) -> Result<()> {
+        let mut unsent = self.folders.probe.unsent.subscribe();
+        let (mut state, mut files) = (self.watch_state(), self.watch_files());
+        loop {
+            let directory = self.directory()?;
+            if !self.folders.owes_list(|chat| directory.writes(chat)) {
+                return Ok(());
+            }
+            tokio::select! {
+                more = unsent.changed() => more?,
+                more = state.changed() => more?,
+                more = files.changed() => more?,
+            }
+        }
+    }
+
     /// Wait until the open views of folders show all that is known now.
     pub async fn views_answered(&self) -> Result<()> {
         let mut answered = self.folders.probe.answered.subscribe();

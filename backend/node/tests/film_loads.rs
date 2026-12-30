@@ -1124,6 +1124,109 @@ fn dropping_separate_subtitles_leaves_other_readers_and_get_alone() {
     });
 }
 
+#[test]
+fn cancel_overtakes_a_play_but_not_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut world = World::new(dir.path(), false, 0).await;
+        let node = world.watcher.node.clone();
+        let key = world.film_key(0);
+        let mut first = Box::pin(node.film_when_here(&key, 1));
+        tokio::select! {
+            _ = &mut first => panic!("opened without a single piece"),
+            () = world.until("the first Play", |w| w.is_wanted(0)) => {}
+        }
+
+        // Both clicks precede Cancel. One task queues behind it and the
+        // other has not even started when the writer has finished.
+        let mut second = Box::pin(node.film_when_here(&key, 2));
+        let late = node.film_when_here(&key, 3);
+        let mut cancel = Box::pin(node.cancel_file(key.clone()));
+        node.while_locked(|| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(cancel.as_mut().poll(&mut cx).is_pending());
+            assert!(second.as_mut().poll(&mut cx).is_pending());
+        });
+        cancel.await.unwrap();
+        assert!(world.row(0).is_none());
+        tokio::select! {
+            answer = second => assert!(answer.unwrap().is_none()),
+            () = world.until("another request", |w| w.is_wanted(0)) => panic!("Play undid Cancel"),
+        }
+        tokio::select! {
+            answer = late => assert!(answer.unwrap().is_none()),
+            () = world.until("a late request", |w| w.is_wanted(0)) => panic!("late Play undid Cancel"),
+        }
+        assert!(world.row(0).is_none());
+
+        // The first player is still waiting. The new one may ask again,
+        // but the first must not take its answer.
+        let mut fresh = Box::pin(node.film_when_here(&key, 4));
+        tokio::select! {
+            _ = &mut fresh => panic!("opened without a single piece"),
+            () = world.until("a new request", |w| w.is_wanted(0)) => {}
+        }
+        // The writer refuses this Cancel. The request and the player stay.
+        node.set_store_fault(lalia_core::StoreFault::CommitHook {
+            fail_at: Some(0),
+            counter: Default::default(),
+        });
+        let refused = node.cancel_file(key).await.unwrap_err();
+        node.set_store_fault(lalia_core::StoreFault::None);
+        assert!(
+            refused.to_string().starts_with("constraint failed"),
+            "{refused}"
+        );
+        assert!(world.is_wanted(0));
+        node.let_come(Some(3));
+        let film = world.during("a fresh Play", fresh).await.unwrap().unwrap();
+        assert!(film.loaded().borrow().ahead(size()).end >= PIECE);
+        assert!(first.await.unwrap().is_none());
+        drop(film);
+        for device in world.givers.iter().chain([&world.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
+}
+
+#[test]
+fn cancel_overtakes_a_subtitle_request_waiting_for_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let mut world = World::new(dir.path(), false, 0).await;
+        let row = post_subtitles(&mut world, dir.path(), CAPTION).await;
+        let node = world.watcher.node.clone();
+        let choices = node.subtitle_files(&world.film_key(0)).await.unwrap();
+        let [sub] = &choices[..] else {
+            panic!("{choices:?}")
+        };
+        assert_eq!(
+            node.want_file(row.key.clone(), None).await.unwrap(),
+            Asked::Done
+        );
+        let mut cancel = Box::pin(node.cancel_file(row.key));
+        let mut reading = Box::pin(node.read_subtitles(sub, |_| {}));
+        let late = node.read_subtitles(sub, |_| {});
+        // Both uses are known before the writer takes Cancel, then the read.
+        node.while_locked(|| {
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(cancel.as_mut().poll(&mut cx).is_pending());
+            assert!(reading.as_mut().poll(&mut cx).is_pending());
+        });
+        cancel.await.unwrap();
+        node.let_come(None);
+        let answer = world
+            .during("the cancelled subtitle request", reading)
+            .await;
+        assert!(answer.unwrap().is_none());
+        assert!(world.during("the late read", late).await.unwrap().is_none());
+        assert!(world.row(0).is_none());
+        for device in world.givers.iter().chain([&world.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
+}
+
 /// A cancelled click in the other chat, before even the first piece,
 /// must not keep a later play alive after its chat is lost.
 #[test]

@@ -196,43 +196,50 @@ enum Source {
     Pictures(Arc<DvdIndex>),
 }
 
+type Read = std::pin::Pin<Box<dyn Future<Output = Result<Option<Content>, Error>> + Send>>;
+
 impl Source {
-    async fn read(
-        self,
-        node: Arc<Node>,
-        progress: impl Fn(FileState),
-    ) -> Result<Option<Content>, Error> {
+    fn read(self, node: Arc<Node>, progress: impl Fn(FileState) + Send + 'static) -> Read {
         let file = match self {
             Source::Shared(file) => *file,
             Source::Pictures(pair) => {
-                return node
-                    .subtitle_pictures(&pair, progress)
-                    .await
-                    .map(|dvd| dvd.map(Content::Pictures));
+                let read = node.subtitle_pictures(&pair, progress);
+                return Box::pin(async move { Ok(read.await?.map(Content::Pictures)) });
             }
-            Source::Local(paths) => match paths.len() {
-                1 => {
-                    return tokio::task::spawn_blocking(move || read_local(paths[0].as_ref()))
+            Source::Local(paths) => {
+                return Box::pin(async move {
+                    let file = match paths.len() {
+                        1 => {
+                            return tokio::task::spawn_blocking(move || {
+                                read_local(paths[0].as_ref())
+                            })
+                            .await
+                            .map_err(|_| Error::Unreadable)?
+                            .map(|(format, text)| Some(Content::Text(format, text)));
+                        }
+                        2 => tokio::task::spawn_blocking(move || {
+                            SubtitleFile::local_pair(
+                                paths[0].as_str().into(),
+                                paths[1].as_str().into(),
+                            )
+                        })
                         .await
-                        .map_err(|_| Error::Unreadable)?
-                        .map(|(format, text)| Some(Content::Text(format, text)));
-                }
-                2 => tokio::task::spawn_blocking(move || {
-                    SubtitleFile::local_pair(paths[0].as_str().into(), paths[1].as_str().into())
-                })
-                .await
-                .map_err(|_| Error::Unreadable)??,
-                _ => return Err(Error::Unreadable),
-            },
+                        .map_err(|_| Error::Unreadable)??,
+                        _ => return Err(Error::Unreadable),
+                    };
+                    Ok(node
+                        .subtitle_index(file, progress)
+                        .await?
+                        .map(|i| Content::Index(Arc::new(i))))
+                });
+            }
         };
         if matches!(file.format, Format::VobSub { .. }) {
-            node.subtitle_index(file, progress)
-                .await
-                .map(|index| index.map(|i| Content::Index(Arc::new(i))))
+            let read = node.subtitle_index(file, progress);
+            Box::pin(async move { Ok(read.await?.map(|i| Content::Index(Arc::new(i)))) })
         } else {
-            node.read_subtitles(&file, progress)
-                .await
-                .map(|text| text.map(|text| Content::Text(file.format, text)))
+            let read = node.read_subtitles(&file, progress);
+            Box::pin(async move { Ok(read.await?.map(|text| Content::Text(file.format, text))) })
         }
     }
 
@@ -243,32 +250,34 @@ impl Source {
             Source::Shared(_) | Source::Local(_) => None,
         };
         let (send, state) = watch::channel((State::Loading, None));
-        let read = runtime().spawn(async move {
-            let progress = |status| {
-                let now = match status {
-                    FileState::NobodyOnline => State::NobodyOnline,
-                    FileState::NobodyHasIt | FileState::NobodyLeft => State::NobodyHasIt,
-                    FileState::NoRoom(_) => State::NoRoom,
-                    FileState::Draft
-                    | FileState::Fetching { .. }
-                    | FileState::Waiting
-                    | FileState::Mismatch
-                    | FileState::StoreFault(_)
-                    | FileState::Here
-                    | FileState::OnlyHere
-                    | FileState::Moved
-                    | FileState::DiskAway
-                    | FileState::Saving
-                    | FileState::CannotSave(_)
-                    | FileState::NotThere(_)
-                    | FileState::Saved(_)
-                    | FileState::NoAccess
-                    | FileState::Unreadable
-                    | FileState::MakingRoom => State::Loading,
-                };
-                send.send_replace((now, None));
+        let updates = send.clone();
+        let progress = move |status| {
+            let now = match status {
+                FileState::NobodyOnline => State::NobodyOnline,
+                FileState::NobodyHasIt | FileState::NobodyLeft => State::NobodyHasIt,
+                FileState::NoRoom(_) => State::NoRoom,
+                FileState::Draft
+                | FileState::Fetching { .. }
+                | FileState::Waiting
+                | FileState::Mismatch
+                | FileState::StoreFault(_)
+                | FileState::Here
+                | FileState::OnlyHere
+                | FileState::Moved
+                | FileState::DiskAway
+                | FileState::Saving
+                | FileState::CannotSave(_)
+                | FileState::NotThere(_)
+                | FileState::Saved(_)
+                | FileState::NoAccess
+                | FileState::Unreadable
+                | FileState::MakingRoom => State::Loading,
             };
-            let answer = self.read(node, progress).await;
+            updates.send_replace((now, None));
+        };
+        let work = self.read(node, progress);
+        let read = runtime().spawn(async move {
+            let answer = work.await;
             send.send_replace(match answer {
                 Ok(Some(content @ Content::Index(_))) => (State::Indexed, Some(Arc::new(content))),
                 Ok(Some(content)) => (State::Ready, Some(Arc::new(content))),

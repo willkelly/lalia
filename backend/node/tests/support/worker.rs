@@ -18,6 +18,7 @@ use std::panic::{AssertUnwindSafe, Location, catch_unwind};
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, Once, Weak, mpsc};
+use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::watch;
 
@@ -419,9 +420,32 @@ pub fn waits_or<F: Future, M: FnOnce() -> String>(
     }
 }
 
+/// Those who wait for the verdict are woken one after the other. So each looks
+/// for it at every step, also if something else woke it.
 async fn told(verdict: &mut watch::Receiver<Option<Verdict>>) -> Verdict {
-    let told = verdict.wait_for(Option::is_some).await;
-    told.expect("the watch of this test").clone().unwrap()
+    let now = verdict.clone();
+    let mut comes = pin!(async {
+        let told = verdict.wait_for(Option::is_some).await;
+        drop(told.expect("the watch of this test"));
+    });
+    std::future::poll_fn(|cx| {
+        loop {
+            if let Some(verdict) = now.borrow().clone() {
+                return Poll::Ready(verdict);
+            }
+            if comes.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+        }
+    })
+    .await
+}
+
+/// The verdict that comes when nothing moves any more, but at this moment.
+#[allow(dead_code, reason = "only a test of the watch itself needs it")]
+pub fn give_up() {
+    let verdict = Verdict::new(Word::InVain, "the test gives up".into());
+    owner().verdict.send_replace(Some(verdict));
 }
 
 struct Named<'a>(&'a Watch, u64);
@@ -543,7 +567,12 @@ fn run_with(every: Duration, test: impl Future<Output = ()>, owner: Arc<Watch>) 
                 None => panic!("worker panicked; see backtrace above"),
             },
             () = test => {}
-            verdict = told(&mut verdict) => owner.fail(&verdict, &owner.waits_for(), String::new),
+            verdict = async {
+                let verdict = told(&mut verdict).await;
+                // The wait inside goes first: it knows what it lacks.
+                tokio::task::yield_now().await;
+                verdict
+            } => owner.fail(&verdict, &owner.waits_for(), String::new),
         }
     };
     if let Some(history) = &owner.history {
