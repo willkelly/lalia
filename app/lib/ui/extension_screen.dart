@@ -126,7 +126,10 @@ class ExtensionScreen extends StatelessWidget {
             ),
         ],
         onChanged: (v) {
-          if (v != null) change(c.chooseChannel(v));
+          if (v == null) return;
+          final page = dialog.page;
+          final first = page is IncomingExtension && page.installed == null;
+          change(c.chooseChannel(v, installing: first));
         },
       ),
       if (copy.command case final word?) ...[
@@ -389,12 +392,7 @@ class ExtensionScreen extends StatelessWidget {
       case InstalledExtension(:final copy):
         summary = '${_quoted(copy.name)} is installed on this device.';
         if (store.hasExtensionControls) {
-          choices =
-              page.edit ??
-              saved ??
-              copy.sources?.review(null) ??
-              copy.records?.review(null, '') ??
-              (copy.command != null ? commandAccess('') : noAccess);
+          choices = page.edit ?? saved ?? copy.review('', copy, null);
           note =
               waiting ??
               switch (run == null ? store.savedStop : run.reason) {
@@ -528,7 +526,9 @@ class ExtensionScreen extends StatelessWidget {
                   : () => store.dispatch(ChooseExtension(dialog.request, slot)),
             ),
         if (choices != null) ...[
-          if (page is IncomingExtension && saved != null)
+          if (page is IncomingExtension &&
+              page.installed != null &&
+              saved != null)
             ..._changes(saved, choices, channels, page),
           ..._choices(context, choices, channels),
         ],
@@ -627,8 +627,11 @@ List<Widget> _changes(
     if (labels.isEmpty) 'No access' else ...labels,
     if (c.writes) '${c.spaceMb} MB',
   ].join(' · ');
-  final previousCleanup = page.installed?.cleanup == true;
-  final current = rights(old, previousCleanup);
+  Set<String> asks(ExtensionCopy copy) =>
+      rights(copy.review('', null, null), copy.cleanup);
+  final installed = page.installed!;
+  final added = asks(page.copy).difference(asks(installed));
+  final current = rights(old, installed.cleanup);
   final proposed = rights(next, page.copy.cleanup);
   final more =
       page.requestsMore ||
@@ -636,6 +639,7 @@ List<Widget> _changes(
       !current.containsAll(proposed) ||
       next.spaceMb > old.spaceMb;
   return [
+    if (added.isNotEmpty) Text('New requests: ${added.join(', ')}.'),
     if (more)
       const Text('Check the increased limits or new access before replacing.'),
     Wrap(

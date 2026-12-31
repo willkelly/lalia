@@ -713,11 +713,12 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
     live
 }
 
-pub(super) fn directed() -> [String; 3] {
+pub(super) fn directed() -> [String; 4] {
     [
         format!("Chat refused {}", features::SAME_EVENT),
         cell(HALF_STOP),
         features::EDIT_BESIDE_NEWER.into(),
+        voice::cell("app ended"),
     ]
 }
 
@@ -725,7 +726,7 @@ pub(super) fn directed() -> [String; 3] {
 pub(super) fn on_purpose(totals: &Seen) {
     let dir = tempfile::tempdir().unwrap();
     worker::run(async {
-        let [same, half, edit] = directed();
+        let [same, half, edit, ended] = directed();
         first::step("directed", 0, None, format_args!("{same}"));
         let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
         h.connect().await;
@@ -758,6 +759,11 @@ pub(super) fn on_purpose(totals: &Seen) {
         h.run(&changes, &plan, 0, &mut trace, &mut Seen::default())
             .await;
         totals.add_of(&h.features.seen, &edit);
+
+        first::step("directed", 3, Some(0), format_args!("{ended}"));
+        let mut seen = Seen::default();
+        screen::viewer_sound(&mut seen).await;
+        totals.add_of(&seen, &ended);
     });
 }
 

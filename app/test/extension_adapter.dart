@@ -747,8 +747,8 @@ void main() {
     final first = dialog();
     expect(
       (first.page as IncomingExtension).choices,
-      noAccess.edit(channel: quietChat),
-      reason: 'no rights before consent',
+      noAccess.edit(channel: quietChat, read: true, mark: true),
+      reason: 'suggest just the requested filter rights',
     );
     store.dispatch(
       ChooseExtensionRights(
@@ -866,8 +866,10 @@ void main() {
       await refresh(2);
       store.reviewExtension(store.state.core.fileUses!.single);
       await inspected();
-      final choices = (dialog().page as IncomingExtension).choices!.edit(
-        records: const RecordAccess(read: true, save: true),
+      final choices = (dialog().page as IncomingExtension).choices!;
+      expect(
+        choices,
+        noAccess.edit(channel: quietChat, records: bridge.incoming.records),
       );
       for (final bad in [
         choices.edit(spaceMb: 0x100000000),
@@ -951,7 +953,7 @@ void main() {
     }
   });
 
-  test('a command gets only a separately chosen submission right', () async {
+  test('a command gets only the confirmed submission right', () async {
     bridge
       ..incoming = const ExtensionCopyDto(
         requestsRandom: false,
@@ -968,11 +970,13 @@ void main() {
     await refresh(2);
     store.reviewExtension(store.state.core.fileUses!.single);
     await inspected();
-    final initial = (dialog().page as IncomingExtension).choices!;
-    expect(initial, commandAccess(quietChat));
+    final granted = (dialog().page as IncomingExtension).choices!;
+    expect(granted, commandAccess(quietChat).edit(submit: true));
+    store.dispatch(
+      ChooseExtensionRights(dialog().request, granted.edit(submit: false)),
+    );
     press(.installOn);
     expect(bridge.installations, isEmpty);
-    final granted = initial.edit(submit: true);
     expect(granted.chooseChannel('new').enabled, isFalse);
     expect(granted.edit(read: true).valid, isFalse);
     expect(granted.edit(spaceMb: 1).valid, isFalse);
@@ -1012,7 +1016,7 @@ void main() {
         channel: quietChat,
         read: false,
         mark: false,
-        records: noRecords,
+        records: const RecordAccess(read: true, save: true),
         random: false,
         localDate: false,
       ),

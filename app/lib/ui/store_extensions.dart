@@ -323,41 +323,12 @@ extension SavedExtensions on Store {
             ? card.file.key.chatIdHex
             : previous.channel;
         final selected = window.channels.containsKey(channel) ? channel : '';
-        final copy = result.incoming;
-        final same = previous?.channel == selected ? previous : null;
-        final prior =
-            same?.records == null &&
-                same?.submit == null &&
-                same?.sources == null
-            ? same ?? noAccess
-            : noAccess;
-        final records = copy.records?.review(
-          same,
-          selected,
-          addsCleanup: copy.cleanup && old?.cleanup != true,
-        );
         answer = IncomingExtension(
           result.incoming,
           poster: (name: result.author, device: result.device),
           installed: old,
           allowed: result.decision != null,
-          choices: copy.command != null
-              ? commandAccess(selected)
-              : copy.sources?.review(previous) ??
-                    records?.edit(
-                      random:
-                          records.enabled &&
-                          copy.requestsRandom &&
-                          same?.random == true,
-                      localDate:
-                          records.enabled &&
-                          copy.requestsDate &&
-                          same?.localDate == true,
-                      on:
-                          records.on_ &&
-                          (!copy.requestsDate || same?.localDate == true),
-                    ) ??
-                    prior.edit(channel: selected),
+          choices: result.incoming.review(selected, old, previous),
         );
       }
       if (!current()) return;

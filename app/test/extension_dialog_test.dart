@@ -183,7 +183,47 @@ void main() {
   test('record replacements keep only reviewed record rights', () {
     const request = RecordAccess(read: true, save: true);
     const reader = RecordAccess(read: true, save: false);
-    final first = request.review(null, 'general');
+    ExtensionCopy list(
+      RecordAccess rights, {
+      bool random = false,
+      bool cleanup = false,
+    }) => ExtensionCopy(
+      name: 'list',
+      publisher: _copy.publisher,
+      digest: _copy.digest,
+      bytes: _copy.bytes,
+      pane: 'extension:${'a' * 64}:list:home',
+      records: rights,
+      cleanup: cleanup,
+      requestsPost: false,
+      requestsRandom: random,
+      requestsDate: false,
+    );
+    for (final rights in [reader, request]) {
+      for (final random in [true, false]) {
+        final copy = list(rights, random: random);
+        final offered = copy.review('general', null, null);
+        expect(
+          offered,
+          noAccess.edit(channel: 'general', records: rights, random: random),
+        );
+        final edited = offered.edit(spaceMb: 7, random: false);
+        expect(
+          edited.chooseChannel('trips', installing: true),
+          edited.edit(channel: 'trips'),
+        );
+        expect(edited.chooseRecords(noRecords).enabled, isFalse);
+        expect(copy.review('', null, null).valid, isFalse);
+        expect(copy.review('general', copy, null).enabled, isFalse);
+      }
+    }
+    final reading = list(reader).review('general', null, null).edit(on: true);
+    expect(
+      list(request, random: true).review('general', list(reader), reading),
+      reading.edit(records: request, random: true),
+    );
+    final copy = list(request);
+    final first = copy.review('general', copy, null);
     expect(first.records, noRecords);
     expect(first.enabled, isFalse);
     expect(first.valid, isTrue);
@@ -192,18 +232,15 @@ void main() {
       isFalse,
     );
     expect(first.edit(random: true).valid, isFalse);
-    expect(
-      request.review(noAccess.edit(channel: 'general', read: true), 'general'),
-      first,
-    );
+    final other = noAccess.edit(channel: 'general', read: true);
+    expect(copy.review('general', copy, other), first);
     final saved = first.edit(records: request, spaceMb: 70, on: true);
-    expect(request.review(saved, 'general'), saved);
-    expect(
-      request.review(saved, 'general', addsCleanup: true),
-      saved.edit(records: reader),
-    );
+    expect(copy.review('general', copy, saved), saved);
+    final cleaning = list(request, cleanup: true);
+    expect(cleaning.review('general', copy, saved), saved);
+    expect(cleaning.review('general', copy, reading), reading);
     expect(saved.chooseChannel('general'), saved);
-    final fresh = request.review(null, 'trips');
+    final fresh = copy.review('trips', copy, null);
     expect(saved.chooseChannel('trips'), fresh);
     const calendar = ExtensionCopy(
       name: 'dates',
@@ -222,7 +259,7 @@ void main() {
     expect(staysOn(dated), isTrue);
     expect(staysOn(dated.edit(localDate: false)), isFalse);
     expect(dated.chooseChannel('trips'), fresh);
-    expect(request.review(saved, 'trips'), fresh);
+    expect(copy.review('trips', copy, saved), fresh);
     expect(fresh.spaceMb, 50);
     expect(fresh.on_, isFalse);
     // Turning saving off hides the input. An unfinished limit must not
@@ -231,16 +268,16 @@ void main() {
     expect(unfinished.valid, isFalse);
     expect(unfinished.chooseRecords(reader).valid, isTrue);
     expect(unfinished.chooseRecords(reader).writes, isFalse);
-    final restricted = reader.review(saved, 'general');
+    final restricted = list(reader).review('general', copy, saved);
     expect(restricted.enabled, isTrue);
     expect(restricted.writes, isFalse);
     expect(restricted.spaceMb, 70);
-    expect(request.review(restricted, 'general'), restricted);
+    expect(copy.review('general', copy, restricted), restricted);
     expect(saved.edit(spaceMb: 80).increasesSpaceOnly(saved), isTrue);
     expect(saved.edit(spaceMb: 80).increasesSpaceOnly(restricted), isFalse);
   });
 
-  testWidgets('directory permissions start off and follow their names', (
+  testWidgets('directory permissions follow the request and their names', (
     tester,
   ) async {
     final store = await pumpApp(tester, size: const Size(900, 800));
@@ -268,11 +305,24 @@ void main() {
         IncomingExtension(next, installed: old, allowed: true).requestsMore;
     expect(asksForMore(fewer, copy), isTrue);
     expect(asksForMore(copy, fewer), isFalse);
+    for (final sources in [
+      noSources.change(people: true),
+      noSources.change(channels: true),
+      request,
+    ]) {
+      final offered = directory(sources).review('general', null, null);
+      expect(offered, noAccess.edit(sources: sources, spaceMb: 0));
+      expect(copy.review('', directory(sources), offered).sources, request);
+    }
     store.dispatch(const OpenExtension());
     store.dispatch(
       ExtensionInspected(
         _dialog(store).request,
-        IncomingExtension(copy, choices: request.review(null), allowed: true),
+        IncomingExtension(
+          copy,
+          choices: copy.review('', null, null),
+          allowed: true,
+        ),
       ),
     );
     await tester.pumpAndSettle();
@@ -282,6 +332,10 @@ void main() {
     const presence = 'Also show who is online';
     const channels = 'Read channel names in this network';
     const unread = 'Also show unread counts';
+    expect(selected().sources, request);
+    expect(selected().on_, isFalse);
+    await _press(tester, people);
+    await _press(tester, channels);
     expect(selected().sources, noSources);
     expect(selected().valid, isTrue);
     expect(selected().channel, isEmpty);
@@ -316,7 +370,8 @@ void main() {
     await _press(tester, people);
     expect(selected().sources!.presence, isFalse);
     final old = selected().edit(on: true);
-    final replacement = request.change(unread: false).review(old);
+    final less = directory(request.change(unread: false));
+    final replacement = less.review('', copy, old);
     expect(replacement.sources, noSources.change(people: true, channels: true));
     expect(replacement.on_, isTrue);
     await _press(tester, channels);
@@ -641,7 +696,13 @@ void main() {
         pane: 'extension:${'a' * 64}:picnic:home',
       );
       store.dispatch(const OpenExtension());
-      inspect(IncomingExtension(list, choices: noAccess, allowed: true));
+      inspect(
+        IncomingExtension(
+          list,
+          choices: list.review('', null, null),
+          allowed: true,
+        ),
+      );
       await tester.pumpAndSettle();
       final disclosure = find.textContaining(_cleanup);
       expect(
@@ -853,6 +914,44 @@ void main() {
   });
 
   test('a blocked change cannot be forced by sending the action', () {
+    ExtensionCopy command(bool random, bool post) => ExtensionCopy(
+      name: 'units',
+      publisher: _copy.publisher,
+      digest: _copy.digest,
+      bytes: _copy.bytes,
+      command: 'units',
+      cleanup: false,
+      requestsPost: post,
+      requestsRandom: random,
+      requestsDate: false,
+    );
+    final all = command(true, true);
+    final submit = commandAccess('general').edit(submit: true);
+    for (final post in [false, true]) {
+      for (final random in [false, true]) {
+        final copy = command(random, post);
+        final offered = copy.review('general', null, null);
+        expect(offered, submit.edit(postAnswer: post, random: random));
+        final refused = offered.edit(submit: false);
+        expect(refused, commandAccess('general'));
+        expect(
+          refused.chooseChannel('trips', installing: true),
+          commandAccess('trips'),
+        );
+        expect(all.review('general', copy, refused), refused);
+        final saved = offered.edit(on: true);
+        expect(
+          all.review('general', copy, saved),
+          saved.edit(postAnswer: true, random: true),
+        );
+        expect(all.review('general', all, saved), saved);
+        expect(
+          copy.review('general', all, all.review('general', null, null)),
+          offered,
+        );
+        expect(copy.review('trips', copy, saved), commandAccess('trips'));
+      }
+    }
     for (final copy in [
       const IncomingExtension(_copy, allowed: false),
       for (final byName in [true, false])

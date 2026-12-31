@@ -165,7 +165,13 @@ void main() {
       await spare.rename(worker.path);
       await choose('Look again');
       expect(find.text('Install only'), findsOneWidget);
-      expect((page() as IncomingExtension).choices?.read, isFalse);
+      expect((page() as IncomingExtension).choices?.read, isTrue);
+      expect((page() as IncomingExtension).choices?.mark, isTrue);
+      expect(await slot.exists(), isFalse);
+      await choose(read);
+      await choose('Mark messages on this device');
+      expect((page() as IncomingExtension).choices?.enabled, isFalse);
+      await choose('Install and turn on');
       expect(await slot.exists(), isFalse);
       await choose(read);
       await choose('Mark messages on this device');
@@ -294,9 +300,7 @@ void main() {
       await until(store, (_) => store.canReviewExtension(saved('list')));
       await tester.pumpAndSettle();
       await review('list');
-      expect((page() as IncomingExtension).choices?.writes, isFalse);
-      await choose('Read this extension’s records in this channel');
-      await choose('Also save changes when I act');
+      expect((page() as IncomingExtension).choices?.writes, isTrue);
       expect(page(), isA<IncomingExtension>());
       final dialog = store.state.dialog as ExtensionDialog;
       final choices = (dialog.page as IncomingExtension).choices!;
@@ -317,9 +321,7 @@ void main() {
 
       // Mira's Hello cannot say whether she understands this format.
       await review('list');
-      expect((page() as IncomingExtension).choices?.writes, isFalse);
-      await choose('Read this extension’s records in this channel');
-      await choose('Also save changes when I act');
+      expect((page() as IncomingExtension).choices?.writes, isTrue);
       await choose('Install and turn on');
       expect(page(), isA<InstalledExtension>());
       await until(
@@ -365,6 +367,8 @@ void main() {
     } else {
       await spare.rename(worker.path);
       await review('list');
+      expect((page() as IncomingExtension).choices?.writes, isTrue);
+      await choose('Read this extension’s records in this channel');
       expect((page() as IncomingExtension).choices?.writes, isFalse);
       await choose('Read this extension’s records in this channel');
       await choose('Also save changes when I act');

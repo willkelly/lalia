@@ -48,48 +48,81 @@ extension DirectoryAccess on ExtensionSources {
     unread: (channels ?? this.channels) && (unread ?? this.unread),
   );
 
-  // On replacement keep only rights that were granted and are still
-  // requested. A new request always starts unchecked.
+  // Compare requests independently of the choices in the review.
   ExtensionSources intersect(ExtensionSources old) => change(
     people: people && old.people,
     presence: presence && old.presence,
     channels: channels && old.channels,
     unread: unread && old.unread,
   );
-
-  ExtensionChoices review(ExtensionChoices? saved) => noAccess.edit(
-    spaceMb: 0,
-    sources: intersect(saved?.sources ?? noSources),
-    on: saved?.on_ == true && saved?.sources != null,
-  );
 }
 
-extension RecordReview on RecordAccess {
+extension ReviewChoices on ExtensionCopy {
+  bool get filter => sources == null && records == null && command == null;
+
   ExtensionChoices review(
+    String channel,
+    ExtensionCopy? installed,
     ExtensionChoices? saved,
-    String channel, {
-    bool addsCleanup = false,
-  }) {
-    if (saved?.channel != channel) saved = null;
-    final old = saved?.records;
-    final canRead = read && old?.read == true;
+  ) {
+    if (installed == null ||
+        sources == null && saved?.channel != '' && saved?.channel != channel) {
+      saved = null;
+    }
+    // A new request is a suggestion. A missing record is not consent.
+    bool suggest(bool? asked, bool? allowed) =>
+        installed == null ||
+        saved != null && (asked != true || allowed == true);
+    final old = installed?.sources;
+    final names = saved?.sources;
+    final requested = sources;
+    final canRead =
+        records?.read == true &&
+        suggest(installed?.records?.read, saved?.records?.read);
+    final submit = command == null
+        ? null
+        : suggest(installed?.command != null, saved?.submit);
+    final canSave =
+        canRead &&
+        records?.save == true &&
+        suggest(installed?.records?.save, saved?.records?.save);
+    final space = saved?.validSpace == true ? saved!.spaceMb : noAccess.spaceMb;
     return noAccess.edit(
-      channel: channel,
-      spaceMb: old != null ? saved!.spaceMb : noAccess.spaceMb,
-      records: RecordAccess(
-        read: canRead,
-        save: canRead && save && !addsCleanup && old?.save == true,
+      channel: sources == null ? channel : '',
+      spaceMb: sources != null || command != null ? 0 : space,
+      sources: requested?.change(
+        people: requested.people && suggest(old?.people, names?.people),
+        presence: requested.presence && suggest(old?.presence, names?.presence),
+        channels: requested.channels && suggest(old?.channels, names?.channels),
+        unread: requested.unread && suggest(old?.unread, names?.unread),
       ),
-      on: canRead && saved?.on_ == true,
+      records: records == null
+          ? null
+          : RecordAccess(read: canRead, save: canSave),
+      read: filter && suggest(installed?.filter, saved?.read),
+      mark: filter && suggest(installed?.filter, saved?.mark),
+      submit: submit,
+      postAnswer:
+          requestsPost && suggest(installed?.requestsPost, saved?.postAnswer),
+      random:
+          (submit == true || canRead) &&
+          requestsRandom &&
+          suggest(installed?.requestsRandom, saved?.random),
+      localDate: canRead && requestsDate && saved?.localDate == true,
+      on: saved?.on_ == true,
     );
   }
 }
 
 extension ExtensionLimits on ExtensionChoices {
-  ExtensionChoices chooseChannel(String next) {
+  ExtensionChoices chooseChannel(String next, {bool installing = false}) {
     if (next == channel) return this;
+    if (installing) return edit(channel: next);
     if (submit != null) return commandAccess(next);
-    return records?.review(null, next) ?? noAccess.edit(channel: next);
+    return noAccess.edit(
+      channel: next,
+      records: records == null ? null : noRecords,
+    );
   }
 
   ExtensionChoices chooseRecords(RecordAccess access) => edit(

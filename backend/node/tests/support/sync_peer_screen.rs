@@ -677,46 +677,64 @@ fn a_click_on_the_same_app_starts_a_recording_only_after_a_break() {
 
 #[test]
 fn a_viewer_hears_each_new_app_sound_with_or_without_silence_between() {
+    evidence::fixed(|| worker::run(viewer_sound(&mut Seen::default())));
+}
+
+pub(super) async fn viewer_sound(seen: &mut Seen) {
     use voice::Act::{Join, Screen};
 
-    evidence::fixed(|| {
-        worker::run(async {
-            let dir = tempfile::tempdir().unwrap();
-            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
-            let mut seen = Seen::default();
-            let mut streams = BTreeSet::new();
-            h.connect().await;
-            h.drain(0).await;
-            for (i, act) in [
-                (0, Join((Channel, None))),
-                (1, Join((Channel, None))),
-                (0, Screen(Act::Share)),
-                (0, Screen(Act::Pick)),
-                (1, Screen(Act::Watch(0))),
-                (0, Screen(Act::Sound(Some(0)))),
-                (0, Screen(Act::Plays(true))),
-                (0, Screen(Act::Sound(None))),
-                (0, Screen(Act::Sound(Some(0)))),
-                (0, Screen(Act::Plays(true))),
-                // A new choice also replaces the stream without a silent interval.
-                (0, Screen(Act::Sound(Some(1)))),
-                (0, Screen(Act::Plays(true))),
-                (0, Screen(Act::Stop)),
-            ] {
-                h.act_voice(i, act, &mut seen).await;
-                h.voices(&mut seen, true).await;
-                if let Screen(Act::Plays(true)) = act {
-                    // Each Plays sends a fresh word. The worker keeps the last one even on Stop.
-                    let viewer = h.peers[1].voice.worker.as_ref().unwrap();
-                    let heard = viewer.heard.borrow();
-                    assert_eq!(heard.word, Some(h.said));
-                    assert!(streams.insert(heard.app_stream.unwrap()), "reused stream");
-                }
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+    let mut streams = BTreeSet::new();
+    let mut last = None;
+    h.connect().await;
+    h.drain(0).await;
+    for (i, act) in [
+        (0, Join((Channel, None))),
+        (1, Join((Channel, None))),
+        (0, Screen(Act::Share)),
+        (0, Screen(Act::Pick)),
+        (1, Screen(Act::Watch(0))),
+        (0, Screen(Act::Sound(Some(0)))),
+        (0, Screen(Act::Plays(true))),
+        // Silence clears the playing indicator but keeps the recording.
+        (0, Screen(Act::Plays(false))),
+        (0, Screen(Act::Plays(true))),
+        (0, Screen(Act::Sound(None))),
+        (0, Screen(Act::Sound(Some(0)))),
+        (0, Screen(Act::Plays(true))),
+        // A new choice also replaces the stream without a silent interval.
+        (0, Screen(Act::Sound(Some(1)))),
+        (0, Screen(Act::Plays(true))),
+        (0, Screen(Act::Stop)),
+    ] {
+        h.act_voice(i, act, seen).await;
+        h.voices(seen, true).await;
+        if let Screen(Act::Sound(Some(_))) = act {
+            last = None;
+        }
+        if let Screen(Act::Plays(on)) = act {
+            assert!(h.viewers(0).contains(&1));
+            let viewer = h.peers[1].voice.worker.as_ref().unwrap();
+            let heard = viewer.heard.borrow();
+            let stream = heard.app_stream.unwrap();
+            let number = h.peers[0].voice.recorder.as_ref().unwrap().number;
+            if let Some((choice, before, word)) = last {
+                assert_eq!((number, stream), (choice, before));
+                // Even the silent step advances said. Only playing sends it.
+                assert_ne!(h.said, word);
+                assert_eq!(heard.word, Some(if on { h.said } else { word }));
+            } else {
+                assert!(on && streams.insert(stream), "reused or lost stream");
+                assert_eq!(heard.word, Some(h.said));
             }
-            h.disconnect(&mut Trace::default()).await;
-            for p in &h.peers {
-                live::close(p).await;
+            if on {
+                last = Some((number, stream, h.said));
             }
-        });
-    });
+        }
+    }
+    h.disconnect(&mut Trace::default()).await;
+    for p in &h.peers {
+        live::close(p).await;
+    }
 }
