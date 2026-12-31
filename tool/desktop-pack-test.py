@@ -666,6 +666,20 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    def test_windows_worker_runs_without_the_apps_dlls(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)
+            worker = app / "lalia-highlight-worker.exe"
+            runtime = app / "vcruntime140.dll"
+            runtime.write_bytes(windows_program([], []))
+            worker.write_bytes(windows_program(["kernel32.dll"], ["user32.dll"]))
+            packing.check_worker(app, "windows", packing.digest(worker))
+            for early, late in [([runtime.name], []), ([], [runtime.name])]:
+                with self.subTest(early=early, late=late):
+                    worker.write_bytes(windows_program(early, late))
+                    with self.assertRaisesRegex(SystemExit, "vcruntime140.dll"):
+                        packing.check_worker(app, "windows", packing.digest(worker))
+
     def test_worker_moves_only_with_the_matching_build(self):
         for system, name in [("linux", "lalia-highlight-worker"), ("windows", "lalia-highlight-worker.exe"),
                              ("macos", "Contents/Helpers/lalia-highlight-worker")]:

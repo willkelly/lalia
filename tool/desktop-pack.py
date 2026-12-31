@@ -497,9 +497,19 @@ def build_worker(cached):
         targets = MAC_TARGETS if mac else []
         for target in targets:
             command.extend(["--target", target])
+        if system == "windows":
+            # Append to .cargo/config.toml for this target only. Host build
+            # scripts and proc macros must keep their usual runtime.
+            msvc = "x86_64-pc-windows-msvc"
+            command.extend(["--target", msvc, "--config",
+                            f'target.{msvc}.rustflags=["-C", "target-feature=+crt-static"]'])
         subprocess.run(command, check=True)
-        if mac:
+        if mac or system == "windows":
             binary.parent.mkdir(parents=True, exist_ok=True)
+        if system == "windows":
+            binary.unlink(missing_ok=True)  # An earlier Cargo build may have hard-linked it.
+            shutil.copyfile(TARGET / msvc / "release" / binary.name, binary)
+        elif mac:
             subprocess.run(["lipo", "-create", "-output", binary,
                             *(TARGET / t / "release" / WORKER for t in targets)], check=True)
             subprocess.run(["codesign", "--force", "--sign", "-", binary], check=True)
@@ -527,7 +537,10 @@ def check_worker(app, system, pin):
     if system != "windows" and not os.access(worker, os.X_OK):
         refuse("extension worker lost its executable bit")
     if system == "windows":
-        pe_tables(worker, x64=True)
+        # The worker runs alone in its protected folder, without the app's DLLs.
+        for name, _ in imports(worker, x64=True):
+            if not WINDOWS.fullmatch(name):
+                refuse(f"the extension worker needs a non-system DLL: {name}")
     if list(app.rglob(worker.name)) != [worker]:
         refuse("extra copy of the extension worker")
 
