@@ -7,7 +7,7 @@ use std::fs::{self, File, Metadata};
 use std::io::Write;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-#[cfg(any(feature = "highlight-trial", feature = "installed-extensions"))]
+#[cfg(feature = "highlight-trial")]
 use std::time::{Duration, Instant};
 #[cfg(any(feature = "highlight-trial", feature = "installed-extensions"))]
 use tempfile::NamedTempFile;
@@ -97,11 +97,7 @@ fn verify(bytes: &[u8]) -> io::Result<Package<'_>> {
     #[cfg(not(feature = "installed-extensions"))]
     let result = package::open(bytes);
     #[cfg(feature = "installed-extensions")]
-    let result = package::inspect(bytes).and_then(|package| {
-        permissions::supported(&package.request)
-            .then_some(package)
-            .ok_or(package::Invalid::Newer)
-    });
+    let result = package::inspect(bytes);
     result.map_err(io::Error::other)
 }
 
@@ -113,6 +109,17 @@ pub struct Review {
 
 impl Review {
     pub fn read(path: &Path) -> io::Result<Self> {
+        let review = Self::verified(path)?;
+        #[cfg(feature = "installed-extensions")]
+        if !permissions::supported(&review.details().request) {
+            return Err(io::Error::other(package::Invalid::Newer));
+        }
+        Ok(review)
+    }
+
+    // A signed copy with understood but unsupported requests can still
+    // be identified, compared with its replacement and removed.
+    fn verified(path: &Path) -> io::Result<Self> {
         let bytes = read_package(path)?;
         verify(&bytes)?;
         Ok(Self {
@@ -161,7 +168,7 @@ pub(super) fn check(worker: &Path, component: &[u8]) -> io::Result<()> {
     exercise(|text, names, answers, deadline| worker.filter(text, names, answers, deadline))
 }
 
-#[cfg(any(feature = "highlight-trial", feature = "installed-extensions"))]
+#[cfg(feature = "highlight-trial")]
 fn exercise(
     mut filter: impl FnMut(String, bool, bool, Instant) -> io::Result<u8>,
 ) -> io::Result<()> {
@@ -294,7 +301,7 @@ impl Library {
         }
         let dest = self.slot(new);
         if let Some(old_pin) = previous {
-            let previous = Review::read(&dest)?;
+            let previous = Review::verified(&dest)?;
             let old = previous.details();
             if old.name != new.name || old.pin != old_pin || old.publisher != new.publisher {
                 return Err(io::Error::other("different installation or publisher"));
@@ -364,7 +371,7 @@ impl Library {
     }
 
     fn installed(&self, name: &str) -> io::Result<Review> {
-        let review = Review::read(&self.entry(name)?)?;
+        let review = Review::verified(&self.entry(name)?)?;
         if review.details().name != name {
             return Err(io::Error::other("wrong slot"));
         }

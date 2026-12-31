@@ -13,6 +13,22 @@ fn unimplemented_questions_never_share_a_worker_or_a_grant() {
         assert!(supported(&Request::parse(declaration, save).unwrap()));
     }
     for (places, rights) in [
+        ("beside", "shown-text mark"),
+        ("pane:home format:3:1,2,3", save),
+        ("pane:home format:3:1,2,3 cleanup", save),
+        ("pane:home format:3:0,1,2,3,4,5 cleanup", save),
+        ("pane:home format:3:1,2,3", "read-own"),
+        ("pane:home", "people"),
+        ("pane:home", "channels"),
+        ("pane:home", "people presence channels unread"),
+        ("answer command:units", "argument"),
+        ("answer command:mirror", "argument"),
+        ("answer command:units", "argument post"),
+        ("answer command:roll", "argument random post"),
+    ] {
+        assert!(supported(&Request::parse(places, rights).unwrap()));
+    }
+    for (places, rights) in [
         ("card", "read-card share"),
         ("pane:x", "people"),
         ("pane:home beside", "people shown-text mark"),
@@ -25,6 +41,10 @@ fn unimplemented_questions_never_share_a_worker_or_a_grant() {
             "read-own local-date save-on-press",
         ),
         ("pane:home", "people local-date"),
+        (
+            "pane:home format:2:0,1,2",
+            "read-own local-date save-on-press",
+        ),
     ] {
         assert!(!supported(&Request::parse(places, rights).unwrap()));
     }
@@ -408,13 +428,13 @@ fn only_the_reviewed_channel_can_grant_submission_without_other_access() {
 }
 
 #[test]
-fn dated_grants_bind_channel_format_and_both_reviewed_rights() {
+fn record_grants_bind_channel_format_and_both_reviewed_rights() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(&dir.path().join("library")).unwrap();
     let network = NetworkId::from_bytes([1; 32]);
     let device = DeviceId::from_bytes([2; 32]);
     for requested in [false, true] {
-        let copy = Details {
+        let dated = Details {
             request: Request::parse(
                 "pane:home format:2:0,1,2",
                 if requested {
@@ -427,10 +447,22 @@ fn dated_grants_bind_channel_format_and_both_reviewed_rights() {
             .into(),
             ..directory("channels")
         };
+        let copy = Details {
+            request: Request::parse(
+                "pane:home format:2:0,1,2",
+                if requested {
+                    "read-own save-on-press"
+                } else {
+                    "read-own"
+                },
+            )
+            .unwrap()
+            .into(),
+            ..dated.clone()
+        };
         for (read, save) in [(false, false), (true, false), (false, true), (true, true)] {
             let rights = Rights {
                 records: Some(ExtensionRecordAccessDto { read, save }),
-                local_date: true,
                 ..Rights::default()
             };
             let selected = Choices {
@@ -439,10 +471,24 @@ fn dated_grants_bind_channel_format_and_both_reviewed_rights() {
                 space_bytes: 50 * MB,
                 on: true,
             };
+            let with_date = Choices {
+                rights: Rights {
+                    local_date: true,
+                    ..rights
+                },
+                ..selected
+            };
+            assert!(Saved::new(network, device, &dated, with_date).is_err());
+            assert!(Saved::new(network, device, &copy, with_date).is_err());
             let result = Saved::new(network, device, &copy, selected);
             assert_eq!(result.is_ok(), read && (!save || requested));
             let Ok(mut record) = result else { continue };
             assert_eq!(record.format, 2);
+            let mut older = record.clone();
+            older.choices = with_date;
+            library.save(&dated, &older).unwrap();
+            assert!(library.saved(network, device, &dated).is_none());
+            assert!(older.switch(&library, &dated, true, None).is_err());
             assert_eq!(rights.writes(), save);
             for mixed in [
                 Rights {

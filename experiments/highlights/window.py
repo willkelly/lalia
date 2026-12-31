@@ -29,7 +29,7 @@ def prepare(folder):
                and row["target"]["name"] == "lalia-highlight-worker")
     spare = Path(shutil.copy(worker, folder / "spare"))
     os.environ["LALIA_BUILD_WORKER_SHA256"] = digest(spare)
-    for name, feature in [("ordinary", None), ("installed", passive.FIXTURES)]:
+    for name, feature in [("ordinary", None), ("installed", passive.INSTALLED)]:
         api, = (f for row in passive.build(feature) if row["reason"] == "compiler-artifact"
                 and row["target"]["name"] == "lalia_api" for f in row["filenames"]
                 if f.endswith(".so"))

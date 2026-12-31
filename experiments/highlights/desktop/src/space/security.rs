@@ -4,7 +4,7 @@ use super::{Local, check, wide, win};
 use crate::policy::{Descriptor, Entry, Object, READ_EXECUTE, require};
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::ptr::{from_mut, null, null_mut};
+use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::{Authorization::*, *};
 use windows_sys::Win32::System::Threading::*;
@@ -240,26 +240,6 @@ impl Creation {
                 (*info.0.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
             require(!actual.is_null() && EqualSid(actual, package) != 0)?;
         }
-        let mut flag = 0u32;
-        let mut written = 0;
-        // SAFETY: one writable DWORD and a separate returned length.
-        let result = unsafe {
-            check(GetTokenInformation(
-                handle,
-                TokenIsLessPrivilegedAppContainer,
-                from_mut(&mut flag).cast(),
-                4,
-                &mut written,
-            ))
-        };
-        match result {
-            Ok(()) => require(written == 4 && flag == 1)?,
-            Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
-                #[cfg(test)]
-                super::trial::LPAC_UNCONFIRMED.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            Err(e) => return Err(e),
-        }
         // SAFETY: only the suspended child's primary token is adjusted.
         unsafe {
             decisions(handle, &sid, &text(package)?)?;
@@ -280,6 +260,9 @@ impl Creation {
     }
 }
 
+// LPAC denies the all-packages grant and accepts restricted packages.
+// Boot 15 (5aebd92a7) measured these four decisions before resume:
+// ordinary AppContainer 0111, LPAC 0101.
 fn decisions(token: HANDLE, user: &str, package: &str) -> io::Result<()> {
     let mut copy = null_mut();
     // SAFETY: AccessCheck requires an identification token. Never impersonate.
@@ -318,5 +301,7 @@ fn decisions(token: HANDLE, user: &str, package: &str) -> io::Result<()> {
         };
         require(rights == expected && u32::from(allowed != 0) == expected)?;
     }
+    #[cfg(test)]
+    super::trial::CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }

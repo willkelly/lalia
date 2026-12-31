@@ -436,16 +436,21 @@ BUILD_SYSTEM = {"linux": "linux", "darwin": "macos", "win32": "windows"}
 
 
 def check_pins(library, pin):
-    """Check the compiled launcher and exclude every disposable signed fixture."""
+    """Require the installed launcher and reject stale builds with test code or package pins."""
     contents = library.read_bytes()
     if pin.encode("ascii") not in contents:
         refuse(f"{library} has no pin for this worker")
+    if b"inspection only for this component" in contents or b"Install cleanup:" in contents:
+        refuse(f"{library} includes extension trial code")
+    fixtures = {"picnic": "9d76a10133db30787f12101c2390dec4318d505542cdc2ab2350bbcfdec8cf67",
+                "picnic-only": "1eff02c58ce2dd760425f010b3d189ff8f34801f259297c9f69d49c4e633fb0d"}
     for header, body in [("friends", "friends"), ("list", "reducing-list"), ("reducing-list", "reducing-list")]:
         signed = (ROOT / f"backend/release/vectors/{header}.txt").read_bytes()
         component = (ROOT / f"experiments/highlights/{body}.wat").read_bytes()
-        fixture = hashlib.sha256(signed + component)
-        if fixture.hexdigest().encode("ascii") in contents or fixture.digest() in contents:
-            refuse(f"{library} accepts the {header} test fixture")
+        fixtures[header] = hashlib.sha256(signed + component).hexdigest()
+    for header, fixture in fixtures.items():
+        if fixture.encode("ascii") in contents or bytes.fromhex(fixture) in contents:
+            refuse(f"{library} contains a stale package pin for {header}")
 
 
 def worker_pair(target, system, pin, *, save=False, stage=None):
@@ -463,20 +468,18 @@ def worker_pair(target, system, pin, *, save=False, stage=None):
         refuse("the worker differs from its build digest")
     manifest = folder / (WORKER + ".sha256")
     text = "\n".join([pin, *map(digest, libraries)]) + "\n"
-    if save:
-        for library in libraries:
-            check_pins(library, pin)
-        manifest.write_text(text, "ascii")
-    elif manifest.read_text("ascii") != text:
+    if not save and manifest.read_text("ascii") != text:
         refuse("the worker and library are from different builds")
+    for library in libraries:
+        check_pins(library, pin)
+    if save:
+        manifest.write_text(text, "ascii")
     if mac and stage:
         embedded = stage / "Contents/Frameworks/liblalia_api.dylib"
         signed = digest(embedded)
         if (folder / (WORKER + ".embedded")).read_text("ascii") != f"{pin}\n{signed}\n":
             refuse("the signed library differs from the one embedded with this worker")
         check_pins(embedded, pin)
-    elif stage:
-        check_pins(libraries[0], pin)
 
 
 def build_worker(cached):

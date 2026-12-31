@@ -19,7 +19,7 @@
 
 # Features that are off by default and that a suite turns on.
 # The tests of lalia-screen turn on its invented pictures themselves.
-features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/windows-films", "lalia-voice/opus", "lalia-voice/strong", "lalia-screen/codec", "lalia-screen/drawn", "lalia-api/highlight-trial", "lalia-api/desktop-extensions", "lalia-api/installed-extensions", "lalia-api/extension-fixtures"]
+features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/windows-films", "lalia-voice/opus", "lalia-voice/strong", "lalia-screen/codec", "lalia-screen/drawn", "lalia-api/highlight-trial", "lalia-api/desktop-extensions", "lalia-api/installed-extensions"]
 
 # Separate desktop experiment. Keep Wasmtime out of the normal Rust suite.
 [suite.highlights]
@@ -31,6 +31,7 @@ files = ["experiments/highlights/src/linux.rs", "experiments/highlights/pipe.rs"
          "experiments/highlights/tests/profile.rs",
          "experiments/highlights/desktop/src/installed.rs",
          "experiments/highlights/desktop/src/policy.rs",
+         "experiments/highlights/desktop/src/space/targets.rs",
          "experiments/highlights/src/macos.rs", # GitHub Mac overflow case only
          "experiments/highlights/kit/template/guest/tests/wire.rs",
          "experiments/highlights/kit/template/src/lib.rs",
@@ -39,7 +40,7 @@ files = ["experiments/highlights/src/linux.rs", "experiments/highlights/pipe.rs"
          "experiments/highlights/kit/directory/tests.rs",
          "experiments/highlights/kit/calendar/lib.rs",
          "experiments/highlights/kit/calendar/tests.rs"]
-passed = 218
+passed = 219
 skipped = 0
 
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
@@ -157,9 +158,10 @@ skipped = 2
 command = """
 cargo build --offline --locked --release -p lalia-api --features convert --example trial_peer --example convert_profile &&
 cargo build --offline --locked --release -p lalia-screen --bin lalia-share --features drawn &&
+python3 -B tool/extension-peers.py "${LALIA_OLD_PROGRAMS:?folder of kept programs}" "${CARGO_TARGET_DIR:-$PWD/target}/release/examples/trial_peer" &&
 python3 -B tool/two-computer-trial.py --kept "${LALIA_OLD_PROGRAMS:?folder of kept programs}" "${CARGO_TARGET_DIR:-$PWD/target}/release" --seed 145
 """
-passed = 168
+passed = 176
 skipped = 6
 
 # After `npm ci` and `../tool/service-rules --test` in cloudflare.

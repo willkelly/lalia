@@ -22,7 +22,6 @@ mod registration;
 mod security;
 #[cfg(test)]
 mod trial;
-pub(super) use launch::Targets;
 
 /// The API supplies its existing bounded, read-back-checked record store.
 pub trait Store: Send {
@@ -247,6 +246,8 @@ impl System for Windows {
             // No cancellation check or other fallible work before recording.
             s.children.insert(ticket, Arc::new(child));
             request.ticket = Some(ticket);
+            #[cfg(test)]
+            trial::CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(())
         })?;
         self.call("Verify job and restrictions", |s| {
@@ -426,7 +427,7 @@ pub(super) struct Running {
 }
 
 impl Running {
-    pub fn targets(&self) -> Arc<Targets> {
+    pub fn targets(&self) -> Arc<crate::targets::Pending> {
         self.child.targets.clone()
     }
 
@@ -438,7 +439,7 @@ impl Running {
         trial::before_stop(self);
         self.child.stop()?;
         self.child.wait()?;
-        let effects = self.child.targets.verify();
+        let effects = self.child.targets.stopped();
         let mut owner = self.space.0.lock().unwrap();
         owner.stop(self.ticket).map_err(|_| io::ErrorKind::Other)?;
         self.finished = true;

@@ -17,6 +17,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[path = "trial_peer/live.rs"]
 mod live;
+#[path = "trial_peer/records.rs"]
+mod records;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -335,7 +337,7 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
     let chats = list(c.channels.iter().map(|c| {
         format!(
             "{{\"id\":{},\"name\":{},\"kind\":{},\"archived\":{},\"unread\":{},\
-             \"preparing\":{},\"unconfirmed\":{},\"unconfirmed_at_leave\":{}}}",
+             \"preparing\":{},\"unconfirmed\":{},\"unconfirmed_at_leave\":{},\"newer\":{}}}",
             text(&c.id_hex),
             text(&c.name),
             text(&c.kind),
@@ -344,6 +346,7 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
             opt(error(&c.status).as_deref().map(text)),
             c.unconfirmed,
             opt(c.unconfirmed_at_leave),
+            c.needs_newer,
         )
     }));
     let people = list(c.network_names.iter().map(|d| {
@@ -382,7 +385,8 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
     };
     format!(
         "{{\"t\":{},\"rev\":{},\"show\":{},\"online\":{},\"routes\":{},\"problem\":{},\
-         \"waiting\":{},\"pending\":{},\"chats\":{chats},\"people\":{people},\"windows\":{windows}{}{}}}",
+         \"waiting\":{},\"pending\":{},\"chats\":{chats},\"people\":{people},\"windows\":{windows},\
+         \"rings\":{},\"alerts\":{}{}{}}}",
         now_ms(),
         f.state_rev,
         f.show_number,
@@ -395,6 +399,13 @@ fn frame(f: &SessionFrameDto, seen: &mut HashMap<(String, String), String>) -> S
         opt(c.last_error.as_deref().map(text)),
         pairs(&c.waiting),
         pairs(&c.pending_readers),
+        f.alerts.rings,
+        list(
+            f.alerts
+                .chats
+                .iter()
+                .map(|a| format!("[{},{}]", text(&a.item), a.count))
+        ),
         // Absent if they are as in the frame before.
         f.files.as_ref().map_or_else(String::new, |files| {
             format!(",\"files\":{}", list(files.iter().map(file)))
@@ -421,6 +432,7 @@ fn flag(s: &str) -> Result<bool> {
 #[derive(Default)]
 struct Peer {
     session: u64,
+    records: records::Trial,
     shows: u64,
     call: Option<live::Call>,
 }
@@ -429,6 +441,9 @@ impl Peer {
     /// Reads frames as the app does.
     fn opened(&mut self, s: SessionOpenDto) -> Result<String> {
         self.session = s.session_id;
+        if local_only() {
+            self.records = records::Trial::open(&s);
+        }
         let mut frames = App::open(self.session);
         std::thread::spawn(move || {
             let mut seen = HashMap::new();
@@ -553,6 +568,7 @@ impl Peer {
         let own = |s: &&str| (*s).to_owned();
         match command {
             ["ping"] => Ok("null".to_owned()),
+            ["records", args @ ..] if local_only() => self.records.run(id, args),
             ["kinds"] => kinds(),
             ["live", args @ ..] => live::run(id, &mut self.call, args),
             ["create", dir, name] => {

@@ -79,7 +79,7 @@ impl Process {
         Self(Kind::Installed(child))
     }
 
-    pub(super) fn targets(&self) -> Option<std::sync::Arc<super::space::Targets>> {
+    pub(super) fn targets(&self) -> Option<std::sync::Arc<crate::targets::Pending>> {
         match &self.0 {
             Kind::Installed(child) => Some(child.targets()),
             #[cfg(feature = "developer")]

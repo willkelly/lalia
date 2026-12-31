@@ -225,7 +225,7 @@ pub(in crate::api) fn resume_on_show(rt: &Arc<SessionRuntime>) {
             let Slot::Installed(copy) = slot else {
                 continue;
             };
-            if !copy.pinned() || controls.runner.current(&copy).is_some() {
+            if !copy.supported() || controls.runner.current(&copy).is_some() {
                 continue;
             }
             let Some(saved) = dialog
@@ -514,7 +514,7 @@ impl Panel {
         })
     }
 
-    /// Only a pinned package can expose controls. A new inspection
+    /// Only a supported package can expose controls. A new inspection
     /// or closing the panel expires this edit, including during cleanup.
     pub fn settings(&self) -> io::Result<u64> {
         self.review_settings(None)?
@@ -540,7 +540,9 @@ impl Panel {
                     .slots
                     .iter()
                     .find_map(|slot| match slot {
-                        Slot::Installed(copy) if copy.name == name && copy.pinned() => Some(copy),
+                        Slot::Installed(copy) if copy.name == name && copy.supported() => {
+                            Some(copy)
+                        }
                         Slot::Installed(_)
                         | Slot::Damaged { .. }
                         | Slot::Unavailable(_)

@@ -578,7 +578,7 @@ class TwoCopies(unittest.TestCase):
                 if replies:
                     append(during_second)
                 replies.append(first if not replies else second)
-                return replies[-1]
+                return len(replies), replies[-1]
 
             def more():
                 self.assertEqual(replies, [first])
@@ -593,6 +593,7 @@ class TwoCopies(unittest.TestCase):
 
         play([b"1 rust event\n", closing])
         play([closing], first="error -128", second="error -128")
+        play([closing], during_second=b"3 app closed\n")
         for answer in ("yes", "reply without errn", "reply errn 0", "reply errn -1280", "error -600"):
             with self.subTest(answer=answer):
                 with self.assertRaisesRegex(SystemExit, "first Cmd"):
@@ -603,8 +604,9 @@ class TwoCopies(unittest.TestCase):
             play([])
         with self.assertRaisesRegex(SystemExit, "already over"):
             play([closing + closed])
-        with self.assertRaisesRegex(SystemExit, "no second"):
-            play([closing], during_second=closed)
+        for end in (b"1 app closed\n", closed):
+            with self.assertRaisesRegex(SystemExit, "already over"):
+                play([closing], during_second=end)
 
 
 class WindowsDownload(unittest.TestCase):
@@ -697,12 +699,24 @@ class Archive(unittest.TestCase):
                     library.write_bytes(b"wrong worker")
                     with self.assertRaisesRegex(SystemExit, "no pin"):
                         packing.worker_pair(target, system, pin, save=True)
-                    for fixture in (b"34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa",
-                                    b"5793cdf1e9ac657d69a45ddf3d41dfab2329e790fa379a835fb713b79a2c7675",
-                                    b"8f846ade45f6514267f8bbcde387165d9b2e9bd4061a10716328feee4a31c98b"):
-                        library.write_bytes(clean + fixture)
-                        with self.assertRaisesRegex(SystemExit, "test fixture"):
+                    for marker in (b"inspection only for this component", b"Install cleanup:"):
+                        library.write_bytes(clean + marker)
+                        with self.assertRaisesRegex(SystemExit, "trial code"):
                             packing.worker_pair(target, system, pin, save=True)
+                    for fixture in ("34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa",
+                                    "5793cdf1e9ac657d69a45ddf3d41dfab2329e790fa379a835fb713b79a2c7675",
+                                    "8f846ade45f6514267f8bbcde387165d9b2e9bd4061a10716328feee4a31c98b",
+                                    "9d76a10133db30787f12101c2390dec4318d505542cdc2ab2350bbcfdec8cf67",
+                                    "1eff02c58ce2dd760425f010b3d189ff8f34801f259297c9f69d49c4e633fb0d"):
+                        for encoded in (fixture.encode("ascii"), bytes.fromhex(fixture)):
+                            library.write_bytes(clean + encoded)
+                            with self.assertRaisesRegex(SystemExit, "stale package pin"):
+                                packing.worker_pair(target, system, pin, save=True)
+                            # A cached build can have a matching manifest and an obsolete pin.
+                            pins = [pin, *map(packing.digest, libraries)]
+                            (release / (packing.WORKER + ".sha256")).write_text("\n".join(pins) + "\n")
+                            with self.assertRaisesRegex(SystemExit, "stale package pin"):
+                                packing.worker_pair(target, system, pin)
                     library.write_bytes(clean)
                 packing.worker_pair(target, system, pin, save=True)
                 packing.worker_pair(target, system, pin)

@@ -3,6 +3,9 @@ pub mod profile;
 
 #[cfg(all(feature = "installed", any(test, windows)))]
 mod policy;
+#[cfg(all(feature = "installed", any(test, windows)))]
+#[path = "space/targets.rs"]
+mod targets;
 
 #[cfg(any(feature = "developer", feature = "installed"))]
 mod launcher;

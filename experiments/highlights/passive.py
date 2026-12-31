@@ -11,7 +11,6 @@ API = ["--locked", "--offline", "-p", "lalia-api"]
 HOST = "desktop-extensions"
 TRIAL = "highlight-trial"
 INSTALLED = "installed-extensions"
-FIXTURES = "extension-fixtures"
 
 
 def artifacts(selection):
@@ -26,9 +25,7 @@ def build(selection):
     messages = artifacts(selection)
     rows = [row for row in messages if row["reason"] == "compiler-artifact"]
     api, = (row for row in rows if row["target"]["name"] == "lalia_api")
-    installed = selection in (INSTALLED, FIXTURES)
-    if (FIXTURES in api["features"]) != (selection == FIXTURES):
-        sys.exit(f"wrong fixture selection: {api['features']}")
+    installed = selection == INSTALLED
     if (HOST in api["features"]) != bool(selection) or (INSTALLED in api["features"]) != installed:
         sys.exit(f"wrong host selection: {api['features']}")
     desktop = []
@@ -80,7 +77,7 @@ def main(installed=None):
         ["cargo", "tree", *API, "--features", "test-support", "--edges", "normal,build",
          "--depth", "0", "--format", "{f}", "--prefix", "none"], text=True, cwd=ROOT)
     enabled = set(tree.strip().split(","))
-    if "test-support" not in enabled or enabled.intersection({HOST, TRIAL, INSTALLED, FIXTURES}):
+    if "test-support" not in enabled or enabled.intersection({HOST, TRIAL, INSTALLED}):
         sys.exit(f"unexpected test-support features: {tree}")
 
     names = re.compile(r"desktop[-_]extensions|highlight|lalia[-_]extension|wasmtime|"

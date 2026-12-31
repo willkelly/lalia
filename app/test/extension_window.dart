@@ -147,12 +147,8 @@ void main() {
       await choose('Close');
       await review('other');
       expect(page(), isA<IncomingExtension>());
-      expect(
-        find.textContaining('only accepts extensions checked for it'),
-        findsOneWidget,
-      );
-      expect(find.text('Install only'), findsNothing);
-      await choose('Close');
+      expect(find.text('Install only'), findsOneWidget);
+      await choose('Cancel');
       await review('example');
       expect(find.textContaining('Tester'), findsWidgets);
       await choose('Details');

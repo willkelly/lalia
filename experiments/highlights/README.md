@@ -128,19 +128,20 @@ start and result screens using the signed `friends` fixture. These are
 text tests with synthetic posts. The app displays no marks.
 
 The [desktop packs](../../doc/desktop-apps.md#extensions) select
-`installed-extensions`, which uses only the pinned launcher. The Linux
-checks also build `extension-fixtures` separately. Its panel can install
-`friends` and `list` from saved posts and run them together. The two `list` examples
-have different publishers. Remove one before installing the other.
+`installed-extensions`, which uses only the pinned launcher. A verified
+package from any publisher can request a supported list, directory,
+message filter or command. Cards and local dates are unavailable.
+The two `list` examples have different publishers. Remove one before
+installing the other.
 Extensions start off unless you select **Install and turn on**. Check this
 build with `cargo build -p lalia-api --lib --features
 installed-extensions`. API tests enable `test-support`, which this
 build rejects. The default Cargo build selects neither extension feature.
 
-`installation.py` links two callers with `rustc`. The first saves five
+`installation.py` links two callers with `rustc`. The first saves
 invented attachments and closes the profile. The second reopens offline
-with the installed API. A different signature on the same component
-cannot authorize installation or replacement. A missing worker leaves
+with the installed API. A new publisher can install a package but cannot
+replace another publisher's copy. A missing worker leaves
 the same panel usable for another inspection. The check restores the
 worker, installs the example, replaces it after reopening, then removes
 it after another restart with the worker absent. With the worker back,
@@ -149,11 +150,13 @@ and checks that a drawing leaves the highlight view out of the next
 frame. After removing the two extensions independently,
 it exercises the list drawing
 through the session, including a withheld permission, stale input,
-off-screen changes and a fresh run.
+off-screen changes and a fresh run. Fresh keys sign a different filter,
+a list, commands and directories. The caller also checks that signed
+but unsupported requests are refused and old copies can be removed.
 
 `parallel.py` signs three siblings of `list` with a disposable key. It
 links a temporary copy of the API against the installed build's libraries.
-Only this copy recognizes the three extra pins, can hold a submitted save
+Only this copy can hold a submitted save
 before the writer, and can expire the next two drawing deadlines. It fills
 the worker limit with panes and reservations. The caller checks admission
 order, displacement, stale input, receipts, usage, and chat and a sibling

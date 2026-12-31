@@ -30,14 +30,8 @@ def siblings(folder, commands=False):
 
         if commands:
             header[2:4] = [b"answer command:units", b"argument post"]
-            echo = (installation.HERE / "echo.wat").read_bytes()
-            # At offset 13, CBOR text "!" is 0x61 0x21.
-            echo = replace(echo, b"(memory.copy", b"""
-              (if (i32.eq (i32.load16_u offset=13 (local.get $p)) (i32.const 0x2161))
-                (then unreachable))
-              (memory.copy""")
             guests = [("units", (installation.HERE / "units.wat").read_bytes()),
-                      ("mirror", echo),
+                      ("mirror", installation.mirror()),
                       ("dice", (installation.HERE / "dice.wat").read_bytes())]
         else:
             plain = (installation.HERE / "reducing-list.wat").read_bytes()
@@ -65,7 +59,6 @@ def siblings(folder, commands=False):
             keygen("-Y", "sign", "-n", "lalia-extension", "-f", publisher, name)
             path = folder / (name + ".lalia")
             path.write_bytes(data + (Path(tmp) / (name + ".sig")).read_bytes() + body)
-            yield digest(path)
 
 
 def trace_install(source):
@@ -95,16 +88,13 @@ def trace_install(source):
             .map_err(ChangeError::Check)?;""")
 
 
-def test_api(folder, messages, pins, commands):
-    # Neither the additional pins nor the synchronization points
-    # exist in any Cargo build. Use the installed build's exact externs.
+def test_api(folder, messages, commands):
+    # Add synchronization points using the installed build's exact externs.
     src = folder / "src"
     shutil.copytree(passive.ROOT / "backend/api/src", src)
     dialog = src / "api/packages/dialog"
     path = dialog / "installation.rs"
-    test = "pub(crate) fn pinned(&self) -> bool {"
-    path.write_text(replace(trace_install(path.read_text()), test,
-                            test + f"\nif matches!(hex::encode(self.pin).as_str(), {pins}) {{ return true; }}"))
+    path.write_text(trace_install(path.read_text()))
     with (src / "lib.rs").open("a") as lib:
         lib.write("""
 use std::sync::mpsc::{SyncSender, Receiver};
@@ -183,7 +173,7 @@ pub static ENDED: std::sync::OnceLock<std::sync::mpsc::Sender<()>> = std::sync::
     installed = installation.library(messages, "lalia_api")
     command = ["rustc", "--edition=2024", "--crate-name=lalia_api", "--crate-type=rlib",
                src / "lib.rs", "-o", output, "-L", installed.parent / "deps"]
-    for feature in ("default", "libfido2", "desktop-extensions", "installed-extensions", "extension-fixtures"):
+    for feature in ("default", "libfido2", "desktop-extensions", "installed-extensions"):
         command.extend(["--cfg", f'feature="{feature}"'])
     for name in ("chrono", "flutter_rust_bridge", "hex", "lalia_node", "lalia_pictures",
                  "lalia_release", "lalia_screen", "minicbor", "ring", "tempfile", "tokio",
@@ -203,10 +193,10 @@ def exercise(worker, pin, commands=False):
             sys.exit("Worker changed since pinning")
         os.environ["LALIA_BUILD_WORKER_SHA256"] = pin
         messages = passive.build(passive.INSTALLED)
-        pins = " | ".join(f'"{pin}"' for pin in siblings(folder, commands))
+        siblings(folder, commands)
         mode = "--commands" if commands else "--parallel"
         subprocess.run([setup, mode], cwd=folder, check=True)
-        archive = test_api(folder, messages, pins, commands)
+        archive = test_api(folder, messages, commands)
         app = folder / "parallel"
         installation.compile_caller(app, messages, source="parallel.rs", test_api=archive)
         if commands:

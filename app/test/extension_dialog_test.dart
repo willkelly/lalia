@@ -774,6 +774,13 @@ void main() {
       expect(_dialog(store).page, same(incoming));
       final provenance = poster ? '“\u2068אב"���M\u2069” shared' : 'local file';
       expect(find.textContaining(provenance), findsOneWidget);
+      expect(
+        find.textContaining(
+          'can’t open files, connect to the internet or access other extensions',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(_copy.publisher), findsNothing);
       final can = allowed && (!update || sameName && sameKey);
       final label = update ? 'Replace' : 'Install only';
       expect(
@@ -784,7 +791,7 @@ void main() {
       );
       expect(find.text(label), can ? findsOneWidget : findsNothing);
       expect(
-        find.textContaining('only accepts extensions checked for it'),
+        find.textContaining('This extension needs a newer Lalia.'),
         !allowed && incoming.matches ? findsOneWidget : findsNothing,
       );
       expect(
@@ -803,6 +810,8 @@ void main() {
       await _press(tester, 'Details');
       expect(current(), same(review));
       expect(find.text(_copy.digest), findsOneWidget);
+      expect(find.text(_copy.publisher), findsWidgets);
+      expect(find.textContaining('Compare the publisher'), findsNothing);
       expect(
         find.text(installed.digest),
         update ? findsOneWidget : findsNothing,

@@ -1,4 +1,5 @@
 """Run the real installed API separately from the disposable profile maker."""
+import base64
 import hashlib
 import os
 from pathlib import Path
@@ -53,8 +54,8 @@ def fixtures(folder):
     reducing = (passive.ROOT / "backend/release/vectors/reducing-list.txt").read_bytes()
     (folder / "collision.lalia").write_bytes(reducing + (HERE / "reducing-list.wat").read_bytes())
 
-    # Another disposable publisher signs the very same component. Neither
-    # its package nor a mismatched signature may reach the launcher.
+    # Another publisher signs the same component. It cannot replace the
+    # first publisher. A mismatched signature must fail at inspection.
     with tempfile.TemporaryDirectory(dir=folder) as author:
         def keygen(*args):
             subprocess.run(["ssh-keygen", "-q", *args], cwd=author, check=True,
@@ -78,10 +79,38 @@ def fixtures(folder):
     (folder / "invalid.lalia").write_bytes(original + signature + component)
 
 
+def signed(folder, name, declarations, rights, component):
+    """Sign a new request without sharing any key with the installed host."""
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        def keygen(*args):
+            subprocess.run(["ssh-keygen", "-q", *args], cwd=tmp, check=True,
+                           env={"PATH": os.environ["PATH"], "HOME": tmp},
+                           stdin=subprocess.DEVNULL)
+
+        keygen("-t", "ed25519", "-N", "", "-C", "", "-f", "publisher")
+        key = (Path(tmp) / "publisher.pub").read_text().strip()
+        header = "\n".join([key, name, declarations, rights, str(len(component)),
+                            hashlib.sha256(component).hexdigest(), ""]).encode()
+        (Path(tmp) / "header").write_bytes(header)
+        keygen("-Y", "sign", "-n", "lalia-extension", "-f", "publisher", "header")
+        (folder / (name + ".lalia")).write_bytes(header + (Path(tmp) / "header.sig").read_bytes() + component)
+        return base64.b64decode(key.split()[1], validate=True)[-32:].hex()
+
+
+def mirror():
+    # At offset 13, CBOR text "!" is 0x61 0x21. Only that argument traps.
+    echo = (HERE / "echo.wat").read_bytes()
+    assert echo.count(b"(memory.copy") == 1
+    return echo.replace(b"(memory.copy", b"""
+              (if (i32.eq (i32.load16_u offset=13 (local.get $p)) (i32.const 0x2161))
+                (then unreachable))
+              (memory.copy""")
+
+
 def interruptions(folder, app, worker):
     """Reopen each file state in a fresh process, including before directory sync.
 
-    Both pinned replacements of friends have identical signed bytes. Until
+    Both replacements of friends have identical signed bytes. Until
     the record rename the old pair must work. Also substitute another
     signed publisher, damaged bytes and a different profile's record.
     """
@@ -134,8 +163,7 @@ def interruptions(folder, app, worker):
 
 
 def check(worker, pin):
-    # The installed caller also accepts the signed fixtures. Cargo enables
-    # test support for API dev targets, so link the ordinary rlib directly.
+    # Cargo enables test support for API dev targets, so link the ordinary rlib directly.
     with tempfile.TemporaryDirectory(dir=worker.parent) as directory:
         folder = Path(directory)
         setup = folder / "prepare"
@@ -147,8 +175,21 @@ def check(worker, pin):
         if digest(folder / "spare") != pin:
             sys.exit("Worker changed since pinning")
         os.environ["LALIA_BUILD_WORKER_SHA256"] = pin
-        compile_caller(app, passive.build(passive.FIXTURES))
-        for mode in ("drawing", "reducing"):
+        compile_caller(app, passive.build(passive.INSTALLED))
+        for mode in ("drawing", "reducing", "fresh"):
+            if mode == "fresh":
+                (folder / worker.name).unlink()
+                (folder / "profile").rename(folder / "second-profile")
+                (folder / "downloads").rename(folder / "second-downloads")
+                publisher = signed(folder, "list", "pane:home format:3:1,2,3 cleanup", "read-own save-on-press",
+                                   (HERE / "reducing-list.wat").read_bytes())
+                (folder / "publisher").write_text(publisher)
+                # This filter looks for "book", so a film-specific oracle would refuse it.
+                body = (HERE / "friends.wat").read_bytes()
+                assert body.count(b"0x6d6c6966") == 1
+                signed(folder, "friends", "beside", "shown-text mark", body.replace(b"0x6d6c6966", b"0x6b6f6f62"))
+                (folder / "friends.lalia").replace(folder / "example.lalia")
+                subprocess.run([setup, "--collision"], cwd=folder, check=True)
             if mode == "reducing":
                 # The second publisher also exercises an offline reader.
                 (folder / worker.name).unlink()
@@ -164,6 +205,21 @@ def check(worker, pin):
                     (folder / worker.name).unlink()
                 subprocess.run([app, action, mode], cwd=folder, check=True)
                 print(f"Saved example: {action} passed ({mode})", flush=True)
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            cases = Path(tmp)
+            shutil.copy(worker, cases)
+            for name, rights in [("people", "people"), ("channels", "channels"),
+                                 ("both", "people presence channels unread")]:
+                signed(cases, name, "pane:home", rights, (HERE / "directory.wat").read_bytes())
+            signed(cases, "dates", "pane:home format:2:0,1,2", "read-own local-date save-on-press",
+                   (HERE / "reducing-list.wat").read_bytes())
+            signed(cases, "cards", "card", "read-card share", (HERE / "friends.wat").read_bytes())
+            signed(cases, "units", "answer command:units", "argument post", (HERE / "units.wat").read_bytes())
+            signed(cases, "dice", "answer command:roll", "argument random post", (HERE / "dice.wat").read_bytes())
+            signed(cases, "mirror", "answer command:mirror", "argument", mirror())
+            subprocess.run([setup, "--requests"], cwd=cases, check=True)
+            for mode in ("requests", "reopen"):
+                subprocess.run([app, mode], cwd=cases, check=True)
 
 
 if __name__ == "__main__":

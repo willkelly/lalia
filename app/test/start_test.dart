@@ -5,7 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart'
-    show Color, EditableText, Material, Size, SizedBox, Widget;
+    show Color, EditableText, Material, Scrollable, Size, SizedBox, Widget;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart';
@@ -18,14 +18,14 @@ import 'package:lalia/core/protocol.dart' hide Account;
 import 'package:lalia/core/sign_in.dart';
 import 'package:lalia/core/sign_in_io.dart';
 import 'package:lalia/main.dart' show LaliaStart, firstScreen, waitingScreen;
-import 'package:lalia/ui/app.dart' show LaliaApp, Shell;
+import 'package:lalia/ui/app.dart' show LaliaApp, Shell, TitleBar;
 import 'package:lalia/ui/devices.dart' show signInAgain;
 import 'package:lalia/ui/dialogs.dart' show setupButton;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/theme.dart';
 
-import 'support/app.dart' show composer;
+import 'support/app.dart' show byId, composer;
 import 'support/hegel.dart';
 import 'support/profiles.dart';
 
@@ -762,19 +762,35 @@ void main() {
     await t.pumpWidget(LaliaStart(core));
     await t.pumpAndSettle();
     final store = t.widget<LaliaApp>(find.byType(LaliaApp)).store;
-    core.breakDisk();
-    await t.enterText(composer(generalChannel.id), 'one');
+    final activity = find.descendant(
+      of: find.byType(TitleBar),
+      matching: find.byType(Scrollable),
+    );
+    final field = composer(generalChannel.id);
+    final before = (t.getRect(activity), t.getRect(field));
+    final disk = Completer<void>();
+    core.disk = disk.future;
+    await t.enterText(field, 'one');
+    await t.pumpAndSettle();
+    expect(store.savingDrafts, isTrue);
+    expect(byId('status'), findsNothing);
+    expect((t.getRect(activity), t.getRect(field)), before);
+    disk.completeError(const CoreFailure('The disk is full.'));
     await t.pumpAndSettle();
     expect(core.kept, isEmpty);
     expect(store.draftError, isNotNull);
-    await t.enterText(composer(generalChannel.id), 'one two');
+    final status = t.getSemantics(byId('status')).getSemanticsData();
+    expect(status.label, store.draftError);
+    await t.enterText(field, 'one two');
     await t.pumpAndSettle();
     expect(store.draftError, isNotNull, reason: 'still not saved');
     core.disk = Future.value();
-    await t.enterText(composer(generalChannel.id), 'one two three');
+    await t.enterText(field, 'one two three');
     await t.pumpAndSettle();
     expect(core.kept, ['one two three'], reason: 'the person only typed on');
     expect(store.draftError, isNull);
+    expect(byId('status'), findsNothing);
+    expect((t.getRect(activity), t.getRect(field)), before);
   });
 
   testWidgets('a disk that never works again does not bar the sign-in', (

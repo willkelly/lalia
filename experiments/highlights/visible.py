@@ -22,12 +22,19 @@ def exercise(worker, pin):
         setup = folder / "prepare"
         app = folder / "lalia-app"
         installation.fixtures(folder)
+        # Independently signed guest: "book" and "film" both match.
+        body = (installation.HERE / "friends.wat").read_bytes()
+        test = b"(i32.eq (i32.load align=1 (local.get $p)) (i32.const 0x6d6c6966))"
+        assert body.count(test) == 1
+        either = b"(i32.or " + test + b" " + test.replace(b"0x6d6c6966", b"0x6b6f6f62") + b")"
+        installation.signed(folder, "friends", "beside", "shown-text mark", body.replace(test, either))
+        (folder / "friends.lalia").replace(folder / "example.lalia")
         installation.compile_caller(setup, passive.artifacts("test-support"), prepare=True)
         subprocess.run([setup], cwd=folder, check=True)
         if digest(Path(shutil.copy(worker, folder))) != pin:
             sys.exit("Worker changed since pinning")
         os.environ["LALIA_BUILD_WORKER_SHA256"] = pin
-        installation.compile_caller(app, passive.build(passive.FIXTURES), source="visible.rs")
+        installation.compile_caller(app, passive.build(passive.INSTALLED), source="visible.rs")
         subprocess.run([app, "enroll"], cwd=folder, check=True)
         with socket.socket(type=socket.SOCK_DGRAM) as a, socket.socket(type=socket.SOCK_DGRAM) as b:
             for s in (a, b):

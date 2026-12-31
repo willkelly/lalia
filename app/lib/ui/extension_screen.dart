@@ -246,8 +246,7 @@ class ExtensionScreen extends StatelessWidget {
     final pane = dialog.copy?.pane;
     final details = <Widget>[];
     const others = 'Your other extensions keep running.';
-    const unchecked =
-        'This version of Lalia only accepts extensions checked for it.';
+    const newer = 'This extension needs a newer Lalia.';
     const stays =
         'Removing it clears its permissions. Messages, saved files and shared changes stay. $others';
     String summary;
@@ -283,7 +282,7 @@ class ExtensionScreen extends StatelessWidget {
         final who = poster == null
             ? 'You chose ${_quoted(copy.name)} from a local file.'
             : '${_quoted(poster.name)} shared the extension ${_quoted(copy.name)}.';
-        summary = '$who Lalia does not know who made it.';
+        summary = who;
         if (page.allowed && page.matches) {
           confirm = installed == null ? 'Install only' : 'Replace';
           choices = page.choices;
@@ -300,7 +299,7 @@ class ExtensionScreen extends StatelessWidget {
           if (!page.matches && installed?.name != copy.name)
             'This file can’t replace your copy.'
           else if (page.matches && !page.allowed)
-            unchecked
+            newer
           else if (page.matches) ...[
             'Choices are saved on this device. $others',
             if (installed != null)
@@ -308,12 +307,13 @@ class ExtensionScreen extends StatelessWidget {
           ],
         ].join(' ');
         if (copy.command case final word?) {
-          summary += ' /$word receives the text you submit.';
-        } else if (pane == null && choices == null) {
+          summary += ' /$word asks to use the text you submit.';
+        } else if (pane == null) {
           summary +=
-              ' It can: read messages shown to you in this channel and mark them on this device.';
+              ' It asks to read messages shown to you in this channel and mark them on this device.'
+              ' It cannot read other channels, send messages or change your notifications.';
         }
-        if (copy.sources case final sources? when choices == null) {
+        if (copy.sources case final sources?) {
           final requested = [
             if (sources.people) 'people’s names',
             if (sources.presence) 'online status',
@@ -322,24 +322,27 @@ class ExtensionScreen extends StatelessWidget {
           ];
           summary += ' It requests: ${requested.join(', ')}.';
         }
-        if (copy.records case final request? when choices == null) {
+        if (copy.records case final request?) {
           summary += request.save
               ? ' It requests access to read its records and save changes when you act.'
               : ' It requests access to read its records.';
-          summary += ' $_authors';
-          if (copy.cleanup) summary += ' $_cleanup';
+          if (choices == null) {
+            summary += ' $_authors';
+            if (copy.cleanup) summary += ' $_cleanup';
+          }
           if (copy.requestsDate) {
             summary += ' It requests your local date.';
           }
         }
-        if (choices == null && copy.requestsRandom) {
+        if (copy.requestsRandom) {
           summary += ' It requests random numbers.';
         }
-        summary += copy.requestsPost
-            ? ' Posting requires separate permission.'
-            : pane == null && copy.command == null
-            ? ' It cannot: read other channels, send anything, or change your notifications.'
-            : ' It cannot read chat, send messages or change notifications.';
+        if (copy.requestsPost) {
+          summary += ' Posting as you requires separate permission.';
+        }
+        summary +=
+            ' It can only use the access you allow and can’t open files, '
+            'connect to the internet or access other extensions.';
         details.addAll([
           if (pane == null && copy.command == null)
             const Text(
@@ -352,10 +355,6 @@ class ExtensionScreen extends StatelessWidget {
             _comparison(copy, installed),
           if (poster != null)
             ..._field(context, 'Posting device', _quoted(poster.device)),
-          const Text(
-            'Compare the publisher key and SHA-256 with the author '
-            'over a trusted channel. The sender may have forwarded the file.',
-          ),
         ]);
       case RemoveExtension(:final copy):
         summary = 'Remove ${_quoted(copy.name)} from this device?';
@@ -427,7 +426,7 @@ class ExtensionScreen extends StatelessWidget {
                       : null,
               };
         } else {
-          note = '$unchecked You can remove it.';
+          note = '$newer You can remove it.';
         }
         details.addAll(_details(context, 'Installed copy', copy));
       case AbsentExtension(:final name):
@@ -446,7 +445,7 @@ class ExtensionScreen extends StatelessWidget {
           .unavailable =>
             'Lalia couldn’t check the extension. Review it again.',
           .invalid => 'This file is not an extension Lalia can read.',
-          .newer => 'This extension needs a newer Lalia.',
+          .newer => newer,
           .chooseAgain =>
             'The saved file changed or is no longer shown. '
                 'Close this window and choose a saved file again.',
@@ -522,17 +521,15 @@ class ExtensionScreen extends StatelessWidget {
                 .ready => slot.installed!.publisher,
                 .damaged => 'Off · Review permissions',
                 .unavailable => 'Unavailable',
-                .newer => 'This extension needs a newer Lalia.',
+                .newer => newer,
               }),
               onTap: slot.installed == null && slot.damage == null
                   ? null
                   : () => store.dispatch(ChooseExtension(dialog.request, slot)),
             ),
         if (choices != null) ...[
-          if (page is IncomingExtension) ...[
-            ..._field(context, 'Publisher key', page.copy.publisher),
-            if (saved != null) ..._changes(saved, choices, channels, page),
-          ],
+          if (page is IncomingExtension && saved != null)
+            ..._changes(saved, choices, channels, page),
           ..._choices(context, choices, channels),
         ],
         Wrap(

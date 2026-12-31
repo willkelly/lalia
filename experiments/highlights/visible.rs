@@ -286,7 +286,7 @@ impl Page {
             assert!(frame.marked.contains(&mark.item));
             let row = self.rows.iter().find(|r| r.id == mark.item).unwrap();
             assert_eq!(row.body.chat.as_ref().unwrap().text, mark.text);
-            assert!(mark.text.contains("film"));
+            assert!(mark.text.contains("film") || mark.text == "old book");
         }
     }
 }
@@ -525,8 +525,8 @@ fn exercise() {
         .spawn()
         .unwrap();
     let mut send = |text: &str| writeln!(child.stdin.as_mut().unwrap(), "{text}").unwrap();
-    send("old film");
-    page.until(|p| p.has("old film"));
+    send("old book");
+    page.until(|p| p.has("old book"));
     page.read();
     page.start(&run);
     assert!(run.status().unwrap().instance > running);
@@ -537,12 +537,12 @@ fn exercise() {
             r.body
                 .chat
                 .as_ref()
-                .is_some_and(|b| b.text == "old film" && !b.reactions.is_empty())
+                .is_some_and(|b| b.text == "old book" && !b.reactions.is_empty())
         })
     });
     page.check(&run, 1, 1);
     send("delete");
-    page.until(|p| !p.has("old film"));
+    page.until(|p| !p.has("old book"));
     page.check(&run, 1, 0);
     run.turn_off().unwrap();
     page.start(&run);

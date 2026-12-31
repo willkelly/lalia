@@ -59,6 +59,10 @@ void main() {
         'No such command.',
       ),
     );
+    expect(
+      parseCommand('/units 3 km', extensions: const []),
+      isA<InvalidCommand>().having((c) => c.message, 'off', 'No such command.'),
+    );
   });
 
   test('only a slash at the very start introduces a command', () {

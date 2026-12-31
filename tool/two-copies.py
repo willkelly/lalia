@@ -376,7 +376,7 @@ class Mac:
         self._do(window, "set frontmost to true")
 
     def end_session(self, window, ends):
-        reply = self.quit(window, "rlgo")
+        _, reply = self.quit(window, "rlgo")
         if reply != "reply errn 0":
             raise SystemExit(f"FAILED: expected reply errn 0 to the log off, got {reply!r}")
 
@@ -387,7 +387,8 @@ class Mac:
         print(f"The quit event {reason}: {done.stdout.strip()}, its sender ended with {done.returncode}", flush=True)
         if done.returncode or not done.stdout.strip() or "-1743" in done.stdout:
             raise SystemExit("FAILED: this machine did not let the check send the event, so this is NOT CHECKED")
-        return done.stdout.strip()
+        sent, reply = done.stdout.strip().split(" ", 1)
+        return int(sent), reply
 
     def quit_twice(self, process, path):
         # The goodbye can be shorter than a query to System Events. Watch
@@ -450,17 +451,22 @@ class Mac:
 def check_quits(quit_app, log, more):
     # Lalia cancels Cmd+Q and ends itself once Dart has saved and said goodbye.
     user_canceled_err = ("reply errn -128", "error -128")
-    if quit_app() not in user_canceled_err:
+    _, first = quit_app()
+    if first not in user_canceled_err:
         raise SystemExit("FAILED: expected userCanceledErr (-128) for the first Cmd+Q")
     while b" app closing\n" not in (lines := log.read()):
         if b" app closed\n" in lines or not more():
             raise SystemExit("FAILED: no start of the goodbye after Cmd+Q")
     if b" app closed\n" in lines:
         raise SystemExit("FAILED: goodbye already over before the second Cmd+Q")
-    if quit_app() not in user_canceled_err:
+    sent, second = quit_app()
+    if second not in user_canceled_err:
         raise SystemExit("FAILED: no second Cmd+Q cancellation (expected userCanceledErr, -128)")
-    if b" app closed\n" in log.read():
-        raise SystemExit("FAILED: no second Cmd+Q refused during the goodbye")
+    # The goodbye can end while we wait for the sender to report the reply.
+    # In the same millisecond we cannot prove which came first.
+    for line in log:
+        if line.endswith(b" app closed\n") and int(line.split()[0]) <= sent:
+            raise SystemExit("FAILED: goodbye already over at the second Cmd+Q")
 
 
 SAID = {"anna": "hello from the first copy", "ben": "hello from the second copy"}

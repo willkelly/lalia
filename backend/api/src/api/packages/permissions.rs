@@ -30,13 +30,7 @@ pub(super) fn supported(request: &lalia_release::package::Request) -> bool {
         && r.shown == r.mark
         && request.pane.as_deref() == (directory || r.read_own).then_some("home")
         && (!r.random || r.argument)
-        && (!r.local_date
-            || r.read_own
-                && !request.cleanup
-                && request
-                    .formats
-                    .get(&2)
-                    .is_some_and(|kinds| [0, 1, 2].iter().all(|k| kinds.contains(k))))
+        && !r.local_date
         && request.formats.len() == usize::from(r.read_own)
 }
 

@@ -1741,7 +1741,13 @@ class _TimedPlayer extends FilmRunner {
     expect(film.sign, isNull);
     expect(film.tooMuch, slow ? film.speed : null);
     if (!slow) {
-      expect(film.positionMs, closeTo(film.roomMs, film.speed ~/ 2));
+      // The rule judges a report, this the clock between two of them. At a
+      // broken speed the room can gain 1 ms there: each drops its fraction.
+      final limit = film.speed ~/ 2, lost = film.speed % 1000 == 0 ? 0 : 1;
+      expect(
+        film.positionMs - film.roomMs,
+        inInclusiveRange(-limit - lost, limit),
+      );
     }
   }
 }

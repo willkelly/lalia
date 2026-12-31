@@ -1,13 +1,13 @@
 //! The job and all six attributes apply at creation, before any worker code.
 use super::{Permit, Profile, Request, check, identity, security::Creation, source, wide};
 use crate::policy::require;
+use crate::targets::{Pending, Targets};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, PipeWriter};
-use std::net::{Ipv4Addr, TcpListener};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr::{from_mut, from_ref, null, null_mut};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::*;
@@ -84,45 +84,13 @@ fn job() -> io::Result<OwnedHandle> {
     }
 }
 
-pub(crate) struct Targets {
-    home: tempfile::TempDir,
-    package: PathBuf,
-    listener: TcpListener,
-}
-
-impl Targets {
-    fn new(profile: &Profile) -> io::Result<Self> {
-        let home = tempfile::tempdir()?;
-        std::fs::write(home.path().join("known"), b"K")?;
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
-        let targets = Self {
-            home,
-            package: profile.folder.clone(),
-            listener,
-        };
-        targets.verify()?;
-        Ok(targets)
-    }
-
-    pub fn verify(&self) -> io::Result<()> {
-        let dir = self.home.path();
-        require(std::fs::read(dir.join("known"))? == b"K")?;
-        require(!dir.join("neighbour").try_exists()?)?;
-        for folder in [&self.package, &self.package.join("AC")] {
-            require(!folder.join("lalia-write-check").try_exists()?)?;
-        }
-        require(matches!(self.listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock))
-    }
-}
-
 pub(super) struct Child {
     process: OwnedHandle,
     thread: OwnedHandle,
     job: OwnedHandle,
     _life: PipeWriter,
     _place: Permit,
-    pub targets: Arc<Targets>,
+    pub targets: Arc<Pending>,
 }
 
 impl Child {
@@ -245,7 +213,7 @@ pub(super) fn create(
     root: &OsStr,
     creation: &Creation,
 ) -> io::Result<Child> {
-    let targets = Arc::new(Targets::new(profile)?);
+    let targets = Targets::new(&profile.folder)?;
     let job = job()?;
     let jobs = [job.as_raw_handle()];
     let (reader, life) = io::pipe()?;
@@ -339,7 +307,7 @@ pub(super) fn create(
             job,
             _life: life,
             _place: request.permit.clone(),
-            targets,
+            targets: Arc::new(targets.pending()),
         })
     }
 }

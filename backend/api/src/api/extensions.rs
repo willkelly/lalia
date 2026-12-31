@@ -1,5 +1,5 @@
 //! The passive host can inspect a saved card and remove a copy.
-//! The installed host can also run packages checked for this build.
+//! The installed host can run signed packages with supported requests.
 use super::packages::Review;
 #[cfg(feature = "installed-extensions")]
 use super::packages::dialog::ChangeError;
@@ -423,13 +423,8 @@ impl Panel {
             let mut grant = None;
             let check = dialog.confirm(&proposal, || {
                 available(rt)?;
-                if let Some(incoming) = &proposal.incoming {
-                    if !incoming.pinned() {
-                        return Err(io::Error::other("extension not checked for this build").into());
-                    }
-                    if !proposal.offered() {
-                        return Err(io::Error::other("different installation or publisher").into());
-                    }
+                if proposal.incoming.is_some() && !proposal.offered() {
+                    return Err(io::Error::other("different installation or publisher").into());
                 }
                 if let Some(choices) = &choices {
                     grant = Some(choices.validate(rt, proposal.incoming.as_ref())?);

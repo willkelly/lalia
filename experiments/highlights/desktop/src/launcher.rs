@@ -171,7 +171,7 @@ impl Worker {
                         targets.take().ok_or(io::ErrorKind::InvalidData)?.verify()?;
                         #[cfg(all(windows, feature = "installed"))]
                         if let Some(targets) = &targets {
-                            targets.verify()?;
+                            targets.acknowledge()?;
                         }
                         if Instant::now() >= request.deadline {
                             return Err(io::ErrorKind::TimedOut.into());

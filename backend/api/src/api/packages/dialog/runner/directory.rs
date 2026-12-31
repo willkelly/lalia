@@ -541,6 +541,12 @@ mod tests {
         let mut pane = Pane::default();
         pane.entries = pane.capture(&frame, rights).unwrap();
         let baseline = Request::new(wire::CHECK_VIEW, &pane.entries).unwrap();
+        let reopened = Pane::default().capture(&frame, rights).unwrap();
+        assert_eq!(reopened.len(), pane.entries.len());
+        for (before, after) in pane.entries.iter().zip(reopened) {
+            assert!(before.target == after.target);
+            assert_ne!(before.reference, after.reference);
+        }
         assert!(pane.entries.iter().any(|e| e.name == "Mira"));
         let channel = frame
             .list

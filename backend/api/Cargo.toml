@@ -31,8 +31,6 @@ installed-extensions = [
     "dep:lalia-highlight-desktop",
     "lalia-highlight-desktop?/installed",
 ]
-# Only for callers exercising the three disposable signed files.
-extension-fixtures = ["installed-extensions"]
 updates = ["lalia-release/updates"]
 
 [dependencies]

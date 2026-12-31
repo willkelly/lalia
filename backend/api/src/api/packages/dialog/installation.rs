@@ -8,21 +8,9 @@ use std::io;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-// SHA-256 of the complete signed file, including the publisher and signature.
 impl Details {
-    pub(crate) fn pinned(&self) -> bool {
-        let pin = hex::encode(self.pin);
-        #[cfg(feature = "extension-fixtures")]
-        if matches!(
-            pin.as_str(),
-            "34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa"
-                | "5793cdf1e9ac657d69a45ddf3d41dfab2329e790fa379a835fb713b79a2c7675"
-                | "8f846ade45f6514267f8bbcde387165d9b2e9bd4061a10716328feee4a31c98b"
-        ) {
-            return true;
-        }
-        // Trial picnic.lalia, signed with a disposable key. Replace before release.
-        pin == "9d76a10133db30787f12101c2390dec4318d505542cdc2ab2350bbcfdec8cf67"
+    pub(crate) fn supported(&self) -> bool {
+        super::super::permissions::supported(&self.request)
     }
 }
 
@@ -36,7 +24,7 @@ pub(super) fn launch(
 impl Proposal {
     pub(crate) fn offered(&self) -> bool {
         self.incoming.as_ref().is_some_and(|new| {
-            new.pinned()
+            new.supported()
                 && self
                     .current
                     .as_ref()
@@ -129,7 +117,7 @@ impl Dialog {
     }
 
     pub(crate) fn verified(&self, expected: &Details) -> io::Result<Details> {
-        if !expected.pinned() || !self.library.matches(expected) {
+        if !expected.supported() || !self.library.matches(expected) {
             return Err(expired());
         }
         Ok(expected.clone())
@@ -137,7 +125,7 @@ impl Dialog {
 
     pub(crate) fn settings(&mut self, id: u64, copy: &Details) -> Option<u64> {
         self.revoke();
-        copy.pinned().then(|| {
+        copy.supported().then(|| {
             self.pending = Some(Pending::Settings(
                 id,
                 copy.clone(),
@@ -221,8 +209,8 @@ impl Dialog {
             (Some(review), Some(new), old) if expected.posted_by.is_some() => {
                 let previous = old.map(|details| details.pin);
                 let package = review.details();
-                if package.pin != new.pin || !new.pinned() {
-                    return Err(io::Error::other("extension not checked for this build").into());
+                if package.pin != new.pin || !new.supported() {
+                    return Err(expired().into());
                 }
                 if self.library.status()?.more {
                     return Err(expired().into());
@@ -302,9 +290,12 @@ impl Check {
         let mut worker =
             launch(image, &package).map_err(|why| ChangeError::Check(io::Error::other(why)))?;
         let result = match &package.request {
-            r if r.beside => super::super::exercise(|text, names, answers, deadline| {
-                self.current()?;
-                worker.filter(text, names, answers, deadline)
+            r if r.beside => self.current().and_then(|()| {
+                let deadline = Instant::now() + Duration::from_millis(50);
+                // The installed worker validates both possible replies.
+                worker
+                    .filter(String::new(), false, false, deadline)
+                    .map(|_| ())
             }),
             r if r.answer => self.current().and_then(|()| {
                 let deadline = Instant::now() + Duration::from_millis(50);

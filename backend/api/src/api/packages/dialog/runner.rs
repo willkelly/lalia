@@ -912,12 +912,12 @@ impl Runner {
     fn worker(&self, place: &mut Place) -> Result<Running, Reason> {
         let turn = self.turn()?;
         let startup = self.page.lock().unwrap().startup.clone();
-        let example = self
+        let installed = self
             .library
             .installed(&self.copy.name)
             .map_err(|_| Reason::DamagedCopy)?;
-        let package = example.details();
-        if package.pin != self.copy.pin || !self.copy.pinned() {
+        let package = installed.details();
+        if package.pin != self.copy.pin || !self.copy.supported() {
             return Err(Reason::DamagedCopy);
         }
         self.check_start()?;
@@ -943,7 +943,7 @@ impl Runner {
             || !self
                 .library
                 .installed(&self.copy.name)
-                .is_ok_and(|p| p.bytes == example.bytes)
+                .is_ok_and(|p| p.bytes == installed.bytes)
         {
             worker.shutdown().map_err(|_| Reason::Cleanup)?;
             return Err(Reason::DamagedCopy);

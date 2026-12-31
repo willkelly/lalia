@@ -3,6 +3,9 @@ use lalia_api::api::*;
 use std::fs;
 use std::path::Path;
 
+#[cfg(not(prepare))]
+mod requests;
+
 fn show(session: &SessionOpenDto) {
     let window = WindowRequestDto {
         chat_id_hex: session.default_chat_id_hex.clone(),
@@ -107,6 +110,15 @@ fn main() {
     }
     let names: &[&str] = if demo {
         &["friends"]
+    } else if mode.as_deref() == Some("--requests") {
+        let peer = mira();
+        let dm = do_create_dm(id, vec![peer.member_id_hex.clone()]).unwrap();
+        fs::write("private", dm.dm_id_hex).unwrap();
+        fs::write("person", peer.member_id_hex).unwrap();
+        close_session(peer.session_id).unwrap();
+        &[
+            "people", "channels", "both", "dates", "cards", "units", "dice", "mirror",
+        ]
     } else if mode.as_deref() == Some("--parallel") {
         &["list", "notes", "tasks", "errands"]
     } else if mode.as_deref() == Some("--commands") {
@@ -171,6 +183,10 @@ fn main() {
 
     let profile = std::env::current_dir().unwrap().join("profile");
     let session = open_local_session(profile.to_str().unwrap().into(), true).unwrap();
+    if let Some(mode @ ("requests" | "reopen")) = std::env::args().nth(1).as_deref() {
+        requests::check(session, mode == "reopen");
+        return;
+    }
     if let Some(mode) = std::env::args()
         .nth(1)
         .and_then(|s| s.strip_prefix("cut-").map(str::to_owned))
@@ -317,13 +333,13 @@ fn main() {
             let other = inspect("other.lalia").unwrap();
             assert!(other.posted_by.is_some() && other.current.is_none());
             let error = panel.confirm(&other).unwrap_err();
-            assert_eq!(error.to_string(), "extension not checked for this build");
+            assert_eq!(error.to_string(), "The worker is missing or unreadable.");
             assert!(!slot.exists());
             fs::copy("other.lalia", slot).unwrap();
             let replacement = inspect("other.lalia").unwrap();
             assert_eq!(replacement.current, replacement.incoming);
             let error = panel.confirm(&replacement).unwrap_err();
-            assert_eq!(error.to_string(), "extension not checked for this build");
+            assert_eq!(error.to_string(), "The worker is missing or unreadable.");
             // A fresh review matches the pin of the installed copy.
             // The incoming publisher alone disagrees.
             let different = example();
@@ -468,7 +484,11 @@ fn drawing(
     );
     let key = copy.pane.unwrap();
     let reducing = std::env::args().nth(2).as_deref() == Some("reducing");
-    let publisher = if reducing {
+    let fresh;
+    let publisher = if std::env::args().nth(2).as_deref() == Some("fresh") {
+        fresh = fs::read_to_string("publisher").unwrap();
+        fresh.as_str()
+    } else if reducing {
         "94f7d2a95c23fcb4da99a012baa2fcfa16f2dad58c804587fc57a8df8e0cd0e5"
     } else {
         "4406ac28c6c6dd428ba377f899db5da99a6fc72dd129c6dda0452c693f4fe660"
@@ -740,7 +760,7 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     close_extension(id, first);
     assert_eq!(confirm_extension(id, panel, old), Err(Failure::Changed));
     let other = inspect(panel, "other.lalia").unwrap();
-    assert!(other.decision.is_none());
+    assert!(other.decision.is_some());
     let example = || inspect(panel, "example.lalia").unwrap();
     let confirm = |n| confirm_extension(id, panel, n);
     let absent = extension_status(id, panel, "friends".into()).unwrap();
@@ -810,7 +830,7 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     switch_extension(id, panel, start, true).unwrap();
     let on = example().previous.unwrap();
     assert!(on.on && on.read && on.mark);
-    // Both copies are pinned. Review and run the list without changing
+    // Review and run the list without changing
     // the highlight grant, then remove just the list.
     let list = inspect(panel, "list.lalia").unwrap();
     let list_choices = ExtensionChoicesDto {
@@ -940,8 +960,8 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
     assert_eq!(install(refused), Err(Failure::Changed));
     let passive = discover().unwrap().unwrap();
     assert_eq!(passive.installed, other.incoming);
-    assert!(passive.decision.is_none());
-    assert_eq!(extension_settings(id, panel), Err(Failure::Changed));
+    assert!(passive.choices.is_none());
+    assert!(switch_extension(id, panel, passive.decision.unwrap(), true).is_err());
     fs::copy("example.lalia", slot).unwrap();
     assert!(switch_extension(id, panel, settings(), true).is_err());
     let status = || extension_status(id, panel, copy.name.clone());

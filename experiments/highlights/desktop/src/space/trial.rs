@@ -2,10 +2,12 @@
 use super::*;
 use crate::{Filters, Installed, Running, cleanup};
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-pub(super) static LPAC_UNCONFIRMED: AtomicBool = AtomicBool::new(false);
+// Include all journals and children lost to job close before resume.
+pub(super) static CREATED: AtomicUsize = AtomicUsize::new(0);
+pub(super) static CHECKED: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Default)]
 pub(super) struct Trial {
@@ -311,7 +313,10 @@ fn offline_box() -> io::Result<()> {
     result?;
     require(dumps(&local)? == before)?;
     println!("CrashDumps unchanged");
-    require(!LPAC_UNCONFIRMED.load(Ordering::Relaxed))?;
-    println!("LPAC confirmed with zero capabilities");
+    let created = CREATED.load(Ordering::Relaxed);
+    let checked = CHECKED.load(Ordering::Relaxed);
+    println!("LPAC: four access checks and zero capabilities for {checked}/{created} workers");
+    // Five first answers, capacity, lifetime, trap and three job closes.
+    require(created == 5 + 16 + 1 + 1 + 3 && checked == created)?;
     Ok(())
 }

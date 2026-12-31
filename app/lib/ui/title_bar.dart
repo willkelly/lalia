@@ -238,11 +238,7 @@ class TitleBar extends StatelessWidget {
     final message =
         error ??
         state.catalogNotice ??
-        (store.savingDrafts
-            ? 'Saving local drafts…'
-            : state.core.simulated
-            ? simulation
-            : store.draftWarning);
+        (state.core.simulated ? simulation : store.draftWarning);
     if (message == null) return const SizedBox.shrink();
     final compact =
         message == simulation && width < target + simulation.length * em;
