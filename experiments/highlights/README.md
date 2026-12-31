@@ -10,7 +10,8 @@ The session table and
 `tests/session.rs` cover whole-message marks, including edits, scrolling,
 revocation and a worker stopping while a result is pending.
 
-For a first Rust extension, start with the [shared list](kit/README.md).
+For writing, building, and testing Rust extensions, see the
+[extension developer guide](../../doc/extensions.md).
 The handwritten components here also serve as compatibility fixtures.
 
 From the repository root use Rust 1.98.1, Python 3.11+ and on Linux the
@@ -284,20 +285,16 @@ application remain untested.
 
 ## Share the example as a file
 
-On Linux the trial also builds `target/debug/examples/highlights`. Run
-`highlights --help` for the steps: create a header with your **public**
-Ed25519 key, sign that header with OpenSSH in the `lalia-extension`
-namespace, then pack the header, signature and component into one file.
-Use a fresh test key. The CLI never needs your private key.
+For manual OpenSSH `lalia-extension` signing, packing with
+`target/debug/examples/highlights`, and sharing `.lalia` files, see
+[Manual packaging outside `lalia-kit`](../../doc/extensions.md#manual-packaging-outside-lalia-kit)
+and [Give it to your friends](../../doc/extensions.md#give-it-to-your-friends).
 
-Send just the `.lalia` file. The recipient can inspect it offline.
-Compare the displayed publisher and whole-file SHA-256 with the author
-over a trusted channel. The signature binds the bytes to the key; anyone
-can make a key. A developer can install the exact `friends.wat` example
-by confirming that digest and setting `LALIA_HIGHLIGHT_WORKER` to the
-trusted worker's absolute path. Use a new disposable library directory.
-The CLI worker gets only synthetic cases. Other components are available
-for inspection only. An install never grants live access.
+In this local trial, a developer can install the exact `friends.wat` example
+by confirming its digest and setting `LALIA_HIGHLIGHT_WORKER` to the trusted
+worker's absolute path. Use a new disposable library directory. The CLI worker
+gets only synthetic cases. Other components are available for inspection only.
+An install never grants live access.
 
 ## Mutation checks
 

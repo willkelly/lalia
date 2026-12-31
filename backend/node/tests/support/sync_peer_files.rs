@@ -36,7 +36,7 @@ const UNREAD: &str = "unread file";
 /// The same again. Then it waits before it looks.
 const UNREAD_WAITS: &str = "unread file waits";
 /// A small limit or a full disk had driven it out at the end.
-const GIVEN_UP: &str = "file given up";
+pub(super) const GIVEN_UP: &str = "file given up";
 const MAKING_ROOM: &str = "making room";
 const MOVED: &str = "sent without a copy, then moved";
 /// Nobody names it, and nothing here could name it later.
@@ -1121,10 +1121,14 @@ async fn take_many(conn: &iroh::endpoint::Connection, name: &str) -> Option<Vec<
 impl History {
     /// A plain post with a file that no other chat has.
     pub(super) async fn post_file(&mut self, i: usize, r: Room, totals: &mut Seen) {
+        self.post_named(i, r, &own_file(r.a()), totals).await;
+    }
+
+    async fn post_named(&mut self, i: usize, r: Room, name: &str, totals: &mut Seen) {
         let event = self.next_event();
         let id = (r.a(), self.peers[i].message(event));
         let post = features::post(id, "a file".to_owned());
-        let post = features::with_file(post, &own_file(r.a()));
+        let post = features::with_file(post, name);
         let sent = self.send(
             i,
             r,
@@ -1374,6 +1378,25 @@ impl History {
         if room.is_some() {
             self.features.files.entry(p.seed).or_default().tight = true;
             self.want_missing(i, pick).await;
+        }
+    }
+
+    /// The first file was here. It must go for the second, while the
+    /// message that names it stays. Count only what settle_files sees.
+    pub(super) async fn give_up_file(&mut self) {
+        self.connect().await;
+        let mut seen = Seen::default();
+        for name in ["long.bin", "note.txt"] {
+            self.post_named(1, Channel, name, &mut seen).await;
+        }
+        self.drain(0).await;
+        assert!(self.make_room(Pick(0)).await);
+        let mut trace = Trace::default();
+        self.settle_files(&mut trace).await;
+        self.check(true);
+        self.disconnect(&mut trace).await;
+        for p in &self.peers {
+            live::close(p).await;
         }
     }
 

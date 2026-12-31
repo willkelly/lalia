@@ -40,12 +40,15 @@ screen in every finished app. `tool/linux-build` builds and checks it too.
 
 Save the `.lalia` attachment in chat and choose **Review extension** on
 the file. Review the access it asks for. An extension cannot open files,
-connect to the internet or access other extensions. **Install only**
-leaves it off. Under **Settings → Extensions**, choose the access to
-allow and a channel if needed, save, then turn it on. You can also
+connect to the internet or access other extensions. Edit the suggested
+choices before **Install and turn on**. **Install only** saves them
+with access off. Under **Settings → Extensions**, you can turn it on
+or change the access and channel later. You can also
 compare the publisher key and package SHA-256 under **Details**.
 Removing an extension clears its permissions and leaves shared entries
 in the channel. On Windows remove extensions before deleting the app.
+To write, build, and test extensions locally, see
+[Writing Lalia extensions](extensions.md).
 
 Each desktop build uses `installed-extensions`. It checks the signature,
 component digest and requested access before running a package. The worker

@@ -46,7 +46,7 @@ mod sql;
 mod submit;
 
 pub use adapters::app::Shape;
-pub use adapters::chat::{FILES, attachment, content, own_file};
+pub use adapters::chat::{FILES, TAKEN_BACK, attachment, content, own_file};
 use adapters::*;
 pub use adapters::{Fact, Id, Key, Payload, Pick};
 pub use later::{AppBody, AppWrite, HALF_EDIT};

@@ -586,9 +586,13 @@ fn verified(file: &File, startup: &Startup, deadline: Instant) -> Result<File, P
     Ok(image)
 }
 
+/// tool/desktop-pack.py looks for these bytes in the library. A plain constant
+/// can be split into instructions, as on Apple silicon.
+#[used]
+static WORKER_PIN: Option<&str> = option_env!("LALIA_BUILD_WORKER_SHA256");
+
 fn verify_hash(file: &File, startup: &Startup, deadline: Instant) -> Result<(), Preparation> {
-    let pin = option_env!("LALIA_BUILD_WORKER_SHA256")
-        .ok_or(Preparation::Refused("This build has no worker pin."))?;
+    let pin = WORKER_PIN.ok_or(Preparation::Refused("This build has no worker pin."))?;
     #[cfg(all(unix, feature = "developer"))]
     let began = Instant::now();
     let mut hash = Sha256::new();

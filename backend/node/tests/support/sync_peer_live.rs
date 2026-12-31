@@ -713,12 +713,14 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
     live
 }
 
-pub(super) fn directed() -> [String; 4] {
+pub(super) fn directed() -> [String; 6] {
     [
         format!("Chat refused {}", features::SAME_EVENT),
         cell(HALF_STOP),
         features::EDIT_BESIDE_NEWER.into(),
+        features::TAKEN_BACK.into(),
         voice::cell("app ended"),
+        files::GIVEN_UP.into(),
     ]
 }
 
@@ -726,7 +728,7 @@ pub(super) fn directed() -> [String; 4] {
 pub(super) fn on_purpose(totals: &Seen) {
     let dir = tempfile::tempdir().unwrap();
     worker::run(async {
-        let [same, half, edit, ended] = directed();
+        let [same, half, edit, back, ended, gone] = directed();
         first::step("directed", 0, None, format_args!("{same}"));
         let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
         h.connect().await;
@@ -742,14 +744,15 @@ pub(super) fn on_purpose(totals: &Seen) {
         }
 
         // The later writer adds a required field to a post in Channel.
-        // The same person can still edit the text. Count only what the
-        // ordinary command checks actually saw.
-        first::step("directed", 2, Some(0), format_args!("{edit}"));
+        // The same person edits the text, reacts with "b", deletes the
+        // post and takes back "b". Count only what the command checks saw.
+        first::step("directed", 2, Some(0), format_args!("{edit}, {back}"));
         let other = tempfile::tempdir().unwrap();
         let mut h = History::new(other.path(), [3_600_000; 2], false).await;
         h.features.only = Some(ChatFeature::LABEL);
-        h.features.picks = vec![Pick(3)];
-        let changes = [Change::Later(Pick(96)), Change::Post(0, Channel)];
+        h.features.picks = vec![Pick(0), Pick(3), Pick(185), Pick(7), Pick(666)];
+        let mut changes = [Change::Post(0, Channel); 5];
+        changes[0] = Change::Later(Pick(96));
         let plan = Plan {
             steps: vec![],
             removal: None,
@@ -759,11 +762,18 @@ pub(super) fn on_purpose(totals: &Seen) {
         h.run(&changes, &plan, 0, &mut trace, &mut Seen::default())
             .await;
         totals.add_of(&h.features.seen, &edit);
+        totals.add_of(&h.features.seen, &back);
 
         first::step("directed", 3, Some(0), format_args!("{ended}"));
         let mut seen = Seen::default();
         screen::viewer_sound(&mut seen).await;
         totals.add_of(&seen, &ended);
+
+        first::step("directed", 4, Some(0), format_args!("{gone}"));
+        let disk = tempfile::tempdir().unwrap();
+        let mut h = History::new(disk.path(), [3_600_000; 2], false).await;
+        h.give_up_file().await;
+        totals.add_of(&h.features.seen, &gone);
     });
 }
 

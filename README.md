@@ -95,8 +95,9 @@ The app's tests run with `flutter test` in `app`. On Linux, a security key also 
 access to `/dev/hidraw*`; the package libfido2 of most systems brings the rule for it.
 
 Other parts: [`cloudflare`](cloudflare/README.md) is the sign-in service,
-[`bridge`](bridge/README.md) collects channels from Discord, and [`doc`](doc) holds
-notes, many of them about the first version.
+[`bridge`](bridge/README.md) collects channels from Discord,
+[writing extensions](doc/extensions.md) covers `lalia-kit`, and [`doc`](doc)
+holds notes, many of them about the first version.
 
 ## License
 
