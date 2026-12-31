@@ -11,7 +11,6 @@ use super::live::{Done, Live};
 use super::worker::waits;
 use super::*;
 use lalia_core::{Bytes, FileRow, FolderUse, PathState, Save};
-use lalia_node::FolderList;
 use lalia_node::sync::folders::{
     FirstLook, KnownShare, ListState, Look, Pick as Click, PickState, ShareKey,
 };
@@ -484,14 +483,7 @@ fn files_of(known: &KnownShare) -> Files {
 /// look and no list waits for it. No time passes while the test writes
 /// files, so after this no look begins before it has written all of them.
 async fn looks_settle(p: &Peer) {
-    let mut rounds = 0;
-    loop {
-        rounds += 1;
-        assert!(
-            rounds < 200,
-            "STILL BUSY: {} looks again without end",
-            p.seed
-        );
+    for _ in 1..200 {
         let looks = p.node.looks_end();
         ends(p, "the looks at its folders", looks).await.unwrap();
         let Some(due) = p.node.folders_due() else {
@@ -499,23 +491,13 @@ async fn looks_settle(p: &Peer) {
         };
         p.route.reach(due);
     }
+    panic!("STILL BUSY: {} looks again without end", p.seed);
 }
 
 /// The words for a wait at one device.
 #[track_caller]
 fn ends<F: Future>(p: &Peer, what: &str, work: F) -> impl Future<Output = F::Output> + use<F> {
     waits(&format!("{what} at device {}", p.seed), work)
-}
-
-/// The device has read every list and every row that is saved.
-async fn all_read(p: &Peer) {
-    files::past_refusals(p, "its lists", p.node.lists_read()).await;
-    files::rows_judged(p).await;
-}
-
-fn list_of(p: &Peer, key: &ShareKey) -> Option<FolderList> {
-    let known = p.node.known_shares()?;
-    known.into_iter().find(|(k, ..)| k == key)?.1.state.list
 }
 
 fn known(p: &Peer, key: &ShareKey) -> Option<KnownShare> {
@@ -542,47 +524,6 @@ fn content(row: &FileRow) -> (u64, Hash) {
     (row.file.size, *row.file.hash.as_bytes())
 }
 
-/// Count distinct waits and actual clock advances. Unrelated news can
-/// wake the same waiter several times. The heartbeat watches each wait.
-struct Changes {
-    moves: Moves<u64>,
-    lacks: Option<String>,
-    rounds: usize,
-    tries: usize,
-}
-
-impl Changes {
-    fn new(peers: &[Peer]) -> Self {
-        Self {
-            moves: Moves::saved(peers),
-            lacks: None,
-            rounds: 0,
-            tries: 0,
-        }
-    }
-
-    /// Advance to the next try of a device whose disk refused.
-    async fn wait_for(&mut self, peers: &[Peer], lacks: String) {
-        for p in peers {
-            if let Some(due) = p.node.files_due().filter(|&due| due > p.route.time()) {
-                p.route.reach(due);
-                self.tries += 1;
-            }
-        }
-        assert!(self.tries < 100, "STILL BUSY: tried without end: {lacks}");
-        if self.lacks.as_ref() != Some(&lacks) {
-            self.rounds += 1;
-            eprintln!("peer-folders-wait {}: {lacks}", self.rounds);
-        }
-        assert!(
-            self.rounds < 200,
-            "STILL BUSY: changes without end: {lacks}"
-        );
-        waits(&lacks, self.moves.changed()).await;
-        self.lacks = Some(lacks);
-    }
-}
-
 impl Live<'_> {
     fn seed(&self, i: usize) -> u8 {
         self.h.peers[i].seed
@@ -597,8 +538,7 @@ impl Live<'_> {
         let Some(folders) = &self.folders else { return };
         let p = &self.h.peers[i];
         let downloads = folders.downloads(p.seed);
-        let downloads = downloads.to_str().unwrap().to_owned();
-        let starts = p.node.start_folders(downloads);
+        let starts = p.node.start_folders(downloads.to_str().unwrap().to_owned());
         ends(p, "its start", starts).await.unwrap();
         self.looked(i).await;
     }
@@ -610,8 +550,8 @@ impl Live<'_> {
         looks_settle(p).await;
         // A chat that is read again takes the list once it is ready, without
         // another look.
-        let own = self.folders.iter().flat_map(|f| &f.shares);
-        let own = own.filter(|s| s.by == p.seed && !s.ended);
+        let shares = &self.folders.as_ref().unwrap().shares;
+        let own = shares.iter().filter(|s| s.by == p.seed && !s.ended);
         let chats: BTreeSet<_> = own.map(|s| s.key.0).collect();
         let is_open = |p: &Peer| chats.iter().all(|&a| features::Kit::is_open(p, a));
         while !is_open(&self.h.peers[i]) {
@@ -619,66 +559,59 @@ impl Live<'_> {
             assert!(works, "nobody reads the chat to its end");
         }
         let p = &self.h.peers[i];
-        looks_settle(p).await;
-        files::past_refusals(p, "its own lists", p.node.lists_read()).await;
-        files::past_refusals(p, "its own new lists", p.node.lists_sent()).await;
-        let new = self.h.features.learn_folders(p);
-        let Some(folders) = &mut self.folders else {
-            return;
+        let sent = async || {
+            p.node.lists_read().await?;
+            p.node.lists_sent().await
         };
+        loop {
+            looks_settle(p).await;
+            let now = p.route.time();
+            tokio::select! {
+                done = ends(p, "its own lists", sent()) => done.unwrap(),
+                never = files::retry_read(p) => never,
+            }
+            if now == p.route.time() && p.node.folders_due().is_none() {
+                break;
+            }
+        }
+        let new = self.h.features.learn_folders(p);
+        let shares = &mut self.folders.as_mut().unwrap().shares;
         let own = p.node.own_folders().unwrap();
-        for share in folders.shares.iter_mut().filter(|s| s.by == p.seed) {
+        for share in shares.iter_mut().filter(|s| s.by == p.seed) {
             let row = own.iter().find(|own| own.share.share == share.key.1);
             assert_eq!(row.is_some(), !share.ended);
             let Some(row) = row else { continue };
             let look = if share.away { Look::Away } else { Look::Quiet };
             assert_eq!(row.look, look, "{row:?}");
             assert_eq!(row.problem.is_some(), share.away, "{row:?}");
-            let sent = new.iter().filter(|(of, _)| *of == share.key.1);
-            let sent: Vec<_> = sent.map(|(_, list)| list).collect();
+            let sent: Vec<_> = new.iter().filter(|(of, _)| *of == share.key.1).collect();
             let is_told = share.lists.last() == Some(&share.files) && share.told == share.dates;
             let is_new = !share.away && !is_told;
-            let trust = p.node.trust().unwrap();
-            let writes = trust.rights(id(p.seed), share.key.0).writes;
-            assert_eq!(
-                !sent.is_empty(),
-                is_new,
-                "{sent:?} of {:?}, writes {writes}, {row:?}",
-                share.files
-            );
+            let files = &share.files;
+            let last = share.lists.last();
+            assert_eq!(!sent.is_empty(), is_new, "{sent:?} of {files:?}, {row:?}");
             if !is_new {
                 continue;
             }
             // First the names, if something had to be read, and then the rest.
-            assert!(
-                sent.len() <= 2,
-                "{sent:?}, {:?}, then {:?}, by {row:?}",
-                share.lists.last(),
-                share.files
-            );
-            let closed = share.files.values().filter(|f| f.1.is_none()).count();
+            assert!(sent.len() <= 2, "{sent:?}, {last:?}, then {files:?}");
+            let closed = files.values().filter(|f| f.1.is_none()).count();
             assert_eq!(row.unread, closed, "{row:?}");
             // Until a different file is read, its size is the one that the
             // others know its content by.
             let old_size = |path: &String| {
                 let is_same = share.told.get(path) == share.dates.get(path);
-                let (size, hash) = share.lists.last()?.get(path)?;
+                let (size, hash) = last?.get(path)?;
                 (!is_same && hash.is_some()).then_some(*size)
             };
-            let names = share.files.iter();
-            let names = names.map(|(path, file)| old_size(path).unwrap_or(file.0));
+            let names = files.iter().map(|(path, f)| old_size(path).unwrap_or(f.0));
             let names = names.sum::<u64>();
-            let bytes = share.files.values().map(|f| f.0).sum::<u64>();
-            for (nr, list) in sent.iter().enumerate() {
+            let bytes = files.values().map(|f| f.0).sum::<u64>();
+            for (nr, (_, list)) in sent.iter().enumerate() {
                 let all = if nr + 1 < sent.len() { names } else { bytes };
+                let want = (files.len() as u64, all);
                 let told = (list.files, list.bytes);
-                let last = share.lists.last();
-                assert_eq!(
-                    told,
-                    (share.files.len() as u64, all),
-                    "{last:?}, then {:?}, {sent:?} by {row:?}",
-                    share.files
-                );
+                assert_eq!(told, want, "{last:?}, then {files:?}, {row:?}");
             }
             share.lists.push(share.files.clone());
             share.told.clone_from(&share.dates);
@@ -727,57 +660,64 @@ impl Live<'_> {
     /// What this device must still do with a share, if anything.
     fn lacks(&self, i: usize, s: usize) -> Option<String> {
         let (p, share) = (&self.h.peers[i], &self.folders.as_ref().unwrap().shares[s]);
-        if !self.reads(i, share.chat) {
+        if !self.reads(i, share.chat) || !self.is_shared(s) {
             return None;
         }
         let rows = rows(p, &share.key);
-        if !self.is_shared(s) {
-            return (!rows.is_empty()).then(|| format!("{i} keeps {rows:?}"));
-        }
         let Some(known) = known(p, &share.key) else {
             return Some(format!("{i} does not know folder {s}"));
         };
         if known.list != ListState::Here || files_of(&known) != *share.lists.last().unwrap() {
             return Some(format!("{i} shows {:?} {:?}", known.list, files_of(&known)));
         }
-        let mut open = rows.iter().filter(|(_, (row, _))| !is_saved(row));
-        let open = open.find(|(_, (row, _))| {
-            row.bytes != Bytes::Wanted || !self.givers(i, s, content(row).1).is_empty()
-        });
-        if let Some((path, (row, _))) = open {
+        for (path, (row, _)) in rows.iter().filter(|(_, (row, _))| !is_saved(row)) {
             let hash = content(row).1;
-            let from = self.givers(i, s, hash).into_iter().map(|j| {
-                let node = &self.h.peers[j].node;
-                let all = node.file_table().unwrap().into_iter();
-                let all = all.filter(|other| content(other).1 == hash);
-                (j, all.collect::<Vec<_>>())
+            let givers = self.givers(i, s, hash);
+            if row.bytes == Bytes::Wanted && givers.is_empty() {
+                continue;
+            }
+            let from = givers.into_iter().map(|j| {
+                let mut rows = self.h.peers[j].node.file_table().unwrap();
+                rows.retain(|other| content(other).1 == hash);
+                (j, rows)
             });
-            let state = p.node.files(&[share.key.0]).into_iter();
-            let state = state.filter(|(other, _)| other.key == row.key);
-            let state: Vec<_> = state.map(|(_, state)| state).collect();
+            let mut state = p.node.files(&[share.key.0]);
+            state.retain(|(other, _)| other.key == row.key);
             return Some(format!(
                 "{i} has not saved {path}: {row:?}, {state:?}, which these have: {:?}",
                 from.collect::<Vec<_>>()
             ));
         }
-        // What a newer list brings comes in a commit after it.
-        let taken = self.folders.as_ref().unwrap().taken.get(&(p.seed, s))?;
-        let mut files = share.lists.last().unwrap().iter();
-        let late = files.find(|(path, (_, hash))| {
-            hash.is_some() && taken.follows(path) && !rows.contains_key(*path)
-        });
-        if let Some(late) = late {
-            return Some(format!("{i} follows and does not want {late:?}"));
+        // Follow has finished. check_folder judges missing and stale wants.
+        None
+    }
+
+    /// A notice can arrive after looked. Even an unchanged list can have a
+    /// read waiting for its next minute. A look can start file work again.
+    async fn folder_rows(&self, peers: &[&Peer]) {
+        let news = Moves::saved(peers.iter().copied());
+        let shares = &self.folders.as_ref().unwrap().shares;
+        let times = || peers.iter().map(|p| p.route.time()).collect::<Vec<_>>();
+        for _ in 0..200 {
+            let before = (news.revisions(), times());
+            self.h.files_done_at(peers, 100).await;
+            for &p in peers {
+                files::rows_judged(p).await;
+                looks_settle(p).await;
+            }
+            let due = peers.iter().any(|p| p.node.folders_due().is_some());
+            if due || before != (news.revisions(), times()) {
+                continue;
+            }
+            for own in peers.iter().flat_map(|p| p.node.own_folders().unwrap()) {
+                let share = shares.iter().find(|s| s.key.1 == own.share.share).unwrap();
+                let look = if share.away { Look::Away } else { Look::Quiet };
+                assert_eq!(own.look, look, "{own:?}");
+                assert_eq!(own.problem.is_some(), share.away, "{own:?}");
+            }
+            return;
         }
-        let mut old = rows.iter().filter(|(_, (row, _))| !is_saved(row));
-        let old = old.find(
-            |(path, (row, _))| match share.lists.last().unwrap().get(*path) {
-                Some((size, Some(hash))) => content(row) != (*size, *hash),
-                Some((_, None)) => false,
-                None => true,
-            },
-        );
-        old.map(|old| format!("{i} still wants {old:?}"))
+        panic!("STILL BUSY: folder reads at {:?}", news.revisions())
     }
 
     /// Until every device has what it can get, and then compare them all.
@@ -785,31 +725,33 @@ impl Live<'_> {
         let Some(count) = self.folders.as_ref().map(|f| f.shares.len()) else {
             return;
         };
-        let mut changes = Changes::new(&self.h.peers);
-        loop {
+        let mut news = Moves::saved(&self.h.peers);
+        let devices = self.h.peers.len();
+        let all = || (0..devices).flat_map(|i| (0..count).map(move |s| (i, s)));
+        for round in 0.. {
             waits("all is quiet", self.settle()).await;
-            changes.moves.seen();
-            for p in &self.h.peers {
-                all_read(p).await;
+            news.seen();
+            let peers: Vec<_> = self.h.peers.iter().collect();
+            self.folder_rows(&peers).await;
+            let pending = || all().find_map(|(i, s)| self.lacks(i, s).map(|l| (i, s, l)));
+            let mut left = pending();
+            if left.is_none() {
+                // What a chat or another folder still gives stays proven.
+                for &p in &peers {
+                    let clears = p.node.clear_check_values();
+                    ends(p, "clearing check values", clears).await.unwrap();
+                }
+                self.folder_rows(&peers).await;
+                left = pending();
             }
-            let mut all = (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s)));
-            let Some((i, s, lacks)) = all.find_map(|(i, s)| self.lacks(i, s).map(|l| (i, s, l)))
-            else {
-                break;
-            };
+            let Some((i, s, lacks)) = left else { break };
             let _peer = first::checking(i);
             let _pending = first::waiting(|| format!("peer {i} to settle folder {s}"));
-            changes.wait_for(&self.h.peers, lacks).await;
+            // A relay that said No can still tell its reader Yes.
+            assert!(round < 200, "STILL BUSY: {lacks}");
+            waits(&lacks, news.changed()).await;
         }
-        // A copy goes on for a moment after its path has gone from the list
-        // (HEGEL_SEED=1093, LALIA_BATCH=4).
-        self.h.files_rest().await;
-        // What a chat or another folder still gives stays proven.
-        for p in &self.h.peers {
-            let clears = p.node.clear_check_values();
-            ends(p, "clearing check values", clears).await.unwrap();
-        }
-        for (i, s) in (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s))) {
+        for (i, s) in all() {
             self.check_folder(i, s);
         }
     }
@@ -819,14 +761,14 @@ impl Live<'_> {
         let p = &self.h.peers[i];
         let is_shared = self.is_shared(s);
         // All devices have a Link with the first one only.
-        let owner = self.folders.as_ref().unwrap().shares[s].by;
-        let is_linked = i == 0 || self.seed(0) == owner;
-        let reads = self.reads(i, self.folders.as_ref().unwrap().shares[s].chat);
-        let rows = rows(p, &self.folders.as_ref().unwrap().shares[s].key);
+        let share = &self.folders.as_ref().unwrap().shares[s];
+        let is_linked = i == 0 || self.seed(0) == share.by;
+        let reads = self.reads(i, share.chat);
+        let rows = rows(p, &share.key);
         let waits = rows.values().any(|(row, _)| row.bytes == Bytes::Wanted);
         let follows = p.node.follows().unwrap();
         let p = p.seed;
-        let is_own = self.folders.as_ref().unwrap().shares[s].by == p;
+        let is_own = share.by == p;
         let folders = self.folders.as_mut().unwrap();
         let share = &folders.shares[s];
         let mut seen = Vec::new();
@@ -839,6 +781,7 @@ impl Live<'_> {
         };
         assert!(!is_own || rows.is_empty(), "loads its own files: {rows:?}");
         if !is_shared {
+            assert!(!reads || rows.is_empty(), "{p} keeps {rows:?}");
             seen.extend((!taken.copies.is_empty()).then_some(if share.ended {
                 "stopped with copies"
             } else {
@@ -936,26 +879,18 @@ impl Live<'_> {
     /// A device was removed for good, and its Link with it. What it has
     /// shared goes everywhere, and it may see nothing any more itself.
     pub(super) async fn folders_without_a_device(&mut self) {
-        let Some(count) = self.folders.as_ref().map(|f| f.shares.len()) else {
+        let Some(folders) = &self.folders else {
             return;
         };
-        let mut changes = Changes::new(&self.h.peers);
-        loop {
-            changes.moves.seen();
-            for p in &self.h.peers {
-                all_read(p).await;
-            }
-            let all = (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s)));
-            let mut gone = all.filter(|&(_, s)| !self.is_shared(s));
-            let Some(lacks) = gone.find_map(|(i, s)| self.lacks(i, s)) else {
-                break;
-            };
-            changes.wait_for(&self.h.peers, lacks).await;
-        }
-        for (i, s) in (0..self.h.peers.len()).flat_map(|i| (0..count).map(move |s| (i, s))) {
-            if !self.is_shared(s) && self.reads(i, self.folders.as_ref().unwrap().shares[s].chat) {
-                self.check_folder(i, s);
-            }
+        let shares = &folders.shares;
+        let all = (0..self.h.peers.len()).flat_map(|i| (0..shares.len()).map(move |s| (i, s)));
+        let gone = all.filter(|&(i, s)| !self.is_shared(s) && self.reads(i, shares[s].chat));
+        let gone: Vec<_> = gone.collect();
+        let readers: BTreeSet<_> = gone.iter().map(|&(i, _)| i).collect();
+        let peers: Vec<_> = readers.iter().map(|&i| &self.h.peers[i]).collect();
+        self.folder_rows(&peers).await;
+        for (i, s) in gone {
+            self.check_folder(i, s);
         }
     }
 
@@ -1158,9 +1093,16 @@ impl Live<'_> {
     /// The list that this person sees, which is one that was sent. Whoever
     /// sees none yet waits for it.
     async fn shown(&mut self, i: usize, s: usize) -> Option<Files> {
-        all_read(&self.h.peers[i]).await;
-        let key = self.folders.as_ref().unwrap().shares[s].key.clone();
-        if known(&self.h.peers[i], &key).is_none_or(|known| known.shown.is_none()) {
+        // A click can overtake a transfer or Follow. Only the list and
+        // the rows already saved have to be visible.
+        let p = &self.h.peers[i];
+        tokio::select! {
+            read = ends(p, "its lists", p.node.lists_read()) => read.unwrap(),
+            never = files::retry_read(p) => never,
+        }
+        files::rows_judged(p).await;
+        let key = &self.folders.as_ref().unwrap().shares[s].key;
+        if known(p, key).is_none_or(|known| known.shown.is_none()) {
             self.settle_folders().await;
         }
         let share = &self.folders.as_ref().unwrap().shares[s];
@@ -1208,26 +1150,38 @@ impl Live<'_> {
         Ok(())
     }
 
-    /// Until this device shows what lies there now, and wants that too.
-    async fn newest_list(&mut self, i: usize, s: usize) {
-        let mut changes = Changes::new(&self.h.peers);
-        loop {
-            changes.moves.seen();
+    /// Until this device shows the newest list, even with its copies away.
+    async fn delivered(&mut self, i: usize, s: usize) {
+        let by = self.folders.as_ref().unwrap().shares[s].by;
+        let owner = self.at(by).unwrap();
+        for round in 0.. {
             waits("all is quiet", self.settle()).await;
-            all_read(&self.h.peers[i]).await;
+            let path = BTreeSet::from([i, owner, 0]);
+            let path: Vec<_> = path.into_iter().map(|j| &self.h.peers[j]).collect();
+            let mut news = Moves::saved(path.iter().copied());
+            self.folder_rows(&path).await;
             let share = &self.folders.as_ref().unwrap().shares[s];
-            let known = known(&self.h.peers[i], &share.key);
-            let shows = known.is_some_and(|known| files_of(&known) == share.files);
-            let rows = rows(&self.h.peers[i], &share.key);
-            let wants = rows.iter().all(|(path, (row, _))| {
-                let (size, hash) = content(row);
-                share.files.get(path) == Some(&(size, Some(hash)))
-            });
-            if shows && wants {
+            let newest = known(&self.h.peers[owner], &share.key).unwrap().state.list;
+            if let Some(list) = known(&self.h.peers[i], &share.key)
+                && list.list == ListState::Here
+                && list.shown.is_some()
+                && list.state.list == newest
+            {
+                assert_eq!(files_of(&list), share.files, "not the newest list");
                 return;
             }
-            let lacks = format!("{i} shows folder {s}: {shows}, wants that: {wants}");
-            changes.wait_for(&self.h.peers, lacks).await;
+            let lacks = format!("{i} to show folder {s}: {newest:?}");
+            assert!(round < 200, "STILL BUSY: {lacks}");
+            waits(&lacks, news.changed()).await;
+        }
+    }
+
+    async fn newest_list(&mut self, i: usize, s: usize) {
+        self.delivered(i, s).await;
+        let share = &self.folders.as_ref().unwrap().shares[s];
+        for (path, (row, _)) in rows(&self.h.peers[i], &share.key) {
+            let (size, hash) = content(&row);
+            assert_eq!(share.files.get(&path), Some(&(size, Some(hash))));
         }
     }
 
@@ -1455,21 +1409,19 @@ impl Live<'_> {
     async fn lose_folder(&mut self, i: usize, s: usize, mut pick: Pick) -> Done {
         self.settle_folders().await;
         let folder = self.loaded(i, s).await.ok_or("no folder for copies")?;
-        let folders = self.folders.as_mut().unwrap();
-        let (chat, by, key) = {
-            let share = &folders.shares[s];
-            (share.chat, share.by, share.key.clone())
-        };
         let seed = self.seed(i);
         let folders = self.folders.as_mut().unwrap();
-        let is_open =
-            folders.shares[s].away || (folders.taken(seed, s).uses.values()).any(|of| !of.saved);
+        let share = &folders.shares[s];
+        let (chat, by, key) = (share.chat, share.by, share.key.clone());
+        let is_open = share.away || folders.taken(seed, s).uses.values().any(|of| !of.saved);
         let owner = self.at(by).unwrap();
         if is_open || !self.may_write(owner, chat) {
             return Err("something else waits");
         }
         looks_settle(&self.h.peers[owner]).await;
         let sent = self.sent_files(owner, key.0);
+        let before = rows(&self.h.peers[i], &key);
+        let old = known(&self.h.peers[i], &key).unwrap().shown;
         let folders = self.folders.as_mut().unwrap();
         let aside = folders.base().join(format!("aside {seed} {s}"));
         fs::rename(&folder, &aside).unwrap();
@@ -1478,28 +1430,12 @@ impl Live<'_> {
         node.look_again(key.clone());
         self.looked(owner).await;
         // The list comes, and nothing is wanted or made.
-        let before = rows(&self.h.peers[i], &key);
-        let newest = list_of(&self.h.peers[owner], &key);
-        let mut changes = Changes::new(&self.h.peers);
-        loop {
-            waits("all is quiet", self.settle()).await;
-            changes.moves.seen();
-            let p = &self.h.peers[i];
-            all_read(p).await;
-            let known = known(p, &key).unwrap();
-            let is_newest = known.list == ListState::Here && known.state.list == newest;
-            let follows = p.node.follows().unwrap();
-            let mut of = follows.iter().filter(|(f, ..)| f.share == key.1);
-            let is_new = known.shown.is_some() && is_newest;
-            if is_new && of.all(|(.., problem)| problem.is_some() || before.is_empty()) {
-                break;
-            }
-            let lacks = format!("{:?} of {newest:?}, {follows:?}", known.list);
-            changes.wait_for(&self.h.peers, lacks).await;
+        self.delivered(i, s).await;
+        let follows = self.h.peers[i].node.follows().unwrap();
+        let mut of = follows.iter().filter(|(f, ..)| f.share == key.1);
+        if !before.is_empty() || known(&self.h.peers[i], &key).unwrap().shown != old {
+            assert!(of.all(|(.., problem)| problem.is_some()), "{follows:?}");
         }
-        let shown = known(&self.h.peers[i], &key).unwrap();
-        let told = &self.folders.as_ref().unwrap().shares[s].files;
-        assert_eq!(files_of(&shown), *told, "not the newest list");
         let now = rows(&self.h.peers[i], &key);
         assert_eq!(now, before, "wanted without a folder");
         assert!(!folder.exists(), "{folder:?} was made again");
@@ -1590,6 +1526,26 @@ fn a_disk_refuses_the_list_while_the_copies_are_gone() {
             for (by, act) in [(0, Act::Share), (1, Act::Follow)] {
                 live.act_folder(by, act, Pick(0)).await.unwrap();
                 live.settle_folders().await;
+            }
+            {
+                // Repeat the same click. Neither the list nor the rows change.
+                use n0_future::future::poll_once;
+                let viewer = &live.h.peers[1];
+                let node = &viewer.node;
+                let key = live.folders.as_ref().unwrap().shares[0].key.clone();
+                let turn = node.hold_follow(key.clone()).await;
+                node.follow_folder(key, String::new(), true).await.unwrap();
+                assert!(poll_once(node.lists_followed()).await.is_none());
+                node.files_rest().await.unwrap();
+                let peers = [viewer];
+                let rest = tokio::task::unconstrained(live.h.files_rest_at(&peers));
+                let mut rest = std::pin::pin!(rest);
+                assert!(poll_once(&mut rest).await.is_none());
+                // Two fresh collection decisions since the first poll.
+                node.files_rest().await.unwrap();
+                assert!(poll_once(&mut rest).await.is_none(), "rested before Follow");
+                drop(turn);
+                assert!(waits("rest after Follow", rest).await.is_empty());
             }
             for act in [Act::Refuse, Act::Gone] {
                 live.act_folder(1, act, Pick(0)).await.unwrap();

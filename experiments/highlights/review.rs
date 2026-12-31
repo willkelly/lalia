@@ -52,6 +52,7 @@ pub(super) fn listing(status: &Status) -> String {
                 writeln!(text, "Damaged slot: {name} ({})", damage(*reason)).unwrap();
             }
             Slot::Unavailable(name) => writeln!(text, "Unavailable: {name}").unwrap(),
+            Slot::Newer(name) => writeln!(text, "Needs newer Lalia: {name}").unwrap(),
         }
     }
     if status.more {
@@ -88,7 +89,7 @@ impl Confirmation {
                 }
                 Removal::Slot(removal)
             }
-            Slot::Unavailable(_) => return Ok(None),
+            Slot::Unavailable(_) | Slot::Newer(_) => return Ok(None),
         };
         Ok(Some(Self(action)))
     }

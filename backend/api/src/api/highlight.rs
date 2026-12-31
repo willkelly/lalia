@@ -1040,6 +1040,17 @@ mod tests {
             })
             .collect();
         let now = Instant::now();
+        for count in 63..=65 {
+            for ms in 49..=51 {
+                let (mut trial, rx) = Queue::new(BUDGET);
+                trial.offer_at(now, 1, 1, AlertLevel::Mentions, &items[..count]);
+                assert_eq!(rx.try_iter().count(), count.min(64));
+                let later = now + Duration::from_millis(ms);
+                trial.offer_at(later, 2, 1, AlertLevel::Mentions, &items[..64]);
+                let remaining = if ms < 50 { 64 - count.min(64) } else { 64 };
+                assert_eq!(rx.try_iter().count(), remaining);
+            }
+        }
         queue.offer_at(now, 1, 1, AlertLevel::Mentions, &items[..1]);
         let first = receive.recv().unwrap();
         assert_eq!(first.nr, 1);

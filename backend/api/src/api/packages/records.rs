@@ -9,9 +9,10 @@ const LIMIT: usize = 4096;
 
 pub(super) fn read(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(all(windows, feature = "installed-extensions"))]
-    return super::read_bounded(crate::windows_profiles::record(path)?, LIMIT);
+    let file = crate::windows_profiles::record(path)?;
     #[cfg(not(all(windows, feature = "installed-extensions")))]
-    super::read_file(path, LIMIT)
+    let file = super::regular(path)?;
+    super::read_bounded(file, LIMIT)
 }
 
 pub(super) fn payload(raw: &[u8]) -> Option<Vec<u8>> {

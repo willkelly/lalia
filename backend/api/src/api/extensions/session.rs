@@ -541,7 +541,10 @@ impl Panel {
                     .iter()
                     .find_map(|slot| match slot {
                         Slot::Installed(copy) if copy.name == name && copy.pinned() => Some(copy),
-                        Slot::Installed(_) | Slot::Damaged { .. } | Slot::Unavailable(_) => None,
+                        Slot::Installed(_)
+                        | Slot::Damaged { .. }
+                        | Slot::Unavailable(_)
+                        | Slot::Newer(_) => None,
                     })?;
                 let record = dialog
                     .library
@@ -599,7 +602,10 @@ impl Panel {
                     {
                         Some(copy)
                     }
-                    Slot::Installed(_) | Slot::Damaged { .. } | Slot::Unavailable(_) => None,
+                    Slot::Installed(_)
+                    | Slot::Damaged { .. }
+                    | Slot::Unavailable(_)
+                    | Slot::Newer(_) => None,
                 })
                 .ok_or_else(unavailable)?;
             let decision = dialog.settings(id, &copy);

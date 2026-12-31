@@ -53,15 +53,29 @@ fn link(meta: &Metadata) -> bool {
     meta.is_symlink()
 }
 
-/// Limit the read itself even if the file grows.
-pub fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+fn regular(path: &Path) -> io::Result<File> {
     let meta = fs::symlink_metadata(path)?;
     if link(&meta) || !meta.is_file() {
         return Err(io::Error::other("expected a regular file"));
     }
-    read_bounded(File::open(path)?, limit)
+    File::open(path)
 }
 
+#[cfg(feature = "highlight-trial")]
+pub fn read_file(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
+    read_bounded(regular(path)?, limit)
+}
+
+fn read_package(path: &Path) -> io::Result<Vec<u8>> {
+    let file = regular(path)?;
+    let meta = file.metadata()?;
+    if meta.is_file() && meta.len() > u64::try_from(package::MAX_LEN).unwrap() {
+        return Err(io::Error::other(package::oversized(file)?));
+    }
+    read_bounded(file, package::MAX_LEN)
+}
+
+/// Limit the read itself even if the file grows.
 fn read_bounded(file: File, limit: usize) -> io::Result<Vec<u8>> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("file changed"));
@@ -74,6 +88,10 @@ fn read_bounded(file: File, limit: usize) -> io::Result<Vec<u8>> {
         return Err(io::Error::other("file too large"));
     }
     Ok(bytes)
+}
+
+pub(super) fn invalid(error: &io::Error) -> Option<&package::Invalid> {
+    error.get_ref()?.downcast_ref()
 }
 
 fn verify(bytes: &[u8]) -> io::Result<Package<'_>> {
@@ -96,7 +114,7 @@ pub struct Review {
 
 impl Review {
     pub fn read(path: &Path) -> io::Result<Self> {
-        let bytes = read_file(path, package::MAX_LEN)?;
+        let bytes = read_package(path)?;
         verify(&bytes)?;
         Ok(Self {
             bytes,

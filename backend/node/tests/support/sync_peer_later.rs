@@ -154,13 +154,22 @@ impl<F: FeatureDef, const READS: bool> FeatureDef for Later<F, READS> {
 
 async fn send<F: FeatureDef<Command: Send, Refuse: Send>>(node: &Node, w: &Written) {
     let (chat, id) = w.fact.id;
+    send_payload::<F>(node, chat, id.event_id, w.fact.value.clone()).await;
+}
+
+async fn send_payload<F: FeatureDef<Command: Send, Refuse: Send>>(
+    node: &Node,
+    chat: AudienceId,
+    event: EventId,
+    command: Payload,
+) {
     let request = CommandRequest {
         chat,
-        action_id: hex::encode(id.event_id.as_bytes()),
-        explicit_event_id: Some(id.event_id),
+        action_id: hex::encode(event.as_bytes()),
+        explicit_event_id: Some(event),
         base_nr: None,
         base_fingerprint: None,
-        command: w.fact.value.clone(),
+        command,
     };
     let outcome = node.command::<Later<F>>(request).await.unwrap();
     assert!(
@@ -228,6 +237,7 @@ fn on_poll(wrong: bool) -> &'static [u8] {
 #[derive(Clone, Copy)]
 pub enum AppBody {
     Record(u32),
+    Data(u32, &'static [u8]),
     Link(lalia_proto::app::Root),
     OtherFormat,
     Dated(u32, &'static [u8]),
@@ -243,12 +253,25 @@ pub struct AppWrite {
 }
 
 impl AppWrite {
+    // Queue independent originals on the ordinary writer while offline.
+    // Each has its own signature, event and receipt.
+    pub(crate) async fn send_batch(self, node: &Node, chat: AudienceId, events: &[EventId]) {
+        let payload = self.payload();
+        for batch in events.chunks(32) {
+            n0_future::join_all(batch.iter().map(|&event| {
+                send_payload::<lalia_node::AppFeature>(node, chat, event, payload.clone())
+            }))
+            .await;
+        }
+    }
+
     pub(crate) fn payload(self) -> Payload {
         if let Some(operation) = self.body {
             use lalia_proto::app::{Body, Cause, Operation, dated};
             let package = [[7; 32].as_slice(), b"a-1"].concat();
             let (package, format, kind, data, link) = match operation {
                 AppBody::Record(kind) => (package, 1, kind, &[][..], None),
+                AppBody::Data(kind, data) => (package, 1, kind, data, None),
                 AppBody::Link(link) => (package, 1, 1, &[][..], Some(link)),
                 AppBody::OtherFormat => (package, 7, 0, &[][..], None),
                 AppBody::Dated(kind, data) => (

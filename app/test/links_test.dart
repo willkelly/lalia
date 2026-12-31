@@ -7,6 +7,7 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart' hide text;
 import 'package:lalia/core/links.dart';
 import 'package:lalia/core/markup.dart';
 import 'package:lalia/core/protocol.dart';
+import 'package:lalia/core/search.dart' show snippet;
 import 'package:lalia/ui/calendar_time.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/theme.dart';
@@ -195,6 +196,93 @@ void main() {
   });
 
   const url = 'http://example.org/read?one=2&two=3#part';
+  property('a named link keeps its destination only in a mixed copy', (tc) {
+    final parts = tc.draw(
+      lists(
+        sampled([
+          'a',
+          'two words',
+          '[in brackets]',
+          '[[deep]]',
+          '  ',
+          'שלום',
+          '🍒',
+          '**typed**',
+          '<@8>',
+          '<#7>',
+          '<:cat:3>',
+          '<t:1:R>',
+          '\u202e',
+        ]),
+        maxSize: 8,
+      ),
+    );
+    final label = 'see @Ada https://inner.example/ ${parts.join(' ')} here';
+    final visible = label.replaceAll('\u202e', '');
+    const address = 'https://one.example/wiki/Test_(a(b))/@Bea';
+    final target = tc.draw(booleans()) ? address : '<$address>';
+    final link = '[$label]($target)';
+    final text = '**a $link b**';
+    final message = MessageText(
+      text,
+      writers: const {'8': 'Ada'},
+      channels: const {'<#7>': 'chat'},
+    );
+    final at = text.indexOf('[');
+    final after = at + link.length;
+    final parsed = message.addresses().single;
+    expect(
+      (parsed.start, parsed.end, parsed.text, parsed.label, parsed.uri),
+      (at, after, address, visible, Uri.parse(address)),
+    );
+    expect(previewLinks(text), [parsed]);
+    expect(messageLinks(text, channels: message.channels), [parsed]);
+    expect(mentionedWriters(text), isEmpty);
+    expect(relativeTimes(text), isEmpty);
+    expect(message.read(hideSpoilers: true), 'a $visible b');
+    final excerpt = snippet(message, []).map((p) => p.text).join();
+    expect(
+      excerpt.replaceAll(RegExp(' +'), ' '),
+      'a $visible b'.replaceAll(RegExp(' +'), ' '),
+    );
+    expect(message.linkWords().where((w) => w.first).length, 1);
+    expect(
+      message.linkWords().map((w) => w.label),
+      visible.split(' ').where((s) => s.isNotEmpty),
+    );
+    final begin = tc.draw(integers(min: 0, max: label.runes.length - 1));
+    final end = tc.draw(integers(min: begin + 1, max: label.runes.length));
+    int boundary(int n) =>
+        at + 1 + String.fromCharCodes(label.runes.take(n)).length;
+    String copy(int i, int j) => message.read(start: i, end: j, copying: true);
+    expect(
+      copy(boundary(begin), boundary(end)),
+      text.substring(boundary(begin), boundary(end)).replaceAll('\u202e', ''),
+    );
+    expect(copy(0, boundary(end)), 'a $link');
+    expect(copy(boundary(begin), text.length), '$link b');
+    expect(message.read(copying: true, transcript: true), 'a $link b');
+    final masked = outsideLinksAndCode('🍒 $link $address @Cam');
+    expect(masked, '🍒 ${' ' * link.length} ${' ' * address.length} @Cam');
+    final guarded = '`$link` ||$link||';
+    expect(previewLinks(guarded), isEmpty);
+    expect(MessageText(guarded).read(hideSpoilers: true), '$link (spoiler)');
+    expect(
+      MessageText(
+        guarded,
+      ).read(copying: true, start: guarded.lastIndexOf('@Ada')),
+      '||$link||',
+    );
+  });
+
+  test('incomplete and deep brackets leave the next link readable', () {
+    final deep = '[' * 10000;
+    final label = '$deep words ${']' * 10000}';
+    final text = '$deep [$label]($url)';
+    expect(MessageText(text).read(), '$deep $label');
+    expect(messageLinks(text).single.label, label);
+  });
+
   test('visible links match the shared whole-token examples', () {
     final file = File('../doc/vectors/links.json');
     final Object? vectors = jsonDecode(file.readAsStringSync());
@@ -249,9 +337,29 @@ void main() {
       ..drawerOpen = tc.draw(booleans())
       ..dialog = tc.draw(booleans()) ? const OverviewDialog() : null;
     final target = '$scheme://example.org/t_(a)?a=1&b=2#c';
+    final web = ['http', 'HTTPS'].contains(scheme);
+    for (final literal in [
+      '[]($url)',
+      '[  ]($url)',
+      '[two\nlines]($url)',
+      '![photo]($url)',
+      '[words]($url "title")',
+      '[words](../here)',
+      '[words][reference]',
+      '[words](http://user@example.org)',
+      '[words](not a link)',
+      if (!web) '[words]($target)',
+    ]) {
+      final addresses = [if (literal.contains(url)) url];
+      expect(MessageText(literal).read(), literal);
+      expect(messageLinks(literal).map((l) => l.text), addresses);
+      expect(previewLinks(literal).map((l) => l.text), addresses);
+    }
+    expect(messageLinks('[words]($target)').map((l) => l.text), [
+      if (web) target,
+    ]);
     final result = step(s, OpenLink(target));
-    final allowed =
-        ['http', 'HTTPS'].contains(scheme) && s.dialog == null && !s.drawerOpen;
+    final allowed = web && s.dialog == null && !s.drawerOpen;
     expect(result.effects.whereType<LaunchLink>().map((e) => e.uri), [
       if (allowed) Uri.parse(target),
     ]);

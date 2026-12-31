@@ -1246,11 +1246,21 @@ Future<void> _pane(
   expect(s.visibleItems.length, width == 320 ? 1 : 2);
   final (first, view) = bridge.views.last;
   expect(view!.focused, isTrue);
-  await publish(exposure: first);
   final field = find.descendant(
     of: byId(ident('pane', _key)),
     matching: find.byType(TextField),
   );
+  // The initial selection has no earlier page or guest controls to fall back on.
+  await publish(exposure: first, error: .tooMuch);
+  final overflow = find.text('Too much to show here');
+  expect(overflow, findsOneWidget);
+  final overflowStatus = tester.getSemantics(overflow).getSemanticsData();
+  expect(overflowStatus.flagsCollection.isLiveRegion, isTrue);
+  expect(find.text('First'), findsNothing);
+  expect(find.text('More'), findsNothing);
+  expect(field, findsNothing);
+  expect(bridge.actions, isEmpty);
+  await publish(exposure: first);
   Future<void> type(String text) async {
     await tester.enterText(field, text);
     await tester.pump();

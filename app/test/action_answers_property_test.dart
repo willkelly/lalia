@@ -244,7 +244,9 @@ void main() {
     final node = _Node();
     late Store store;
     var starts = 0;
+    Command? unansweredEdit;
     Future<void> start() async {
+      unansweredEdit = null;
       node.core = _Run(node);
       store = Store(node.core, clientId: 'start-${++starts}');
       node.show();
@@ -314,7 +316,6 @@ void main() {
         final crashes = tries <= 4 && tc.draw(booleans());
         if (crashes) await store.flushDrafts();
         final conv = store.state.conv(_chat);
-        // The last run ended when its edit was saved, but not yet its draft.
         final hasWords = node.posts[conv.editing?.msg] == wanted;
         if (conv.sentAs case final sent?) {
           // Enter does nothing here: the person has to choose.
@@ -345,13 +346,25 @@ void main() {
         }
         await store.flushDrafts();
         if (hasWords) {
+          // A crash can leave the unsent draft. In the same run a lost
+          // answer leaves a Save to repeat, even with its words on screen.
+          if (unansweredEdit case final edit?) {
+            final again = node.core.sent.single.$1;
+            expect(again.op, 'edit_post');
+            expect(again.args, edit.args);
+            node.handle(saves: false, answers: true);
+            await store.flushDrafts();
+          }
           expect(node.core.sent, isEmpty, reason: 'nothing is left to change');
+          expect(store.state.conv(_chat).editing, isNull);
           expect(store.state.conv(_chat).box.text, isEmpty);
           break;
         }
         final (saves, answers) = tries > 4
             ? (true, true)
             : tc.draw(sampled([(true, true), (true, false), (false, false)]));
+        final command = node.core.sent.last.$1;
+        unansweredEdit = !answers && command.op == 'edit_post' ? command : null;
         node.handle(saves: saves, answers: answers);
         // An edit can go on by itself after "already saved".
         for (;;) {

@@ -182,8 +182,7 @@ void main() {
     () async {
       final met = <String, int>{};
       void meet(String what) => met[what] = (met[what] ?? 0) + 1;
-      await checkProperty(testCases: 500, (tc) {
-        var text = _text(tc, 10);
+      void history(String text, TestCase? tc) {
         var names = [
           StretchDto(entry: 'note', first: 0, len: text.runes.length),
         ];
@@ -246,12 +245,14 @@ void main() {
           saved();
         }
 
-        void others() {
-          final start = _place(tc, text), end = _place(tc, text);
-          note.typed(note.text, start, end);
-          slow.base = start;
-          slow.extent = end;
-          final (before, old) = (text, names);
+        void typed(Splice splice) {
+          final caret = splice.at + splice.insert.length;
+          note.typed(splice.apply(text), caret, caret);
+          saved().forEach(slow.typed);
+          slow.base = slow.extent = caret;
+        }
+
+        void drawChanges(TestCase tc) {
           if (slow.undo.isNotEmpty && tc.draw(integers(min: 0, max: 2)) == 0) {
             final (to, from) = splicedAll(
               text,
@@ -266,6 +267,11 @@ void main() {
           for (var n = tc.draw(integers(min: 1, max: 3)); n > 0; n--) {
             change('others $rev', _splice(tc, text));
           }
+        }
+
+        void others(void Function() edit) {
+          final (before, old) = (text, names);
+          edit();
           final from = originOf(before, old, text, names);
           final theirs = changeOf(before.length, text, from);
           final steps = slow.undo.length + slow.redo.length;
@@ -290,22 +296,37 @@ void main() {
         }
 
         row();
-        for (var n = tc.draw(integers(min: 1, max: 25)); n > 0; n--) {
-          switch (tc.draw(integers(min: 0, max: 9))) {
-            case < 5:
-              final splice = _splice(tc, text);
-              final caret = splice.at + splice.insert.length;
-              note.typed(splice.apply(text), caret, caret);
-              saved().forEach(slow.typed);
-              slow.base = slow.extent = caret;
-            case 5 when note.canUndo:
-              back();
-            case 6 when note.canRedo:
-              forth();
-            default:
-              others();
-          }
+        if (tc == null) {
+          // Split the undo of xy in two, then write strictly between its
+          // halves. Undo must leave all three letters of the others.
+          typed(const Splice(1, 0, 'xy'));
           check();
+          others(() => change('others $rev', const Splice(2, 0, 'cd')));
+          check();
+          others(() => change('others $rev', const Splice(3, 0, 'e')));
+          check();
+          expect(met['between'], 1);
+          back();
+          check();
+          expect(note.text, 'acedb');
+        } else {
+          for (var n = tc.draw(integers(min: 1, max: 25)); n > 0; n--) {
+            switch (tc.draw(integers(min: 0, max: 9))) {
+              case < 5:
+                typed(_splice(tc, text));
+              case 5 when note.canUndo:
+                back();
+              case 6 when note.canRedo:
+                forth();
+              default:
+                final start = _place(tc, text), end = _place(tc, text);
+                note.typed(note.text, start, end);
+                slow.base = start;
+                slow.extent = end;
+                others(() => drawChanges(tc));
+            }
+            check();
+          }
         }
         while (note.canUndo) {
           back();
@@ -319,7 +340,10 @@ void main() {
           back();
           check();
         }
-      });
+      }
+
+      history('ab', null);
+      await checkProperty(testCases: 500, (tc) => history(_text(tc, 10), tc));
       expect(
         met.keys,
         containsAll({..._meetings, 'both lists', 'dropped', 'ten steps'}),

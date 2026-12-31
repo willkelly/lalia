@@ -3,7 +3,7 @@ import 'dart:ui' show TextRange;
 import 'package:flutter/services.dart' show TextEditingValue;
 
 import '../core/devices.dart' show NetworkDevice;
-import '../core/markup.dart' show outsideCode;
+import '../core/links.dart' show outsideLinksAndCode;
 import '../core/outside.dart' show outsideName;
 import '../core/protocol.dart'
     show HistoryIdentity, NetworkName, Row, Snapshot, singleLineChannelName;
@@ -106,7 +106,7 @@ class MentionNames {
       if (text[at] != '@' || _at.matchAsPrefix(text, at) == null) continue;
       final node = _root.follow(text.substring(at + 1, end).runes);
       if (node != null) {
-        if (outsideCode(text)[at] != '@') return null;
+        if (outsideLinksAndCode(text)[at] != '@') return null;
         return (
           prefix: TextRange(start: at, end: end),
           names: node.names.toList(),
@@ -117,7 +117,7 @@ class MentionNames {
   }
 
   Iterable<TextRange> matches(String text, {bool onlyMe = false}) =>
-      _matches(outsideCode(text), onlyMe: onlyMe).map((m) => m.range);
+      _matches(outsideLinksAndCode(text), onlyMe: onlyMe).map((m) => m.range);
 
   /// The longest spelling must still belong to a signed recipient. Only a
   /// call to me can stand in for a missing list, never an explicit empty one.
@@ -126,7 +126,7 @@ class MentionNames {
     final ids = row.mentionedMemberIds?.toSet();
     if (ids == null ? row.outgoing || !row.namesMe : ids.isEmpty) return;
     for (final (:range, :mine) in _matches(
-      outsideCode(row.text),
+      outsideLinksAndCode(row.text),
       ids: ids,
       onlyMe: ids == null,
     )) {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::film::Films;
+use crate::film::{Films, wait_line};
 use lalia_node::film::{FilmSource, Loaded, MAX_READ};
 use lalia_node::{AudienceId, FeatureLabel, FileKey};
 use std::sync::mpsc;
@@ -28,6 +28,10 @@ impl FilmSource for Source {
 
 #[test]
 fn replacement_seeks_drain_whole_answers_and_keep_the_film() {
+    assert_eq!(wait_line(99, true), None);
+    let line = |ms, ended| wait_line(ms, ended).unwrap();
+    assert_eq!(line(100, true), "film: waited_ms=100 ended=1");
+    assert_eq!(line(427, false), "film: waited_ms=427 ended=0");
     let run = Runtime::new().unwrap();
     let _inside = run.enter();
     let films = Films::default();

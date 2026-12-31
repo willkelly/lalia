@@ -129,9 +129,13 @@ fn reduce_as(
         wire::change(&mut e, *kind, &data(input)?, author(i));
     }
     let bytes = guest.running.reduce(wire::finish(e)?, deadline())?;
-    let mut reply = wire::reduction(&bytes, batch.len())?;
+    positions(&bytes, &batch, guest.request.cleanup)
+}
+
+pub(super) fn positions(bytes: &[u8], batch: &[usize], cleanup: bool) -> Result<Reduction> {
+    let mut reply = wire::reduction(bytes, batch.len())?;
     ensure!(
-        guest.request.cleanup || reply.free.is_empty(),
+        cleanup || reply.free.is_empty(),
         "free requires a signed cleanup declaration"
     );
     for (i, _, _) in &mut reply.keep {
@@ -702,6 +706,109 @@ fn failure(
     bail!("reduction law failed: {why}\nlalia-kit replay {file:?} {path:?}")
 }
 
+fn change(op: &Operation, n: usize) -> Change {
+    (
+        op.kind,
+        match op.value {
+            Value::Empty => Input::Empty,
+            Value::Check => Input::Check(n % 2 == 1),
+            Value::Text => Input::Text(format!("café {n}")),
+        },
+    )
+}
+
+// Compare one arrival at a time with two offline writers reuniting.
+// A late Remove must not hide unbounded growth in the prefix.
+pub(super) fn growth(
+    limit: usize,
+    mut ask: impl FnMut(Vec<usize>) -> Result<Reduction>,
+) -> Result<Reduction> {
+    let mut fold = |order: Vec<usize>, chunk| {
+        let mut result = Reduction::default();
+        let mut offered = BTreeSet::new();
+        for incoming in order.chunks(chunk) {
+            let mut batch = vec![0];
+            batch.extend(result.keep.iter().skip(1).map(|v| v.0));
+            batch.extend_from_slice(incoming);
+            batch.sort_unstable();
+            result = ask(batch)?;
+            offered.extend(result.free.drain(..));
+            ensure!(
+                result.keep.len() <= limit,
+                "retained {} inputs (bound {limit}) through change {}",
+                result.keep.len(),
+                incoming.last().unwrap()
+            );
+        }
+        result.free = offered.into_iter().collect();
+        Ok::<_, anyhow::Error>(result)
+    };
+    let warm = fold((1..=300).collect(), 1)?;
+    let mut offline: Vec<_> = (1..=300).collect();
+    offline.sort_by_key(|i| i % 2);
+    let joined = fold(offline, 150.min(255 - limit))?;
+    ensure!(warm == joined, "300 changes disagree on reunion");
+    Ok(warm)
+}
+
+fn repeated(guest: &mut Guest<'_>, pane: &Pane) -> Result<Vec<(Reduction, Vec<u8>)>> {
+    let mut results = Vec::new();
+    let list = list_example(guest.format, pane);
+    for original in pane.operations.iter().filter(|op| op.target.is_none()) {
+        let limit = usize::from(original.retained.unwrap_or(254));
+        let edits = pane
+            .operations
+            .iter()
+            .filter(|op| op.target == Some(original.kind));
+        let mix = list && original.kind == 1;
+        for ops in edits
+            .clone()
+            .map(|op| vec![op])
+            .chain(mix.then(|| edits.filter(|op| matches!(op.kind, 2 | 4)).collect()))
+        {
+            let mut history = vec![change(original, 0)];
+            history.extend((1..=300).map(|n| change(ops[(n - 1) % ops.len()], n)));
+            let kept = growth(limit, |batch| reduce(guest, &history, batch))
+                .with_context(|| format!("repeating kind {} on {}", ops[0].kind, original.kind))?;
+            if list && matches!(ops[0].kind, 2..=5) {
+                let shown = ops[0].kind != 3;
+                let mut expected = vec![(0, shown, None)];
+                expected.extend((301 - ops.len()..=300).map(|i| (i, shown, None)));
+                ensure!(kept.keep == expected, "lost the last change of a kind");
+                if guest.request.cleanup {
+                    match ops[0].kind {
+                        5 => ensure!(
+                            kept.free.iter().copied().eq(1..300),
+                            "expected losing renames"
+                        ),
+                        3 => ensure!(kept.free == [0], "expected only the hidden original"),
+                        _ => ensure!(kept.free.is_empty(), "offered live changes"),
+                    }
+                }
+            }
+            let drawing = draw(guest, pane, &history, &kept)?.bytes;
+            if mix && matches!(ops[0].kind, 2..=4) {
+                history.push((3, Input::Empty));
+                let mut batch: Vec<_> = kept.keep.iter().map(|v| v.0).collect();
+                batch.push(301);
+                let removed = reduce(guest, &history, batch.clone())?;
+                ensure!(
+                    removed.keep == [(0, false, None), (301, false, None)],
+                    "late Remove after 300 changes must hide the item"
+                );
+                if guest.request.cleanup && ops[0].kind != 3 {
+                    ensure!(
+                        removed.free == batch[..batch.len() - 1],
+                        "wrong late Remove offers"
+                    );
+                }
+            }
+            results.push((kept, drawing));
+        }
+    }
+    Ok(results)
+}
+
 fn generated(pane: &Pane) -> Vec<Vec<Change>> {
     let mut histories = Vec::new();
     for original in pane.operations.iter().filter(|op| op.target.is_none()) {
@@ -710,16 +817,6 @@ fn generated(pane: &Pane) -> Vec<Vec<Change>> {
             .iter()
             .filter(|op| op.target == Some(original.kind))
             .collect();
-        let change = |op: &Operation, n: usize| {
-            (
-                op.kind,
-                match op.value {
-                    Value::Empty => Input::Empty,
-                    Value::Check => Input::Check(n % 2 == 1),
-                    Value::Text => Input::Text(format!("café {n}")),
-                },
-            )
-        };
         for offset in 0..changes.len().max(1) {
             let mut history = vec![change(original, 0)];
             histories.push(history.clone());
@@ -746,7 +843,7 @@ pub(super) fn test(package: package::Package<'_>, pane: &Pane, file: &Path) -> R
     let mut histories = generated(pane);
     let mut seed = SEED;
     let mut kinds = BTreeSet::new();
-    let (expected, initial, list) = worker(bytes, |running| {
+    let (expected, initial, list, long) = worker(bytes, |running| {
         let guest = &mut Guest::new(running, &package.request)?;
         let list = list_example(guest.format, pane);
         if list {
@@ -799,7 +896,8 @@ pub(super) fn test(package: package::Package<'_>, pane: &Pane, file: &Path) -> R
             }
             expected.push((cold, drawing));
         }
-        Ok((expected, guest.initial, list))
+        let long = repeated(guest, pane)?;
+        Ok((expected, guest.initial, list, long))
     })?;
     worker(bytes, |running| {
         let guest = &mut Guest::new(running, &package.request)?;
@@ -807,6 +905,13 @@ pub(super) fn test(package: package::Package<'_>, pane: &Pane, file: &Path) -> R
             guest.initial == initial,
             "restart changed the initial selection"
         );
+        ensure!(
+            long == repeated(guest, pane)?,
+            "restart changed a long history"
+        );
+        if !long.is_empty() {
+            println!("Retained growth checked through 300 changes per kind from two writers");
+        }
         for (history, (kept, drawing)) in histories.iter().zip(expected) {
             let fresh = reduce(guest, history, (0..history.len()).collect())?;
             ensure!(

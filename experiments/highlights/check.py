@@ -60,6 +60,26 @@ def installed_build(worker, target):
     return binary, target / "release/examples/installed", pin
 
 
+def check_node_limits(locked):
+    node = ["cargo", "test", *locked, "-p", "lalia-node"]
+    if sys.platform in ("win32", "darwin"):
+        node.extend(["--no-default-features", "--features", "bundled-sqlite"])
+    # Cargo succeeds even if a renamed test no longer matches its filter.
+    limits = [
+        "sync::app_writer::tests::minute_ends_exactly_sixty_seconds_after_commit",
+        "sync::app_writer::tests::signed_record_must_fit_the_remaining_bytes",
+        "sync::app_writer::tests::cleanup_starts_at_four_fifths_rounded_up",
+        "sync::app_reader::pool::tests::oldest_quarter_rounds_up_and_stops_at_256_names",
+    ]
+    result = subprocess.run([*node, "--lib", "--", "--exact", *limits], cwd=ROOT,
+                            stdout=subprocess.PIPE, text=True)
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    if not any(line.startswith("test result: ok. 4 passed; 0 failed; 0 ignored;")
+               for line in result.stdout.splitlines()):
+        sys.exit("Expected all four node limit tests to pass")
+
+
 def main():
     if sys.platform == "linux":
         check_clippy()
@@ -71,6 +91,8 @@ def main():
                    cwd=root, stdout=subprocess.DEVNULL, check=True)
     worker = ["--manifest-path", manifest, *locked]
     subprocess.run(["cargo", "test", *worker], cwd=root, check=True)
+    subprocess.run(["cargo", "test", *locked, "-p", "lalia-release", "--lib",
+                    "package_tests::"], cwd=root, check=True)
     if sys.platform in ("linux", "darwin"):
         subprocess.run(["cargo", "test", *worker, "-p", "lalia-highlight-desktop",
                         "--features", "installed", "--lib"], cwd=root, check=True)
@@ -85,6 +107,7 @@ def main():
     subprocess.run([*api, "--lib", "--", "api::highlight::", "api::extension_points::",
                     "api::packages::", "api::extensions::"],
                    cwd=root, env=env, check=True)
+    check_node_limits(locked)
     subprocess.run([*api, "--test", "alerts", "--", "--test-threads=1"], cwd=root, env=env, check=True)
     if sys.platform in ("linux", "darwin"):
         helper, launcher, helper_pin = installed_build(worker, target)

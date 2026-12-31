@@ -124,6 +124,10 @@ void main() {
     expect(directory.choices(_at('@😀', 2)), isNull);
     expect(directory.choices(_at('@Wi中', 3)), isNull);
     expect(directory.choices(_at('𐐀@Wi')), isNull);
+    const links =
+        '🍒 [@Will Test](https://example.org/@Me) https://a.example/@Will @Me';
+    expect(directory.matches(links).single.start, links.lastIndexOf('@Me'));
+    expect(directory.choices(_at(links, links.indexOf(' Test'))), isNull);
     expect(MentionNames(Snapshot.empty).choices(_at('@')), isNull);
     const text =
         '😀@WILL test, @Will testing @willow a@will @will2 @ÉMILE! @i\u0307pek';

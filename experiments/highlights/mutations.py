@@ -341,8 +341,8 @@ PACKAGES = [
     ("duplicate-kind", PACKAGE, "if !kinds.insert(number(kind)?)", "if !kinds.insert(number(kind)?) && false", BAD_REQUEST),
     ("more-rights", PACKAGE, "(!self.presence || self.people)", "true", BAD_REQUEST),
     ("unsafe-name", PACKAGE, " || b == b'-'", " || b == b'-' || b == b'/'", "header(&publisher, name, BODY)"),
-    ("over-limit", PACKAGE, "if size > COMPONENT", "if size > MAX_LEN", "open(&signed(&key, &text, &body))"),
-    ("oversized-armor", PACKAGE, "text.len() + length > METADATA", "length > METADATA", "open(&object).unwrap_err()"),
+    ("over-limit", PACKAGE, "header.size > u64::try_from(COMPONENT)", "header.size > u64::try_from(MAX_LEN)", "open(&signed(&key, &text, &body))"),
+    ("oversized-armor", PACKAGE, "object.len().min(METADATA)", "object.len().min(MAX_LEN)", "metadata overflow"),
     ("different-body", PACKAGE, "!= header.digest", "== [0; 32]", "changed byte"),
     ("short-pin", PACKAGE, "pin: Sha256::digest(object)", "pin: Sha256::digest(component)", "package.pin"),
 ]

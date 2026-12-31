@@ -137,16 +137,26 @@ jobs:
       - name: Look for the licenses of the Rust crates
         # For all three systems, and before the long build.
         run: python3 tool/desktop-notices-test.py
-      - name: Build the Rust library
+      - name: Build the installed worker before its library
+        if: matrix.system != 'linux'
         env: &mac-target
           MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          if [ "${{ matrix.system }}" = macos ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+          python3 tool/desktop-pack.py --build-worker
+      - name: Build the Rust library
+        env: *mac-target
         run: |
           targets=
           if [ "${{ matrix.system }}" = macos ]; then
             targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
-            rustup target add aarch64-apple-darwin x86_64-apple-darwin
           fi
           cargo build --release --locked -p lalia-api --lib --bins $FEATURES $targets
+          if [ "${{ matrix.system }}" != linux ]; then
+            python3 tool/desktop-pack.py --pair-worker
+          fi
       - name: Build the program that shares a screen
         if: matrix.system == 'linux'
         # Apart from the app, which must start without PipeWire.
@@ -173,6 +183,10 @@ jobs:
           export LALIA_NOISE_MODEL=$libs/noise/noise
           export PKG_CONFIG_PATH=$libs/voice/lib/pkgconfig:$libs/player/lib/pkgconfig
           flutter pub get --enforce-lockfile
+          if [ "${{ matrix.system }}" = macos ]; then
+            export XCODE_XCCONFIG_FILE="$RUNNER_TEMP/Worker.xcconfig"
+            echo "LALIA_BUILD_WORKER_SHA256 = ${LALIA_BUILD_WORKER_SHA256:?}" > "$XCODE_XCCONFIG_FILE"
+          fi
           # No --no-pub here: Flutter would then skip the plugins.
           flutter build ${{ matrix.system }} --release --no-tree-shake-icons \
             --dart-define=LALIA_BUILD="${GITHUB_SHA::12}"
@@ -313,8 +327,12 @@ jobs:
         run: *windows-flutter
       - *check-tools
       - *windows-symbols
+      - name: Build the installed worker before its library
+        run: python3 tool/desktop-pack.py --build-worker
       - name: Build the Rust library and profile tool
-        run: cargo build --release --locked -p lalia-api --lib --bins $FEATURES,windows-films
+        run: |
+          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,windows-films
+          python3 tool/desktop-pack.py --pair-worker
       - name: Build the player DLL and check all six films with the pinned GStreamer SDK
         env:
           LALIA_WINDOWS_FILMS: "ON"
@@ -463,6 +481,7 @@ jobs:
           # The workflow includes the build commands. The .pc files keep absolute paths.
           {
             git ls-tree -r HEAD -- .cargo Cargo.toml Cargo.lock backend .github/workflows/native.yml \
+              experiments/highlights tool/desktop-pack.py \
               tool/{fetch.py,voice-libs.sh,echo-factory.sh,rnnoise.cmake,noise-model.sh} \
               tool/parts/{player-libs.sh,renderer.sh,media-plugins.sh,bluray-dts.patch}
             echo "${ImageOS:?} ${ImageVersion:?} $GITHUB_WORKSPACE"
@@ -483,11 +502,18 @@ jobs:
           echo "native parts from key ${{ steps.native.outputs.key }}"
           tar xf "$RUNNER_TEMP/native.tar"
           cargo fetch --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          cargo fetch --locked --manifest-path experiments/highlights/Cargo.toml \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          python3 tool/desktop-pack.py --cached-worker
+      - name: Build the installed worker before its library
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: python3 tool/desktop-pack.py --build-worker
       - name: Build the core and voice engine for both processors
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
           cargo build --release --locked -p lalia-api --lib --bins $FEATURES,mac-films $targets
+          python3 tool/desktop-pack.py --pair-worker
           cargo build --release --locked -p lalia-voice --lib --features opus,strong $targets
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/liblalia_voice.a \
             -output target/liblalia_voice.a
@@ -510,6 +536,7 @@ jobs:
         run: |
           echo "native parts built new for key ${{ steps.native.outputs.key }}"
           tar cf "$RUNNER_TEMP/native.tar" \
+            target/release/lalia-highlight-worker{,.sha256} \
             target/{aarch64,x86_64}-apple-darwin/release/{liblalia_api.dylib,lalia-profile} \
             target/liblalia_voice.a target/libs/{voice,noise} \
             target/libs/player/{include,lib,rubberband,licenses,share/licenses,renderer,subtitle-licenses}

@@ -6810,6 +6810,7 @@ impl SseDecode for crate::api::extension_window::ExtensionSlotStateDto {
             0 => crate::api::extension_window::ExtensionSlotStateDto::Ready,
             1 => crate::api::extension_window::ExtensionSlotStateDto::Damaged,
             2 => crate::api::extension_window::ExtensionSlotStateDto::Unavailable,
+            3 => crate::api::extension_window::ExtensionSlotStateDto::Newer,
             _ => unreachable!("Invalid variant for ExtensionSlotStateDto: {}", inner),
         };
     }
@@ -11988,6 +11989,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::extension_window::ExtensionSl
             Self::Ready => 0.into_dart(),
             Self::Damaged => 1.into_dart(),
             Self::Unavailable => 2.into_dart(),
+            Self::Newer => 3.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -15302,6 +15304,7 @@ impl SseEncode for crate::api::extension_window::ExtensionSlotStateDto {
                 crate::api::extension_window::ExtensionSlotStateDto::Ready => 0,
                 crate::api::extension_window::ExtensionSlotStateDto::Damaged => 1,
                 crate::api::extension_window::ExtensionSlotStateDto::Unavailable => 2,
+                crate::api::extension_window::ExtensionSlotStateDto::Newer => 3,
                 _ => {
                     unimplemented!("");
                 }

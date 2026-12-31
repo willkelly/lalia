@@ -9,6 +9,7 @@
   lalia_node::film::FilmSource::fn content(self: &Self) -> Option<(BlobHash, u64)>
   lalia_node::film::FilmSource::fn index(self: &Self) -> Option<FilmIndex>
   lalia_node::film::FilmSource::fn loaded(self: &Self) -> watch::Receiver<Loaded>
+  lalia_node::film::FilmSource::fn on_wait(self: &mut Self, _report: fn(std::time::Duration, bool))
   lalia_node::film::FilmSource::fn read(self: &mut Self, offset: u64, len: u32) -> impl Future<Output = io::Result<impl AsRef<[u8]> + Send>> + Send
   lalia_node::film::FilmSource::fn size(self: &Self) -> u64
   lalia_node::link_io::OneWay::fn arrived(self: &mut Self) -> IoFuture<'_, ()>

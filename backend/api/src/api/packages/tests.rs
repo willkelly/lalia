@@ -10,6 +10,28 @@ pub(super) fn fixture() -> Vec<u8> {
 
 #[cfg(feature = "highlight-trial")]
 #[test]
+fn installation_probes_share_two_seconds_and_stop_on_failure() {
+    for fail_at in [47, 48, 49] {
+        let mut calls = 0;
+        let mut deadline = None;
+        let before = Instant::now();
+        let result = exercise(|text, _, _, until| {
+            assert_eq!(*deadline.get_or_insert(until), until);
+            calls += 1;
+            if calls == fail_at {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            Ok(if text.contains("film") { 3 } else { 0 })
+        });
+        let start = deadline.unwrap() - Duration::from_secs(2);
+        assert!((before..=Instant::now()).contains(&start));
+        assert_eq!(calls, fail_at.min(48));
+        assert_eq!(result.is_ok(), fail_at > 48);
+    }
+}
+
+#[cfg(feature = "highlight-trial")]
+#[test]
 fn the_review_owns_the_original_bytes_and_the_library_is_exclusive() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("incoming");

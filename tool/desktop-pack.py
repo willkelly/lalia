@@ -3,9 +3,13 @@
 
     python3 tool/desktop-pack.py linux|windows|windows-voice|macos|macos-media OUT
     python3 tool/desktop-pack.py windows-films OUT [SDK]
+    python3 tool/desktop-pack.py --build-worker | --pair-worker | --cached-worker
     python3 tool/desktop-pack.py --unpack FOLDER OUT
 
 OUT gets the archive, its .sha256 and, in OUT/tools, lalia-profile.
+Outside Actions, export the printed LALIA_BUILD_WORKER_SHA256 before
+building the library, then run --pair-worker. On Mac also pass it in the build's
+XCODE_XCCONFIG_FILE, as in native.yml.
 """
 import hashlib
 import json
@@ -426,6 +430,80 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+WORKER = "lalia-highlight-worker"
+MAC_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+
+
+def worker_pair(target, system, pin, *, save=False, stage=None):
+    """The cache must restore the exact libraries built with this worker."""
+    mac = system == "macos"
+    folder = target / "release"
+    worker = folder / (WORKER if mac else WORKER + ".exe")
+    libraries = ([target / t / "release/liblalia_api.dylib" for t in MAC_TARGETS] if mac
+                 else [(stage or folder) / "lalia_api.dll"])
+    if digest(worker) != pin:
+        refuse("the worker differs from its build digest")
+    manifest = folder / (WORKER + ".sha256")
+    text = "\n".join([pin, *map(digest, libraries)]) + "\n"
+    if save:
+        manifest.write_text(text, "ascii")
+    elif manifest.read_text("ascii") != text:
+        refuse("the worker and library are from different builds")
+    if mac and stage:
+        signed = digest(stage / "Contents/Frameworks/liblalia_api.dylib")
+        if (folder / (WORKER + ".embedded")).read_text("ascii") != f"{pin}\n{signed}\n":
+            refuse("the signed library differs from the one embedded with this worker")
+
+
+def build_worker(cached):
+    """Finish the executable before giving its digest to the Rust library build."""
+    mac = sys.platform == "darwin"
+    if not mac and sys.platform != "win32":
+        refuse("build the worker on the system that will pack it")
+    binary = TARGET / "release" / (WORKER if mac else WORKER + ".exe")
+    pin = binary.with_suffix(".sha256")
+    if not cached:
+        command = ["cargo", "build", "--release", "--locked", "--manifest-path",
+                   ROOT / "experiments/highlights/Cargo.toml", "--target-dir", TARGET,
+                   "--bin", WORKER, "--features", "installed"]
+        targets = MAC_TARGETS if mac else []
+        for target in targets:
+            command.extend(["--target", target])
+        subprocess.run(command, check=True)
+        if mac:
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["lipo", "-create", "-output", binary,
+                            *(TARGET / t / "release" / WORKER for t in targets)], check=True)
+            subprocess.run(["codesign", "--force", "--sign", "-", binary], check=True)
+        expected = digest(binary)
+    else:
+        expected = pin.read_text("ascii").splitlines()[0]
+        worker_pair(TARGET, "macos" if mac else "windows", expected)
+    if mac:
+        binary.with_suffix(".embedded").unlink(missing_ok=True)
+        subprocess.run(["codesign", "--verify", "--strict", binary], check=True)
+    setting = f"LALIA_BUILD_WORKER_SHA256={expected}"
+    print(setting)
+    if path := os.environ.get("GITHUB_ENV"):
+        with open(path, "a", encoding="utf-8") as env:
+            print(setting, file=env)
+
+
+def check_worker(app, system, pin):
+    """Check both the stage and the extracted copy, without starting either."""
+    worker = app / (WORKER + ".exe" if system == "windows" else "Contents/Helpers/" + WORKER)
+    if (not worker.is_file() or worker.is_symlink() or worker.parent.is_symlink()
+            or worker.stat().st_nlink != 1 or not 0 < worker.stat().st_size <= 128 << 20
+            or digest(worker) != pin):
+        refuse("missing, linked or changed extension worker")
+    if system == "macos" and not os.access(worker, os.X_OK):
+        refuse("extension worker lost its executable bit")
+    if system == "windows":
+        pe_tables(worker, x64=True)
+    if list(app.rglob(worker.name)) != [worker]:
+        refuse("extra copy of the extension worker")
+
+
 def check_fonts(app):
     """The same font files as in the source, and no private ones."""
     folder, = [p for p in app.rglob("flutter_assets") if p.is_dir()]
@@ -444,6 +522,7 @@ def check_hooks(app, tools):
     programs = [p for p in tools.iterdir() if p.is_file()]
     if (helper := app / "lalia-share.exe").is_file():
         programs.append(helper)
+    programs.extend(app.rglob(WORKER + "*"))
     if found := hook_check.marked([library, *programs]):
         refuse(f"built with the feature test-support: {', '.join(found)}")
 
@@ -535,7 +614,12 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
         shutil.copy(TARGET / "release" / name, tools / name)
     if system == "windows":
         add_windows_share(inner)
+        shutil.copy(TARGET / "release" / (WORKER + ".exe"), inner)
         check_diagnostics(system, windows_exports(inner / "lalia_api.dll"))
+    if system != "linux":
+        pin = os.environ.get("LALIA_BUILD_WORKER_SHA256")
+        worker_pair(TARGET, system, pin, stage=inner)
+        check_worker(inner, system, pin)
     player = stage_player(inner, sdk) if edition == "windows-films" else {}
     check_hooks(app, tools)
     if edition == "macos-media":
@@ -567,6 +651,9 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
     with tempfile.TemporaryDirectory() as folder:
         unpacked = Path(folder) / "unpacked"
         unpack(out, unpacked)
+        if system != "linux":
+            worker_pair(TARGET, system, pin, stage=unpacked / app.name)
+            check_worker(unpacked / app.name, system, pin)
         if system == "windows":
             check_windows_voice(unpacked / "lalia", ROOT / "target/libs/noise/noise", edition)
         if edition == "windows-films":
@@ -600,6 +687,11 @@ def unpack(folder, out):
 
 if __name__ == "__main__":
     match sys.argv[1:]:
+        case ["--build-worker" | "--cached-worker" as mode]:
+            build_worker(mode == "--cached-worker")
+        case ["--pair-worker"]:
+            worker_pair(TARGET, "macos" if sys.platform == "darwin" else "windows",
+                        os.environ["LALIA_BUILD_WORKER_SHA256"], save=True)
         case ["--unpack", folder, out]:
             unpack(Path(folder), Path(out))
         case ["windows-films", out, sdk]:

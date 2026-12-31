@@ -553,6 +553,40 @@ void main() {
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
 
+  testWidgets('a named link wraps with the surrounding prose in both looks', (
+    t,
+  ) async {
+    await t.runAsync(loadBundledFonts);
+    final store = await pumpApp(t, size: const Size(480, 420));
+    final app = t.widget<LaliaApp>(find.byType(LaliaApp));
+    const label =
+        'A field guide to the birds, flowers and butterflies '
+        'of the meadows along the river';
+    say(
+      store,
+      chat,
+      'guide',
+      'I borrowed “[$label](https://example.org/guide)” yesterday, '
+          'and we spotted a kingfisher on the way home.',
+    );
+    for (final (name, look) in const [
+      ('dark', Look.standard),
+      ('light', Look.light),
+    ]) {
+      await t.pumpWidget(LaliaApp(key: app.key, store: store, look: look));
+      await t.pumpAndSettle();
+      await t.runAsync(() => picture(t, 'named-link-$name'));
+      final first = textIn('msg:$chat:guide', 'A');
+      final last = textIn('msg:$chat:guide', 'river');
+      expect(t.getTopLeft(last).dy, greaterThan(t.getTopLeft(first).dy));
+      for (final word in [first, last]) {
+        final style = t.widget<Text>(word).style!;
+        expect(style.color, look.accent);
+        expect(style.fontWeight, FontWeight.w600);
+      }
+    }
+  });
+
   testWidgets(
     'copy the same range in both directions with and without book lines',
     (t) async {
@@ -575,7 +609,20 @@ void main() {
           sampled(['morning', 'conversation', 'landscape', 'cafe\u0301', '🌱']),
         );
         final width = tc.draw(integers(min: 360, max: 530));
-        final plain = '$_words $word and the $_words';
+        const address = 'https://a.example/';
+        final long = 'conversation' * 9;
+        final phrase = 'early $word $_words tonight';
+        final label = tc.draw(sampled([null, '', long, phrase, 'early $word']));
+        final (middle, shown) = switch (label) {
+          null => (word, word),
+          '' => (address, '\uFFFC'),
+          _ => (
+            '[$label]($address)',
+            label.replaceAll(RegExp(r'\S+'), '\uFFFC'),
+          ),
+        };
+        final plain = '$_words $shown and the $_words';
+        final expected = '$_words $middle and the $_words';
         final from = tc.draw(
           sampled([
             for (var i = 0; i < 27; i++)
@@ -590,7 +637,7 @@ void main() {
         );
         final key = 'flow${id++}';
         final end = tc.draw(sampled(['', '\n', '\r\n', '\n\n']));
-        say(store, chat, key, '$_words $tag$word$tag and the $_words$end');
+        say(store, chat, key, '$_words $tag$middle$tag and the $_words$end');
         for (final on in [true, false]) {
           for (final option in LineChoice.values) {
             store.dispatch(SetLineChoice(store.state.channelScope, option, on));
@@ -621,8 +668,39 @@ void main() {
           final b = edge(plain.length - tail);
           await drag(t, on ? a : b, on ? b : a);
           await copy(t);
-          expect(copied, plain.substring(from, plain.length - tail));
+          expect(copied, expected.substring(from, expected.length - tail));
           copied = null;
+          if (label == '' && !on) {
+            // Leave the address hint open as the next row arrives and the
+            // narrower window puts the same messages on more lines.
+            final rect = t.getRect(textIn('msg:$chat:$key', address));
+            await drag(t, b, rect.centerLeft + const Offset(1, 0));
+            await copy(t);
+            expect(
+              copied,
+              expected.substring(_words.length + 1, expected.length - tail),
+            );
+            copied = null;
+          }
+          if (label == long) {
+            final link = textIn('msg:$chat:$key', long);
+            expect(
+              glyph(t, link, long.length - 1).dy,
+              greaterThan(glyph(t, link, 0).dy),
+            );
+          }
+          if (label == phrase) {
+            final first = t.getRect(textIn('msg:$chat:$key', 'early'));
+            final last = t.getRect(textIn('msg:$chat:$key', 'tonight'));
+            expect(last.top, greaterThan(first.top));
+            // The hidden marks share the carets at both ends of the label.
+            final left = first.centerLeft + const Offset(1, 0);
+            final right = last.centerRight - const Offset(1, 0);
+            await drag(t, on ? left : right, on ? right : left);
+            await copy(t);
+            expect(copied, label);
+            copied = null;
+          }
         }
       }, testCases: 16);
       store.dispatch(

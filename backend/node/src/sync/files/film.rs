@@ -3,6 +3,7 @@
 use std::io::{Error, ErrorKind, Result};
 use std::ops::Range;
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use lalia_contract::ChatStatus;
@@ -37,6 +38,7 @@ struct Posted {
     film: Arc<OpenFilm>,
     click: u32,
     loaded: Arc<watch::Sender<Loaded>>,
+    report: fn(Duration, bool),
     aims: watch::Sender<Aims>,
     /// Tells it from another player of the same film.
     player: Arc<()>,
@@ -408,6 +410,7 @@ impl Node {
             film,
             click,
             loaded,
+            report: |_, _| {},
             aims: self.files.aims.clone(),
             player: Arc::default(),
             open: watch::Sender::new(()),
@@ -462,11 +465,17 @@ impl Drop for Waiting {
 }
 
 /// While it lives, the player waits for this place.
-struct Waits<'a>(&'a watch::Sender<Loaded>);
+struct Waits<'a> {
+    film: &'a Posted,
+    start: Instant,
+    ended: bool,
+}
 
 impl Drop for Waits<'_> {
     fn drop(&mut self) {
-        self.0.send_modify(|loaded| loaded.waits = false);
+        let waited = self.start.elapsed();
+        self.film.loaded.send_modify(|loaded| loaded.waits = false);
+        (self.film.report)(waited, self.ended);
     }
 }
 
@@ -515,7 +524,11 @@ impl Posted {
         drop(node);
         let mut loaded = self.loaded.subscribe();
         self.loaded.send_modify(|loaded| loaded.waits = true);
-        let _waits = Waits(&self.loaded);
+        let mut waits = Waits {
+            film: self,
+            start: Instant::now(),
+            ended: false,
+        };
         loop {
             changed.borrow_and_update();
             let node = self.node.upgrade().ok_or_else(gone)?;
@@ -524,7 +537,10 @@ impl Posted {
             }
             drop(node);
             tokio::select! {
-                here = loaded.wait_for(is_here) => return here.map(drop).map_err(Error::other),
+                here = loaded.wait_for(is_here) => {
+                    waits.ended = here.is_ok();
+                    return here.map(drop).map_err(Error::other);
+                }
                 next = changed.changed() => next.map_err(Error::other)?,
             }
         }
@@ -568,6 +584,12 @@ async fn may_read(node: &Node, key: &FileKey, hash: BlobHash, size: u64) -> Resu
 }
 
 impl FilmSource for Playing {
+    fn on_wait(&mut self, report: fn(Duration, bool)) {
+        if let Self::Posted(film) = self {
+            film.report = report;
+        }
+    }
+
     fn content(&self) -> Option<(BlobHash, u64)> {
         match self {
             Self::Posted(film) => Some((film.hash, film.size)),

@@ -25,6 +25,13 @@ class Licenses(unittest.TestCase):
                 self.assertEqual(notices.unlicensed(found), [])
                 places = dict(notices.crate_sources(found, revision))
                 by_name = {p["name"]: p for p in found}
+                self.assertEqual("wasmtime" in by_name, system != "linux")
+                if system != "linux":
+                    self.assertIn("SHA-256", places[notices.crate(by_name["wasmtime"])])
+                    for package in found:
+                        if package["license"] == "Apache-2.0 WITH LLVM-exception":
+                            texts = "".join(map(notices.text_of, notices.texts_of(package)))
+                            self.assertIn("LLVM Exceptions", texts, package["name"])
                 for name in ("chardetng", "encoding_rs", "core_detect", "multiversion_no_op"):
                     package = by_name[name]
                     files = {p.name: p for p in notices.texts_of(package)}

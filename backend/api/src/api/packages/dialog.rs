@@ -24,6 +24,8 @@ pub(crate) mod runner;
 #[cfg(test)]
 mod runner {
     #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
+    mod admission;
+    #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
     mod command;
     #[cfg(all(feature = "highlight-trial", feature = "test-support"))]
     mod dates;

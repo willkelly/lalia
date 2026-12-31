@@ -125,9 +125,13 @@ impl Moves {
 
 impl Moves<u64> {
     /// Of what they have saved, and of their files.
-    pub(super) fn saved(peers: &[Peer]) -> Self {
+    pub(super) fn saved<'a>(peers: impl IntoIterator<Item = &'a Peer>) -> Self {
         let of = |p: &Peer| [p.node.watch_files(), p.node.watch_state()];
-        Self(peers.iter().flat_map(of).collect())
+        Self(peers.into_iter().flat_map(of).collect())
+    }
+
+    pub(super) fn revisions(&self) -> Vec<u64> {
+        self.0.iter().map(|w| *w.borrow()).collect()
     }
 }
 

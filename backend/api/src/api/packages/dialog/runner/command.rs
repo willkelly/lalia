@@ -148,8 +148,10 @@ mod tests {
         assert_eq!(card.title, "Result");
         assert_eq!(card.lines, ["/msg", "next"]);
         for random in [false, true] {
-            assert!(Request::new(&"é".repeat(512), random).is_ok());
-            assert!(Request::new(&"é".repeat(513), random).is_err());
+            for n in 1023..=1025 {
+                let text = "é".repeat(n / 2) + &"x".repeat(n % 2);
+                assert_eq!(Request::new(&text, random).is_ok(), n <= 1024);
+            }
             assert!(Request::new("a\u{2028}b", random).is_err());
         }
     }
@@ -175,10 +177,14 @@ mod tests {
                 Ok(size(n, max))
             })
         };
-        for (n, max) in [(0, 8), (1025, 8), (1, 0), (1, 1032)] {
-            assert!(ask(n, max).is_err());
+        for n in [0, 1023, 1024, 1025] {
+            for max in [0, 1030, 1031, 1032] {
+                assert_eq!(
+                    matches!(ask(n, max), Ok(Reply::Size(_))),
+                    (1..=1024).contains(&n) && (1..=1031).contains(&max)
+                );
+            }
         }
-        assert!(matches!(ask(1024, 1031), Ok(Reply::Size(_))));
         let Reply::Size(bound) = ask(32, 8).unwrap() else {
             panic!()
         };
@@ -209,16 +215,23 @@ mod tests {
 
     #[test]
     fn accept_exactly_one_bounded_plain_answer() {
+        for n in 0..=2 {
+            let fits = n <= 1;
+            for bytes in [
+                card(&"x".repeat(127 + n), &["ok"]),
+                card("x", &vec!["ok"; 7 + n]),
+                card("x", &[&"a".repeat(1022 + n), "b"]),
+            ] {
+                assert_eq!(matches!(reply(&bytes, false), Some(Reply::Card(_))), fits);
+            }
+        }
         let line = "é".repeat(64);
         let mut valid = card(&line, &[line.as_str(); 8]);
         assert!(matches!(reply(&valid, false), Some(Reply::Card(_))));
         valid.push(0);
         for bad in [
             valid,
-            card(&"é".repeat(65), &["ok"]),
             card("x", &[]),
-            card("x", &[""; 9]),
-            card("x", &[&"a".repeat(1024), "b"]),
             card("x\n", &["ok"]),
             card("x", &["a\u{2066}"]),
             card("x", &["a\0"]),

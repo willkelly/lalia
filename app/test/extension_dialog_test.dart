@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart' show integers;
 import 'package:lalia/core/frb/api/extension_window.dart'
-    show ExtensionNoticeDto;
+    show ExtensionNoticeDto, ExtensionSlotDto;
 import 'package:lalia/core/protocol.dart' show Snapshot;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
@@ -463,6 +463,21 @@ void main() {
       expect(_dialog(store).page, isA<CheckingExtension>());
       answer(ExtensionAction.done);
       expect(store.state.dialog, isNull);
+      store.dispatch(const OpenExtension());
+      inspect(
+        const ExtensionLibrary([
+          ExtensionSlotDto(name: 'future', state: .newer),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('This extension needs a newer Lalia.'), findsOneWidget);
+      expect(find.text('Remove'), findsNothing);
+      final newer = find.widgetWithText(
+        ListTile,
+        'This extension needs a newer Lalia.',
+      );
+      expect(tester.widget<ListTile>(newer).onTap, isNull);
+      await key(LogicalKeyboardKey.escape);
       store.dispatch(const OpenExtension());
       inspect(const DamagedExtension('friends', ExtensionDamage.tooLarge));
       await see('damaged', 'Remove the damaged copy');

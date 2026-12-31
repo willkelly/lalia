@@ -8,7 +8,7 @@ use crate::manifest::{MAX_LEN, Manifest};
 const NAMESPACE: &str = "lalia-release";
 const MAGIC: &[u8] = b"SSHSIG";
 const BEGIN: &str = "-----BEGIN SSH SIGNATURE-----\n";
-const END: &str = "-----END SSH SIGNATURE-----\n";
+pub(crate) const END: &str = "-----END SSH SIGNATURE-----\n";
 
 /// The first rule that an offered release breaks, in the order of the table in the design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -146,6 +146,27 @@ const CHANGED: &str = "The worker changed before startup.";
 const BLOCKED: &str = "Linux could not prepare a sealed executable.";
 const LIMIT: u64 = 128 << 20;
 
+#[cfg(unix)]
+#[test]
+fn worker_size_is_checked_before_copying() -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // As in the installed trial, use the build volume: TMPDIR can be noexec.
+    let path = std::env::current_exe()?.with_extension(format!("{}.image", std::process::id()));
+    let file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&path)?;
+    let limit = 128 << 20;
+    let sizes = [0, 1, limit - 1, limit, limit + 1];
+    let opened = sizes.map(|size| file.set_len(size).map(|()| source(&path).is_ok()));
+    std::fs::remove_file(path)?;
+    for (size, result) in sizes.into_iter().zip(opened) {
+        assert_eq!(result?, (1..=limit).contains(&size), "{size}");
+    }
+    Ok(())
+}
+
 static CHECK: AtomicBool = AtomicBool::new(false);
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 static AVAILABLE: Mutex<Option<fn()>> = Mutex::new(None);

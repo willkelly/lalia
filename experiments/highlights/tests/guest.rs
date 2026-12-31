@@ -1,7 +1,7 @@
 //! Run the actual sandbox including the compiler. No profile or app required.
 use hegel::{TestCase, generators as gs};
 use lalia_highlight_desktop::{Worker, spawn};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -61,9 +61,12 @@ fn fresh_instance_per_call() {
     for n in [23, 24, 255, 256, 65535, 65536] {
         assert_eq!(filter(&mut w, &("x".repeat(n - 4) + "film"), 1), 3);
     }
-    assert_eq!(filter(&mut w, &"x".repeat((256 << 10) - 5), 1), 0);
-    let too_long = "x".repeat((256 << 10) - 4);
-    assert!(w.filter(too_long, false, false, until()).is_err());
+    for n in [262_138, 262_139, 262_140] {
+        let text = "x".repeat(n - 2) + "é";
+        let reply = w.filter(text, true, false, until()).map_err(|e| e.kind());
+        let expected = (n <= 262_139).then_some(0).ok_or(ErrorKind::InvalidInput);
+        assert_eq!(reply, expected);
+    }
 }
 
 #[test]
@@ -182,18 +185,32 @@ fn reduce_every_arrival_order_and_batch_boundary() {
 
 #[test]
 fn drawing_turns_have_separate_bounds_in_each_direction() {
+    // Lift the same variable-length result through both exports.
+    let source = DRAW.replace("(core func $i \"reduce\")", "(core func $i \"draw\")");
     let guest = |len: &str| {
-        let source = DRAW.replace("(i32.const 10)", len);
-        Worker::start(executable(), source.as_bytes()).unwrap()
+        let bytes = source.replace("(i32.const 10)", len);
+        Worker::start(executable(), bytes.as_bytes()).unwrap()
     };
-    let mut w = guest("(i32.const 65536)");
-    assert!(w.draw(vec![], until()).is_err());
-    assert!(w.draw(vec![0; 524_289], until()).is_err());
-    assert_eq!(w.draw(vec![0; 524_288], until()).unwrap().len(), 65_536);
+    for size in [65_535, 65_536] {
+        let mut w = guest(&format!("(i32.const {size})"));
+        for call in [Worker::draw, Worker::reduce] {
+            for n in [0, 524_289] {
+                let error = call(&mut w, vec![0; n], until()).unwrap_err();
+                assert_eq!(error.kind(), ErrorKind::InvalidInput);
+            }
+            for n in [1, 524_287, 524_288] {
+                assert_eq!(call(&mut w, vec![0; n], until()).unwrap().len(), size);
+            }
+        }
+    }
     for len in ["(i32.const 0)", "(i32.const 65537)", "(unreachable)"] {
-        let mut w = guest(len);
-        assert!(w.draw(vec![0; 24], until()).is_err(), "{len}");
-        assert!(w.draw(vec![0; 24], until()).is_err());
+        for call in [Worker::draw, Worker::reduce] {
+            let mut w = guest(len);
+            let error = call(&mut w, vec![0; 24], until()).unwrap_err();
+            assert_ne!(error.kind(), ErrorKind::TimedOut, "{len}");
+            let next = w.draw(vec![0; 24], until()).unwrap_err();
+            assert_eq!(next.kind(), ErrorKind::BrokenPipe);
+        }
     }
 }
 
@@ -375,9 +392,11 @@ fn maximum_component_compiles_and_answers() {
         std::io::ErrorKind::InvalidInput
     );
     let mut bytes = FRIENDS.as_bytes().to_vec();
-    bytes.resize(1 << 20, b' ');
-    let mut worker = Worker::start(executable(), &bytes).unwrap();
-    assert_eq!(filter(&mut worker, "film", 0), 3);
+    for n in [(1 << 20) - 1, 1 << 20] {
+        bytes.resize(n, b' ');
+        let mut worker = Worker::start(executable(), &bytes).unwrap();
+        assert_eq!(filter(&mut worker, "film", 0), 3);
+    }
     bytes.push(b' ');
     assert_eq!(
         Worker::start(executable(), &bytes).err().unwrap().kind(),
@@ -421,6 +440,7 @@ fn invalid_requests_close_the_stream_without_a_reply() {
         vec![0; 4],
         vec![0, 0],
         vec![2, 0, 0, 0, 1],
+        vec![1, 0, 8, 0],
         vec![0, 0, 0, 0x40],
         vec![1, 0, 8, 0x40],
         vec![2, 0, 0, 0x40, 1],

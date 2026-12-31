@@ -708,6 +708,7 @@ class _MessageLineState extends State<MessageLine> {
     List<MentionRange> names = const [],
   }) {
     final look = Look.of(context);
+    final chatStyle = _chat.copyWith(fontSize: _logFontSize, color: look.text);
     final spans = <InlineSpan>[];
     final insets = body ? widget._parts : const <_Inset>[];
     final styles = <MessageStyle>[];
@@ -856,70 +857,74 @@ class _MessageLineState extends State<MessageLine> {
       }
       final chat = channelAt(link);
       final opens = chat == null || store.state.listed(chat);
+      final destination = chat == null ? link.text : label;
       var mouse = false;
-      spans.add(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: Semantics(
-            container: true,
-            link: true,
-            enabled: opens,
-            child: Hint(
-              label,
-              child: inkTarget(
-                onTapUp: (details) =>
-                    mouse = details.kind == PointerDeviceKind.mouse,
-                onTap: !opens
-                    ? null
-                    : () {
-                        final log = context
-                            .findAncestorStateOfType<_LogState>();
-                        final defer = mouse && log != null;
-                        mouse = false;
-                        if (defer) {
-                          log._mouseLink(row, link);
-                        } else {
-                          store.dispatch(_opened(link));
-                        }
-                      },
-                onSecondaryTapUp: (details) {
+      final target = Hint(
+        destination,
+        // A press must not follow a replacement link if the row is edited.
+        key: ValueKey((row.text, start, link.end, chat)),
+        excludeFromSemantics: link.named,
+        child: inkTarget(
+          onTapUp: (details) => mouse = details.kind == PointerDeviceKind.mouse,
+          onTap: !opens
+              ? null
+              : () {
                   final log = context.findAncestorStateOfType<_LogState>();
-                  if (log?._copyMenu(details.globalPosition) != true) {
-                    Clipboard.setData(
-                      ClipboardData(
-                        text: chat == null
-                            ? label.replaceAll(_isolates, '')
-                            : copiedLabel(label),
-                      ),
-                    );
+                  final defer = mouse && log != null;
+                  mouse = false;
+                  if (defer) {
+                    log._mouseLink(row, link);
+                  } else {
+                    store.dispatch(_opened(link));
                   }
                 },
-                // What is set within a line is scaled with the line,
-                // and is no higher than it: an address longer than the
-                // line is cut short, and is whole in its tooltip.
-                child: MediaQuery.withNoTextScaling(
-                  child: Text(
-                    label,
-                    strutStyle: strut,
-                    key: widget._entry.insets.putIfAbsent(
-                      link.start,
-                      GlobalKey.new,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: styled(
-                      _chat.copyWith(
-                        fontSize: _logFontSize,
-                        color: opens ? look.aqua : look.dim,
-                        fontWeight: opens ? FontWeight.w600 : null,
-                      ),
-                    ),
+          onSecondaryTapUp: (details) {
+            final log = context.findAncestorStateOfType<_LogState>();
+            if (log?._copyMenu(details.globalPosition) != true) {
+              Clipboard.setData(
+                ClipboardData(
+                  text: chat == null
+                      ? link.text.replaceAll(_isolates, '')
+                      : copiedLabel(label),
+                ),
+              );
+            }
+          },
+          child: MediaQuery.withNoTextScaling(
+            child: ExcludeSemantics(
+              excluding: link.named,
+              child: Text(
+                label,
+                strutStyle: strut,
+                key: widget._entry.insets.putIfAbsent(start, GlobalKey.new),
+                maxLines: link.named ? null : 1,
+                overflow: link.named
+                    ? TextOverflow.clip
+                    : TextOverflow.ellipsis,
+                style: styled(
+                  chatStyle.copyWith(
+                    color: opens ? look.aqua : look.dim,
+                    fontWeight: opens ? FontWeight.w600 : null,
                   ),
                 ),
               ),
             ),
           ),
+        ),
+      );
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: inset.first
+              ? Semantics(
+                  container: true,
+                  link: true,
+                  enabled: opens,
+                  label: link.named ? '${link.label}, ${link.text}' : null,
+                  child: target,
+                )
+              : ExcludeSemantics(child: ExcludeFocus(child: target)),
         ),
       );
     }
@@ -966,11 +971,11 @@ class _MessageLineState extends State<MessageLine> {
     Widget text = _prose(
       spans,
       body ? widget._entry : null,
-      _chat.copyWith(fontSize: _logFontSize, color: look.text),
+      chatStyle,
       look,
       flow: flow,
-      // A block may be taller than a line.
-      strut: block
+      // A code block or a long link word can be taller than a line.
+      strut: block || insets.any((i) => i.link?.named == true)
           ? StrutStyle(fontSize: _logFontSize, height: strut.height)
           : strut,
       margins: insets.any((i) => i.mark?.line != null),

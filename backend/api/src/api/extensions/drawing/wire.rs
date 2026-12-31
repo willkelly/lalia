@@ -484,3 +484,112 @@ pub fn tree<'a>(bytes: &'a [u8], supported: &[u8]) -> Result<Tree<'a>, Error> {
         effect,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use minicbor::bytes::ByteVec;
+
+    // The mutation runner checks the assertion site of each named case.
+    #[track_caller]
+    fn check(columns: impl minicbor::Encode<()>, expected: Option<Error>, case: &str, n: usize) {
+        let bytes = minicbor::to_vec((columns, ByteVec::from(vec![]), None::<()>)).unwrap();
+        assert_eq!(tree(&bytes, PANE).err(), expected, "{case} {n}");
+    }
+
+    #[test]
+    fn row_and_leaf_totals_span_columns() {
+        let text = (0, "x");
+        for n in [7, 8, 9] {
+            let columns = vec![[[text]]; n];
+            check(columns, (n > 8).then_some(Error::TooMuch), "columns", n);
+            check(
+                [[vec![text; n]]],
+                (n > 8).then_some(Error::Invalid),
+                "width",
+                n,
+            );
+        }
+        for n in [63, 64, 65] {
+            let columns = [vec![[text]; 32], vec![[text]; n - 32]];
+            check(columns, (n > 64).then_some(Error::TooMuch), "rows", n);
+        }
+        for n in [255, 256, 257] {
+            let leaves = vec![text; n];
+            let rows: Vec<_> = leaves.chunks(8).collect();
+            let columns = rows.split_at(16);
+            check(columns, (n > 256).then_some(Error::TooMuch), "total", n);
+        }
+    }
+
+    #[test]
+    fn reduction_limits_apply_to_each_array() {
+        for n in [254, 255, 256] {
+            let keep: Vec<_> = (0..n).map(|i| (i, true)).collect();
+            let free: Vec<_> = (0..n).collect();
+            for bytes in [
+                minicbor::to_vec((&keep, Vec::<u8>::new())).unwrap(),
+                minicbor::to_vec(([(0, false)], &free)).unwrap(),
+            ] {
+                assert_eq!(reduction(&bytes, 255).is_ok(), n <= 255);
+            }
+        }
+    }
+
+    #[test]
+    fn pane_label_and_link_limits() {
+        for n in [1023, 1024, 1025] {
+            let label = format!("{}é", "x".repeat(n - 2));
+            let error = (n > 1024).then_some(Error::Invalid);
+            check([[[(0, &label)]]], error, "text bound", n);
+            check([[[(2, 1, &label, true, 1, 0, false)]]], error, "control", n);
+            check([[[(10, "x", 0, &label)]]], error, "spoken", n);
+            check([[[(10, &label, 0, "x")]]], error, "symbol", n);
+        }
+        for n in [7, 8, 9] {
+            let links: Vec<_> = (1_u32..).take(n).collect();
+            let error = (n > 8).then_some(Error::Invalid);
+            let button = (1, 1, "Save", true, 1, 0, ByteVec::from(vec![]), &links);
+            let field = (3, 1, "Edit", true, 1, 0, &links);
+            check([[[button]]], error, "button links", n);
+            check([[[field]]], error, "field links", n);
+        }
+        for n in [0, 8] {
+            let links: Vec<_> = (1_u32..).take(n).collect();
+            let limit = Body::data_limit(n);
+            for size in [limit - 1, limit, limit + 1] {
+                let data = ByteVec::from(vec![0; size]);
+                let button = (1, 1, "Save", true, 1, 0, data, &links);
+                check(
+                    [[[button]]],
+                    (size > limit).then_some(Error::Invalid),
+                    "data",
+                    size,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn returned_and_page_state_each_get_the_full_budget() {
+        for (returned, page) in [(4095, 4095), (4096, 4096), (4097, 0), (0, 4097)] {
+            let state = ByteVec::from(vec![1; returned]);
+            let next = ByteVec::from(vec![2; page]);
+            let leaf = (11, 1, "Next", true, &next, None::<()>);
+            let bytes = minicbor::to_vec(([[[leaf]]], &state, None::<()>)).unwrap();
+            let reply = tree(&bytes, PANE);
+            if returned > 4096 || page > 4096 {
+                assert_eq!(
+                    reply,
+                    Err(Error::Invalid),
+                    "returned {returned}, page {page}"
+                );
+            } else {
+                let reply = reply.unwrap();
+                assert_eq!(reply.state, &state[..]);
+                let expected = Leaf::Page(1, "Next", true, &next, Selection::All);
+                assert_eq!(reply.columns[0][0], [expected]);
+            }
+        }
+    }
+}

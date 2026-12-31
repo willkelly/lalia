@@ -116,8 +116,8 @@ impl Work {
     }
 
     fn grant(&mut self, turns: &mut Vec<Instant>) {
-        let limit = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
-        if turns.len() < limit {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        if super::admission::can_start(cores, turns.len()) {
             let began = Instant::now();
             self.start = Start::Granted(began);
             turns.push(began + STARTUP);

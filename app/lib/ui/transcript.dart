@@ -213,7 +213,7 @@ String _transcriptLine(Store store, UiState s, Row row, [TextRange? part]) {
 }
 
 // Offsets here are in the original text, not in a rendered paragraph
-// where each embedded link occupies just one placeholder.
+// where each embedded link word occupies just one placeholder.
 class _Span {
   const _Span(this.first, this.last, {this.start, this.end, this.nick = false});
   final int first, last;
@@ -234,7 +234,7 @@ RenderParagraph? _paragraph(GlobalKey? key) {
   return render is RenderParagraph && render.attached ? render : null;
 }
 
-/// A link, sign or mark of a spoiler: it stands in the line as a widget of its
+/// A link word, sign or spoiler: it stands in the line as a widget of its
 /// own, in the place of these characters. A spoiler begins with its button,
 /// and nothing is seen of the mark that ends an open one.
 class _Inset {
@@ -242,6 +242,7 @@ class _Inset {
     this.start,
     this.end, {
     this.link,
+    this.first = true,
     this.label,
     this.writer,
     this.code,
@@ -250,6 +251,7 @@ class _Inset {
   });
   final int start, end;
   final MessageLink? link;
+  final bool first;
   final String? label;
   final String? writer;
   final _CodeText? code;
@@ -299,16 +301,19 @@ List<_Inset> _insets(Store store, Row row) {
   return [
     ...marks,
     ...codePieces(),
-    for (final link in message.addresses())
-      if (visible(link.start))
+    for (final word in message.linkWords())
+      if (visible(word.start))
         _Inset(
-          link.start,
-          link.start + link.text.length,
-          link: link,
-          label: link.text,
+          word.start,
+          word.end,
+          link: word.link,
+          label: word.label,
+          first: word.first,
         ),
     for (final sign in message.signs())
-      if ((sign.label.isNotEmpty || sign.mark != null) && visible(sign.start))
+      if ((sign.label.isNotEmpty || sign.mark != null) &&
+          sign.mark?.linkDirection != true &&
+          visible(sign.start))
         _Inset(
           sign.start,
           sign.end,
@@ -370,7 +375,7 @@ mixin _TranscriptSelection on State<Log> {
   late List<Row> _rows;
   late UiState _view;
   final _range = ValueNotifier<_Span?>(null);
-  ({int index, int? offset})? _anchor;
+  ({int index, TextRange? offset})? _anchor;
   _Click? _click;
   final _pendingLinks = <_Click, MessageLink>{};
   _Word? _word;
@@ -617,7 +622,7 @@ mixin _TranscriptSelection on State<Log> {
     return last;
   }
 
-  int? _offset(int i, Offset point, {bool start = false}) {
+  TextRange? _offset(int i, Offset point, {bool start = false}) {
     final row = _rows[i];
     final entry = _entries[_position(row)];
     if (entry == null) return null;
@@ -634,11 +639,16 @@ mixin _TranscriptSelection on State<Log> {
     }
     final parts = _insets(widget.store, row);
     for (final part in parts) {
-      if (part.mark?.list == true) {
+      if (part.mark?.list == true || part.link?.named == true) {
         final label = _paragraph(entry.insets[part.start]);
-        if (label != null &&
-            (Offset.zero & label.size).contains(label.globalToLocal(point))) {
-          return part.start;
+        if (label == null) continue;
+        final hit = label.globalToLocal(point);
+        if ((Offset.zero & label.size).contains(hit)) {
+          // A paragraph can put both halves of a widget at its start.
+          final after =
+              part.link != null &&
+              label.getPositionForOffset(hit).offset * 2 > part.label!.length;
+          return TextRange.collapsed(after ? part.end : part.start);
         }
       }
       if (part.code case final code? when code.block) {
@@ -652,9 +662,8 @@ mixin _TranscriptSelection on State<Log> {
             start && (hit.dx < 0 || hit.dx > viewport.size.width)) {
           continue;
         }
-        return code.source(
-          words.getPositionForOffset(words.globalToLocal(point)).offset,
-        );
+        final caret = words.getPositionForOffset(words.globalToLocal(point));
+        return TextRange.collapsed(code.source(caret.offset));
       }
     }
     final offset = body.getPositionForOffset(local).offset;
@@ -662,16 +671,24 @@ mixin _TranscriptSelection on State<Log> {
     return _expand(row, parts, base + (places?.original(offset) ?? offset));
   }
 
-  int _expand(Row row, List<_Inset> parts, int offset) {
+  // Both sides of a hidden mark share a caret. Take the inner edges of
+  // the selection so dragging over just the words leaves out the marks.
+  TextRange _expand(Row row, List<_Inset> parts, int offset) {
+    int? before;
     for (final inset in parts) {
-      if (offset <= inset.start) break;
+      if (offset < inset.start) break;
+      if (offset == inset.start) {
+        if (inset.mark == null || inset.drawnLength != 0) break;
+        before ??= offset;
+      }
       if (inset.code case final code?
           when !code.block && offset < inset.start + inset.drawnLength) {
-        return code.source(offset - inset.start);
+        return TextRange.collapsed(code.source(offset - inset.start));
       }
       offset += inset.end - inset.start - inset.drawnLength;
     }
-    return min(offset, _drawnEnd(row.text));
+    final end = min(offset, _drawnEnd(row.text));
+    return TextRange(start: before ?? end, end: end);
   }
 
   String _nick(Row row) => switch (row.discord) {
@@ -737,8 +754,8 @@ mixin _TranscriptSelection on State<Log> {
     return (
       nick: false,
       range: TextRange(
-        start: _expand(row, parts, base + word.start),
-        end: _expand(row, parts, base + word.end),
+        start: _expand(row, parts, base + word.start).end,
+        end: _expand(row, parts, base + word.end).start,
       ),
     );
   }
@@ -888,13 +905,13 @@ mixin _TranscriptSelection on State<Log> {
     } else if (a == end && anchor.offset != null) {
       final offset = _offset(end, point);
       if (offset != null) {
+        final base = anchor.offset!;
+        final start = min(base.end, offset.end);
+        final stop = max(base.start, offset.start);
         span = _Span(
           a,
           a,
-          start: TextSelection(
-            baseOffset: anchor.offset!,
-            extentOffset: offset,
-          ),
+          start: TextRange(start: start, end: max(start, stop)),
         );
       }
     }

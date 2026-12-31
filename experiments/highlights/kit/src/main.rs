@@ -31,6 +31,8 @@ struct Operation {
     kind: u32,
     value: Value,
     target: Option<u32>,
+    /// Test model only. Includes the original itself.
+    retained: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +81,11 @@ impl Pane {
         }
         ensure!(kinds.len() <= 64, "too many example operations");
         for (i, op) in kinds.iter().enumerate() {
+            ensure!(
+                op.retained
+                    .is_none_or(|n| op.target.is_none() && (1..255).contains(&n)),
+                "retained must be 1–254 on an original kind"
+            );
             ensure!(
                 request.formats.values().any(|set| set.contains(&op.kind))
                     && !kinds[..i].iter().any(|k| k.kind == op.kind),

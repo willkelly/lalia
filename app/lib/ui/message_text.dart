@@ -41,20 +41,10 @@ extension Reading on Store {
   /// Keep the search words (or the call to me) as the excerpt's anchor.
   List<SnippetPiece> excerpt(Row row, {List<Mark>? marks}) {
     final message = messageText(row);
-    final names = <NameMark>[];
-    if (row.outside == null && row.text.contains('@')) {
-      final links = message.addresses().iterator;
-      var more = links.moveNext();
-      for (final (:range, :mine) in mentionNames.signed(row)) {
-        while (more &&
-            links.current.start + links.current.text.length <= range.start) {
-          more = links.moveNext();
-        }
-        if (!more || range.end <= links.current.start) {
-          names.add((start: range.start, end: range.end, mine: mine));
-        }
-      }
-    }
+    final names = <NameMark>[
+      for (final (:range, :mine) in mentionNames.signed(row))
+        (start: range.start, end: range.end, mine: mine),
+    ];
     return snippet(
       message,
       marks ??

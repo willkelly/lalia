@@ -1,7 +1,7 @@
 //! Report a damaged installation without trusting its header. Removal
 //! always names a slot, never a path supplied by a caller or by a package.
 use super::dialog::Details;
-use super::{Library, link, read_file};
+use super::{Library, invalid, link, read_package};
 use lalia_release::package;
 use std::fs;
 use std::io;
@@ -26,6 +26,7 @@ pub struct Status {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Slot {
     Installed(Details),
+    Newer(String),
     Damaged {
         name: String,
         reason: Damage,
@@ -62,6 +63,7 @@ enum Evidence {
 
 enum Contents {
     Installed(Details),
+    Newer,
     Broken(Damage, Evidence),
 }
 
@@ -71,19 +73,21 @@ fn inspect(path: &Path, name: &str) -> io::Result<Contents> {
         return Err(io::Error::other("expected a regular slot"));
     }
     let file = || meta.modified().map(|time| Evidence::File(meta.len(), time));
-    if meta.len() > u64::try_from(package::MAX_LEN).unwrap() {
-        return Ok(Contents::Broken(Damage::TooLarge, file()?));
-    }
-    let bytes = match read_file(path, package::MAX_LEN) {
+    let bytes = match read_package(path) {
         Ok(bytes) => bytes,
+        Err(e) if invalid(&e) == Some(&package::Invalid::Newer) => return Ok(Contents::Newer),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             return Ok(Contents::Broken(Damage::Unreadable, file()?));
+        }
+        Err(e) if invalid(&e).is_some() => {
+            return Ok(Contents::Broken(Damage::TooLarge, file()?));
         }
         Err(e) => return Err(e),
     };
     let reason = match super::verify(&bytes) {
         Ok(p) if p.name == name => return Ok(Contents::Installed(Details::from(p))),
         Ok(_) => Damage::WrongSlot,
+        Err(e) if invalid(&e) == Some(&package::Invalid::Newer) => return Ok(Contents::Newer),
         Err(_) => Damage::Invalid,
     };
     Ok(Contents::Broken(
@@ -140,6 +144,7 @@ impl Library {
             };
             status.slots.push(match inspect(&entry.path(), name) {
                 Ok(Contents::Installed(details)) => Slot::Installed(details),
+                Ok(Contents::Newer) => Slot::Newer(name.into()),
                 Ok(Contents::Broken(reason, _)) => Slot::Damaged {
                     name: name.into(),
                     reason,
@@ -151,7 +156,7 @@ impl Library {
         fn name(slot: &Slot) -> &str {
             match slot {
                 Slot::Installed(details) => &details.name,
-                Slot::Damaged { name, .. } | Slot::Unavailable(name) => name,
+                Slot::Damaged { name, .. } | Slot::Unavailable(name) | Slot::Newer(name) => name,
             }
         }
         status.slots.sort_by(|a, b| name(a).cmp(name(b)));

@@ -177,14 +177,39 @@ mod tests {
 
     #[test]
     fn a_form_and_255_dates_fit_one_tree() {
-        let rows: Vec<_> = (1..=255).map(row).collect();
-        let order: Vec<_> = (1..=255).rev().collect();
         let rules = vec![("Title".to_owned(), false, true)];
-        let request = Request::new((640, 480, 1000, false), (1970, 1), &rows).unwrap();
-        let (_, selected) = request
-            .ask(|_| Ok(reply(&rules, &order)), Some(&rules))
-            .unwrap();
-        assert!(selected.into_iter().eq((0..255).rev()));
+        for n in [254, 255, 256] {
+            let rows: Vec<_> = (1..=n).map(row).collect();
+            let order: Vec<_> = (1..=n).rev().collect();
+            let request = Request::new(wire::CHECK_VIEW, (1970, 1), &rows);
+            let raw = reply(&rules, &order);
+            if n > 255 {
+                assert_eq!(request.err().unwrap().kind(), io::ErrorKind::InvalidInput);
+                assert_eq!(wire::tree(&raw, SUPPORTED), Err(wire::Error::TooMuch));
+            } else {
+                let (_, selected) = request.unwrap().ask(|_| Ok(raw), Some(&rules)).unwrap();
+                assert!(selected.into_iter().eq((0..rows.len()).rev()));
+            }
+        }
+    }
+
+    #[test]
+    fn date_links_and_form_fields_are_bounded() {
+        let empty = Request::empty().unwrap();
+        let accepts =
+            |fields: &[Field]| empty.clone().ask(|_| Ok(reply(fields, &[])), None).is_ok();
+        for n in [7, 8, 9] {
+            let mut event = row(1);
+            event.links = (2..=n + 1).map(Some).collect();
+            let request = Request::new(wire::CHECK_VIEW, (1970, 1), &[event]);
+            assert_eq!(request.is_ok(), n <= 8, "links {n}");
+            let fields: Vec<_> = (1..=n).map(|i| (i.to_string(), false, true)).collect();
+            assert_eq!(accepts(&fields), n <= 8, "fields {n}");
+        }
+        for n in [127, 128, 129] {
+            let name = format!("{}é", "x".repeat(n - 2));
+            assert_eq!(accepts(&[(name, false, true)]), n <= 128, "field label {n}");
+        }
     }
 
     #[test]
@@ -224,7 +249,6 @@ mod tests {
             vec![],
             vec![(" ".into(), false, false)],
             vec![("a\u{2028}b".into(), false, true)],
-            vec![("x".repeat(129), false, false)],
             vec![rules[0].clone(); 2],
         ] {
             assert!(

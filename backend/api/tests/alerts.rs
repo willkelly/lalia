@@ -1175,7 +1175,13 @@ mod trial {
         let start =
             |bindings: &[(highlight::Grant, &[u8])]| App::compare_highlights(id, &worker, bindings);
         assert!(start(&[film, (other, film.1)]).is_err());
-        assert!(start(&[film; highlight::MAX_FILTERS + 1]).is_err());
+        for count in 3..=5 {
+            let result = start(&[film; 5][..count]);
+            assert_eq!(result.is_ok(), count <= 4);
+            if result.is_ok() {
+                highlight::finish(id).unwrap();
+            }
+        }
         assert!(start(&[film, (suppress, b"invalid")]).is_err());
         start(&[film]).unwrap();
         w.post(w.mira, 0, ("old film", false), Way::Plain);

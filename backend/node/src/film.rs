@@ -58,6 +58,9 @@ pub trait FilmSource: Send + 'static {
 
     fn loaded(&self) -> watch::Receiver<Loaded>;
 
+    /// Report each wait for missing bytes and whether they arrived.
+    fn on_wait(&mut self, _report: fn(std::time::Duration, bool)) {}
+
     /// For subtitle lookups while this player is open.
     fn index(&self) -> Option<FilmIndex> {
         None

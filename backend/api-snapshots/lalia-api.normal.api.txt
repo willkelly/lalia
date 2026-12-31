@@ -804,6 +804,7 @@
   variant lalia_api::api::extension_window::ExtensionRoleDto::Text
   variant lalia_api::api::extension_window::ExtensionRoleDto::Time
   variant lalia_api::api::extension_window::ExtensionSlotStateDto::Damaged
+  variant lalia_api::api::extension_window::ExtensionSlotStateDto::Newer
   variant lalia_api::api::extension_window::ExtensionSlotStateDto::Ready
   variant lalia_api::api::extension_window::ExtensionSlotStateDto::Unavailable
   variant lalia_api::api::extension_window::ExtensionSpaceDto::Full

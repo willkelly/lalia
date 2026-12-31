@@ -272,7 +272,9 @@ class ExtensionScreen extends StatelessWidget {
               run.phase == ExtensionPhaseDto.starting;
     switch (page) {
       case ExtensionLibrary():
-        summary = 'Choose an extension to review its permissions.';
+        summary = page.slots.any((s) => s.installed != null || s.damage != null)
+            ? 'Choose an extension to review its permissions.'
+            : 'No extensions are available to review.';
       case LookingForExtension():
         summary = 'Reading the extension…';
       case IncomingExtension(:final copy, :final poster, :final installed):
@@ -518,6 +520,7 @@ class ExtensionScreen extends StatelessWidget {
                 .ready => slot.installed!.publisher,
                 .damaged => 'Off · Review permissions',
                 .unavailable => 'Unavailable',
+                .newer => 'This extension needs a newer Lalia.',
               }),
               onTap: slot.installed == null && slot.damage == null
                   ? null

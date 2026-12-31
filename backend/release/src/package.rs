@@ -153,7 +153,7 @@ pub enum Invalid {
     Header,
     Signature(signature::Refused),
     Digest,
-    /// A verified package requests a source this host cannot supply.
+    /// A signed header requires more than this host supports.
     Newer,
 }
 
@@ -184,7 +184,7 @@ struct Header<'a> {
     name: &'a str,
     declarations: &'a str,
     rights: &'a str,
-    size: usize,
+    size: u64,
     digest: [u8; 32],
 }
 
@@ -210,10 +210,6 @@ fn read(text: &[u8]) -> Result<Header<'_>, Invalid> {
         return Err(Invalid::Header);
     }
     let size = count(line()?).map_err(|_| Invalid::Header)?;
-    let size = usize::try_from(size).map_err(|_| Invalid::Size)?;
-    if size > COMPONENT {
-        return Err(Invalid::Size);
-    }
     let digest = bytes(line()?).map_err(|_| Invalid::Header)?;
     if lines.next().is_some() {
         return Err(Invalid::Header);
@@ -272,35 +268,60 @@ pub fn open(object: &[u8]) -> Result<Package<'_>, Invalid> {
     Ok(package)
 }
 
-/// Inspect any signed request for review. Resolve sources only after
-/// verifying the entire file, including requests newer than this host.
-pub fn inspect(object: &[u8]) -> Result<Package<'_>, Invalid> {
-    if object.len() > MAX_LEN {
-        return Err(Invalid::Size);
-    }
-    let (last, _) = object
+/// Newer from the signed header says nothing about the component. It
+/// permits only a notice. Only inspect can return a package for review.
+fn verified_header(object: &[u8]) -> Result<(Header<'_>, Request, usize), Invalid> {
+    let prefix = &object[..object.len().min(METADATA)];
+    let (last, _) = prefix
         .iter()
-        .take(METADATA)
         .enumerate()
         .filter(|(_, b)| **b == b'\n')
         .nth(5)
         .ok_or(Invalid::Header)?;
-    let (text, rest) = object.split_at(last + 1);
+    let (text, rest) = prefix.split_at(last + 1);
     let header = read(text)?;
-    let length = rest.len().checked_sub(header.size).ok_or(Invalid::Size)?;
-    if text.len() + length > METADATA {
+    let end = signature::END.as_bytes();
+    let length = rest
+        .windows(end.len())
+        .position(|w| w == end)
+        .ok_or(Invalid::Size)?
+        + end.len();
+    signature::check(
+        &rest[..length],
+        text,
+        std::slice::from_ref(&header.key),
+        "lalia-extension",
+    )
+    .map_err(Invalid::Signature)?;
+    if header.size > u64::try_from(COMPONENT).unwrap() {
+        return Err(Invalid::Newer);
+    }
+    let request = Request::parse(header.declarations, header.rights)?;
+    Ok((header, request, text.len() + length))
+}
+
+/// Classify a file already known to exceed MAX_LEN. Never read its tail.
+pub fn oversized(file: impl std::io::Read) -> std::io::Result<Invalid> {
+    use std::io::Read;
+    let mut prefix = Vec::new();
+    file.take(u64::try_from(METADATA).unwrap())
+        .read_to_end(&mut prefix)?;
+    Ok(verified_header(&prefix).err().unwrap_or(Invalid::Size))
+}
+
+pub fn inspect(object: &[u8]) -> Result<Package<'_>, Invalid> {
+    let (header, request, offset) = verified_header(object)?;
+    let component = &object[offset..];
+    if u64::try_from(component.len()) != Ok(header.size) {
         return Err(Invalid::Size);
     }
-    let (armor, component) = rest.split_at(length);
-    let publisher_key = header.key.key.to_bytes();
-    signature::check(armor, text, &[header.key], "lalia-extension").map_err(Invalid::Signature)?;
     if <[u8; 32]>::from(Sha256::digest(component)) != header.digest {
         return Err(Invalid::Digest);
     }
     Ok(Package {
-        request: Request::parse(header.declarations, header.rights)?,
+        request,
         publisher: header.publisher,
-        publisher_key,
+        publisher_key: header.key.key.to_bytes(),
         name: header.name,
         component,
         pin: Sha256::digest(object).into(),

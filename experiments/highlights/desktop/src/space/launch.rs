@@ -126,6 +126,32 @@ pub(super) struct Child {
 }
 
 impl Child {
+    #[cfg(test)]
+    pub(super) fn take_lifetime(&mut self) -> io::Result<PipeWriter> {
+        let (_, spare) = io::pipe()?;
+        Ok(std::mem::replace(&mut self._life, spare))
+    }
+
+    #[cfg(test)]
+    pub(super) fn exit_code(&self) -> io::Result<u32> {
+        require(self.exited(5000)?)?;
+        let mut code = 0;
+        // SAFETY: this is our retained handle and storage for one DWORD.
+        unsafe { check(GetExitCodeProcess(self.process.as_raw_handle(), &mut code))? };
+        Ok(code)
+    }
+
+    /// Leave the lifetime pipe open and the primary thread suspended.
+    /// Only the last job handle closing should end this child.
+    #[cfg(test)]
+    pub(super) fn close_suspended(&mut self) -> io::Result<()> {
+        require(!self.exited(0)?)?;
+        // The replacement is empty. Keep the child and its permit in
+        // the ordinary stop path until the process handle signals.
+        drop(std::mem::replace(&mut self.job, job()?));
+        require(self.exited(5000)?)
+    }
+
     pub fn verify(&self) -> io::Result<()> {
         let process = self.process.as_raw_handle();
         let job = self.job.as_raw_handle();

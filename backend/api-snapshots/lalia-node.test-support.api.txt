@@ -9,6 +9,7 @@
   lalia_node::film::FilmSource::fn content(self: &Self) -> Option<(BlobHash, u64)>
   lalia_node::film::FilmSource::fn index(self: &Self) -> Option<FilmIndex>
   lalia_node::film::FilmSource::fn loaded(self: &Self) -> watch::Receiver<Loaded>
+  lalia_node::film::FilmSource::fn on_wait(self: &mut Self, _report: fn(std::time::Duration, bool))
   lalia_node::film::FilmSource::fn read(self: &mut Self, offset: u64, len: u32) -> impl Future<Output = io::Result<impl AsRef<[u8]> + Send>> + Send
   lalia_node::film::FilmSource::fn size(self: &Self) -> u64
   lalia_node::link_io::OneWay::fn arrived(self: &mut Self) -> IoFuture<'_, ()>
@@ -1331,6 +1332,7 @@ pub lalia_node::sync::Node::fn waits(self: &Self) -> String
 pub lalia_node::sync::Node::fn watch_access(self: &Arc<Self>) -> Result<AccessWatch>
 pub lalia_node::sync::Node::fn watch_ended(self: &Self) -> watch::Receiver<()>
 pub lalia_node::sync::Node::fn watch_files(self: &Self) -> watch::Receiver<u64>
+pub lalia_node::sync::Node::fn watch_followed(self: &Self) -> watch::Receiver<()>
 pub lalia_node::sync::Node::fn watch_progress(self: &Self) -> Result<watch::Receiver<()>, Ended>
 pub lalia_node::sync::Node::fn watch_service<T: FnMut(News) + Send + 'static>(self: Arc<Self>, service: Option<ServiceClient>, tell: T) -> anyhow::Result<impl Future<Output = ()> + Send + use<T>>
 pub lalia_node::sync::Node::fn watch_state(self: &Self) -> watch::Receiver<u64>

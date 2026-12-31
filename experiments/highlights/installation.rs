@@ -128,7 +128,7 @@ fn main() {
             // An admitted reader whose device has never sent a Hello.
             close_session(mira().session_id).unwrap();
         }
-        &["invalid", "other", "example", "list", "collision"]
+        &["invalid", "other", "example", "list", "collision", "future"]
     } else if matches!(mode.as_deref(), Some("--with-list" | "--message")) {
         &["invalid", "other", "example", "list"]
     } else {
@@ -228,7 +228,7 @@ fn main() {
         if let Some(files) = frame.files
             && !files.is_empty()
         {
-            assert_eq!(files.len(), 5);
+            assert_eq!(files.len(), 6);
             assert!(files.iter().all(|f| f.state == FileStateDto::Saved));
             break files;
         }
@@ -721,6 +721,28 @@ fn window(id: u64, files: &[FileDto], rows: &[ItemRowDto], rt: &tokio::runtime::
         Failure::Invalid
     );
     assert_eq!(confirm_extension(id, first, old), Err(Failure::Changed));
+    let old = inspect(first, "example.lalia").unwrap().decision.unwrap();
+    assert_eq!(inspect(first, "future.lalia").unwrap_err(), Failure::Newer);
+    assert_eq!(confirm_extension(id, first, old), Err(Failure::Changed));
+    let future = "profile/extensions/filter-future.lalia";
+    fs::copy("future.lalia", future).unwrap();
+    for length in [None, Some(8192)] {
+        if let Some(n) = length {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(future)
+                .unwrap()
+                .set_len(n)
+                .unwrap();
+        }
+        let slots = extension_library(id, first).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].state, ExtensionSlotStateDto::Newer);
+        assert!(slots[0].damage.is_none() && slots[0].installed.is_none());
+        assert!(review_damaged_extension(id, first).is_err());
+    }
+    fs::remove_file(future).unwrap();
+    println!("Newer signed header: saved attachment and recovery passed");
     let old = inspect(first, "example.lalia").unwrap().decision.unwrap();
     close_extension(id, first);
     let panel = open_extension(id).unwrap();

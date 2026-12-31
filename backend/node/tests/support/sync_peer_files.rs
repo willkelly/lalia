@@ -673,36 +673,40 @@ async fn past(node: &Node, due: u64) {
     }
 }
 
-/// Wait for this work of the files. A refused save stops all of it until its
-/// timer, so the clock is moved to that time.
-pub(super) async fn past_refusals<T>(
-    p: &Peer,
-    what: &str,
-    work: impl Future<Output = anyhow::Result<T>>,
-) -> T {
-    let what = format!("{what} at device {}", p.seed);
-    let mut changed = p.node.watch_files();
-    let work = async {
-        tokio::pin!(work);
-        loop {
-            changed.borrow_and_update();
-            if p.node.stalled_work().contains_key(&WorkItem::Files)
-                && let Some(due) = p.node.files_due()
-            {
-                p.route.reach(due);
+/// The store may stop while a read is waiting, even after a list pass.
+async fn stopped(p: &Peer) -> u64 {
+    let mut files = p.node.watch_files();
+    loop {
+        files.borrow_and_update();
+        if let Some(why) = p.node.stalled_work().get(&WorkItem::Files) {
+            assert!(p.node.files_refused() > 0, "no refusal for {why}");
+            let hook = p.failures() > 0 && why.contains("constraint failed");
+            assert!(why == NO_ROOM || hook, "{} stopped: {why}", p.seed);
+            if let Some(due) = p.node.files_due() {
+                return due;
             }
-            tokio::select! {
-                done = &mut work => return done,
-                more = changed.changed() => more?,
-            }
+            assert!(files.has_changed().unwrap(), "no retry for {why}");
         }
-    };
-    worker::waits(&what, work).await.unwrap()
+        files.changed().await.unwrap();
+    }
 }
 
-/// Every row that is saved is judged.
+pub(super) async fn retry_read(p: &Peer) -> ! {
+    loop {
+        let due = stopped(p).await;
+        p.route.reach(due);
+        past(&p.node, due).await;
+    }
+}
+
+/// Even in the middle of a fetch, require both the revision and the rows.
 pub(super) async fn rows_judged(p: &Peer) {
-    past_refusals(p, "its rows", p.node.files_loaded()).await;
+    let what = format!("the rows of {}", p.seed);
+    tokio::select! {
+        biased;
+        loaded = worker::waits(&what, p.node.files_loaded()) => loaded.unwrap(),
+        never = retry_read(p) => never,
+    }
 }
 
 fn keeps_in_place(keeps: Pick, seed: u8) -> bool {
@@ -1818,24 +1822,49 @@ impl History {
 
     /// Fetches, copies and what the stores give up come to an end by
     /// themselves, or a device would never sleep.
-    pub(super) async fn files_rest(&self) {
+    pub(super) async fn files_rest(&self) -> Vec<(&Peer, u64)> {
         let all: Vec<_> = self.peers.iter().collect();
-        self.files_rest_at(&all).await;
+        self.files_rest_at(&all).await
     }
 
-    pub(super) async fn files_rest_at(&self, peers: &[&Peer]) {
-        // Together, since each waits for runs of its own store.
-        let rest = peers.iter().map(|p| async move {
-            let missing = || {
-                let files = p.node.files(&ROOMS.map(Room::a));
-                format!("{}; {files:?}", p.node.files_leave())
-            };
-            let what = format!("the files of {} to rest", p.seed);
-            worker::waits_or(&what, missing, p.node.files_rest())
+    /// No clock moves here. A refused save can stop both reading and
+    /// sending. A scheduled look alone is no fault: looks_settle owns it.
+    pub(super) async fn files_rest_at<'a>(&self, peers: &[&'a Peer]) -> Vec<(&'a Peer, u64)> {
+        let news = Moves::saved(peers.iter().copied());
+        for _ in 0..200 {
+            let before = news.revisions();
+            let followed: Vec<_> = peers.iter().map(|p| p.node.watch_followed()).collect();
+            let rest = peers.iter().map(|&p| async move {
+                let n = &p.node;
+                let missing = || {
+                    let waits = (n.files_move(), n.waits(), n.folders_due());
+                    format!("{}; {waits:?}; {:?}", n.files_leave(), n.files(&ROOMS.map(Room::a)))
+                };
+                let what = format!("files and lists of {} to rest", p.seed);
+                worker::waits_or(&what, missing, async {
+                    n.files_rest().await.unwrap();
+                    tokio::select! {
+                        biased;
+                        _ = stopped(p) => {}
+                        result = async { n.lists_read().await?; n.lists_sent().await } => result.unwrap(),
+                    }
+                    n.lists_followed().await;
+                    if let Some(at) = n.files_due().filter(|&at| at <= p.route.time()) {
+                        past(n, at).await;
+                    }
+                    n.files_due().map(|at| (p, at))
+                })
                 .await
-                .unwrap();
-        });
-        n0_future::join_all(rest).await;
+            });
+            let done = n0_future::join_all(rest).await;
+            // A later list or another device can start work here again.
+            if before == news.revisions() && !followed.iter().any(|w| w.has_changed().unwrap()) {
+                let parked: Vec<_> = done.into_iter().flatten().collect();
+                assert!(parked.iter().all(|(p, at)| *at > p.route.time()));
+                return parked;
+            }
+        }
+        panic!("STILL BUSY: files and lists at {:?}", news.revisions())
     }
 
     /// Nothing but room on the disk is missing here, and nobody makes any.
@@ -1853,7 +1882,9 @@ impl History {
 
     /// A file without room on the disk may wait for ever.
     pub(super) fn folder_due(&self, p: &Peer) -> Option<u64> {
-        p.node.files_due().filter(|_| self.waits_for_room(p))
+        p.node.files_due().filter(|_| {
+            self.waits_for_room(p) && !p.node.stalled_work().contains_key(&WorkItem::Files)
+        })
     }
 
     /// Two copies go to folders that cannot be made. Folders that the person
@@ -1950,26 +1981,25 @@ impl History {
     /// They rest, and none waits to be tried again. Only a file without room
     /// on the disk may wait for ever.
     pub(super) async fn files_done(&self) {
+        let peers: Vec<_> = self.peers.iter().collect();
+        self.files_done_at(&peers, 3).await;
+    }
+
+    pub(super) async fn files_done_at(&self, peers: &[&Peer], limit: usize) {
         for tried in 0.. {
-            self.files_rest().await;
-            let mut waits = false;
-            for p in &self.peers {
-                if let Some(due) = p.node.files_due()
-                    && self.folder_due(p).is_none()
-                {
-                    assert!(
-                        tried < 3,
-                        "peer {}: {:?}",
-                        p.seed,
-                        p.node.files(&ROOMS.map(Room::a))
-                    );
-                    p.route.reach(due);
-                    past(&p.node, due).await;
-                    waits = true;
-                }
-            }
-            if !waits {
+            let mut parked = self.files_rest_at(peers).await;
+            parked.retain(|(p, _)| self.folder_due(p).is_none());
+            if parked.is_empty() {
                 return;
+            }
+            for (p, due) in parked {
+                if p.node.files_due() != Some(due) {
+                    continue;
+                }
+                let files = || p.node.files(&ROOMS.map(Room::a));
+                assert!(tried < limit, "peer {}: {:?}", p.seed, files());
+                p.route.reach(due);
+                past(&p.node, due).await;
             }
         }
     }
@@ -2242,16 +2272,24 @@ fn a_refused_fetch_waits_after_one_try() {
                     StoreFault::FailNextFile(NO_ROOM.into())
                 });
                 h.want_file(0, source.key.clone(), None).await;
-                h.files_rest().await;
-                assert_eq!(node.files_refused() - before, 1, "progress note: {note}");
                 let route = &h.peers[0].route;
                 let due = route.now() + 1000;
+                let parked = h.files_rest().await;
+                let seed = h.peers[0].seed;
+                let only = matches!(&parked[..], [(p, at)] if p.seed == seed && *at == due);
+                assert!(only, "lost the refused file retry");
+                assert_eq!(route.now(), due - 1000);
+                assert_eq!(node.files_refused() - before, 1, "progress note: {note}");
                 assert_eq!(node.files_due(), Some(due));
                 assert_eq!(node.store_due(), Some(due));
                 let rows = node.files(&[Channel.a()]);
                 assert_eq!(rows[0].1, FileState::StoreFault(NO_ROOM.into()));
                 assert_eq!(rows[0].0.bytes, Bytes::Wanted);
                 assert!(requests.borrow_and_update().is_some());
+                route.advance(due - 1);
+                h.files_rest().await;
+                assert_eq!(node.files_due(), Some(due));
+                assert!(!requests.has_changed().unwrap());
                 route.advance(due);
                 past(&node, due).await;
                 h.files_rest().await;

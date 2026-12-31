@@ -1283,16 +1283,75 @@ mod tests {
     #[test]
     fn minute_ends_exactly_sixty_seconds_after_commit() {
         let start = Instant::now();
-        let mut rate = Rate {
-            saved: VecDeque::from([start; PER_MINUTE]),
-            pending: 0,
-        };
-        let end = start + Duration::from_secs(60);
-        assert_eq!(
-            rate.reserve(end - Duration::from_nanos(1)),
-            Err(AppRefuse::Limited)
-        );
-        assert_eq!(rate.reserve(end), Ok(()));
-        assert!(rate.saved.is_empty());
+        for pending in [0, 1, 119] {
+            for ns in [59_999_999_999, 60_000_000_000, 60_000_000_001] {
+                let mut rate = Rate {
+                    saved: VecDeque::from(vec![start; 119 - pending]),
+                    pending,
+                };
+                assert_eq!(rate.reserve(start), Ok(()));
+                assert_eq!(rate.reserve(start), Err(AppRefuse::Limited));
+                let expired = ns >= 60_000_000_000;
+                let result = rate.reserve(start + Duration::from_nanos(ns));
+                assert_eq!(result.is_ok(), expired && pending < 119);
+                assert_eq!(rate.saved.len(), if expired { 0 } else { 119 - pending });
+                assert_eq!(rate.pending, pending + 1 + usize::from(result.is_ok()));
+            }
+        }
+    }
+
+    #[test]
+    fn cleanup_starts_at_four_fifths_rounded_up() {
+        assert_eq!(Limits::DEFAULT.bytes, 50_000_000);
+        for (bytes, threshold) in [(50_000_000, 40_000_000), (50_000_001, 40_000_001)] {
+            for used in [threshold - 1, threshold, threshold + 1] {
+                let usage = Usage {
+                    limits: Limits { bytes },
+                    counted: Some(0),
+                    used,
+                    commits: 0,
+                };
+                assert_eq!(usage.near_limit(), used >= threshold);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn signed_record_must_fit_the_remaining_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (node, first) = installed(&dir.path().join("store.db")).await;
+        start(&first, "measure").await;
+        let size = first.used_bytes();
+        check_charges(&node, &first, 1);
+        for (publisher, bytes) in [(8, size - 1), (9, size), (10, size + 1)] {
+            let mut package = first.package.clone();
+            package[0] = publisher;
+            let grant = node
+                .watch_access()
+                .unwrap()
+                .grant_limited(first.chat, package, 1, Limits { bytes })
+                .unwrap();
+            let (answer, root) = grant
+                .click_at(
+                    grant.reading().unwrap(),
+                    format!("save-{publisher}"),
+                    original(),
+                )
+                .await
+                .unwrap();
+            if bytes < size {
+                assert_eq!(
+                    answer,
+                    CommandOutcome::Refused(CommandRefusal::Feature(AppRefuse::Full))
+                );
+                assert!(root.is_none());
+                check_charges(&node, &grant, 0);
+            } else {
+                assert!(root.is_some(), "{answer:?}");
+                assert_eq!(grant.used_bytes(), size);
+                check_charges(&node, &grant, 1);
+            }
+        }
+        node.shutdown().await.unwrap();
     }
 }

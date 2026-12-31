@@ -147,15 +147,24 @@ class _HintPortal extends StatefulWidget {
   State<_HintPortal> createState() => _HintPortalState();
 }
 
-class _HintPortalState extends State<_HintPortal> {
+class _HintPortalState extends State<_HintPortal>
+    with AutomaticKeepAliveClientMixin {
   final _controller = OverlayPortalController()..show();
 
+  // A list can drop a row and ask for it again in one layout. Keep it
+  // until the hint is gone: reattaching its overlay during layout throws.
   @override
-  Widget build(BuildContext context) => OverlayPortal.overlayChildLayoutBuilder(
-    controller: _controller,
-    overlayChildBuilder: widget.builder,
-    child: const SizedBox.shrink(),
-  );
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return OverlayPortal.overlayChildLayoutBuilder(
+      controller: _controller,
+      overlayChildBuilder: widget.builder,
+      child: const SizedBox.shrink(),
+    );
+  }
 }
 
 class _Place extends SingleChildLayoutDelegate {

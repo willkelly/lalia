@@ -1,4 +1,6 @@
-use super::package::{Invalid, MAX_LEN, Request, header, inspect, open, signed_header, valid_name};
+use super::package::{
+    Invalid, MAX_LEN, Request, header, inspect, open, oversized, signed_header, valid_name,
+};
 use crate::signature_tests::{PLAIN, Signing, TOUCHED, signing};
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -147,7 +149,9 @@ fn malformed_and_unknown_declarations_are_distinct_after_verification() {
         let mut file = signed(&key, &newer, BODY);
         assert_eq!(inspect(&file).unwrap_err(), Invalid::Newer);
         *file.last_mut().unwrap() ^= 1;
-        assert_eq!(inspect(&file).unwrap_err(), Invalid::Digest);
+        assert_eq!(inspect(&file).unwrap_err(), Invalid::Newer);
+        file.resize(MAX_LEN + 1, 0);
+        assert_eq!(oversized(file.as_slice()).unwrap(), Invalid::Newer);
     }
 }
 
@@ -221,13 +225,47 @@ fn bounds_the_component_separately_from_the_metadata() {
         assert_eq!(header(&publisher, &name, &body).is_ok(), valid);
         assert_eq!(open(&signed(&key, &text, &body)).is_ok(), valid);
     }
-    assert_eq!(open(&vec![0; MAX_LEN + 1]).unwrap_err(), Invalid::Size);
-    // Exactly 8 KiB may reach signature validation. One more byte may not.
-    let mut metadata = VECTOR.as_bytes().to_vec();
-    metadata.resize(8192, b'\n');
-    let object = [metadata.as_slice(), BODY].concat();
-    assert!(matches!(open(&object), Err(Invalid::Signature(_))));
-    metadata.push(b'\n');
-    let object = [metadata.as_slice(), BODY].concat();
-    assert_eq!(open(&object).unwrap_err(), Invalid::Size);
+    // The last byte of the signature must fit, even for a future place.
+    let text = header(&publisher, &name, BODY).unwrap();
+    let padding = 8192 - key.object(&text).len();
+    for (extra, reason) in [(0, Invalid::Newer), (1, Invalid::Size)] {
+        let padded = text.replace("beside", &format!("beside{}", "x".repeat(padding + extra)));
+        let object = signed(&key, &padded, BODY);
+        assert_eq!(open(&object).unwrap_err(), reason, "metadata overflow");
+    }
+}
+
+#[hegel::test]
+fn only_a_signed_header_can_announce_a_larger_component(tc: TestCase) {
+    let key = author();
+    let size = tc.draw(
+        gs::integers::<usize>()
+            .min_value(1048575)
+            .max_value(1048578),
+    );
+    let text = header(&key.publisher(), "test", BODY)
+        .unwrap()
+        .replace("\n8\n", &format!("\n{size}\n"));
+    let expected = if size > 1 << 20 {
+        Invalid::Newer
+    } else {
+        Invalid::Size
+    };
+    let mut file = signed(&key, &text, &[]);
+    assert_eq!(inspect(&file).unwrap_err(), expected, "cut component");
+    file.resize(MAX_LEN + 1, 0);
+    let mut input = file.as_slice();
+    assert_eq!(oversized(&mut input).unwrap(), expected);
+    assert_eq!(file.len() - input.len(), 8192);
+    assert_eq!(inspect(&file).unwrap_err(), expected);
+    file[key.publisher().len() + 1] = b'b';
+    assert!(matches!(inspect(&file), Err(Invalid::Signature(_))));
+    assert!(matches!(
+        oversized(file.as_slice()),
+        Ok(Invalid::Signature(_))
+    ));
+    let mut unsigned = text.into_bytes();
+    unsigned.resize(MAX_LEN + 1, 0);
+    assert_eq!(oversized(unsigned.as_slice()).unwrap(), Invalid::Size);
+    assert_eq!(inspect(&unsigned).unwrap_err(), Invalid::Size);
 }

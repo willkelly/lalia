@@ -147,6 +147,7 @@ pub fn lalia_release::open(object: &[u8], keys: &crate::keys::Keys) -> Result<cr
 pub fn lalia_release::package::header(publisher: &str, name: &str, component: &[u8]) -> Result<String, Invalid>
 pub fn lalia_release::package::inspect(object: &[u8]) -> Result<Package<'_>, Invalid>
 pub fn lalia_release::package::open(object: &[u8]) -> Result<Package<'_>, Invalid>
+pub fn lalia_release::package::oversized(file: impl std::io::Read) -> std::io::Result<Invalid>
 pub fn lalia_release::package::signed_header(publisher: &str, name: &str, declarations: &str, rights: &str, component: &[u8]) -> Result<String, Invalid>
 pub fn lalia_release::package::valid_name(name: &str) -> bool
 pub lalia_release::Built::fn answer(self: &Self, object: &[u8], installed: Option<&Manifest>, system: &str) -> Answer

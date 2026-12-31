@@ -57,6 +57,21 @@ lipo -create "$@" -output "$library"
 install_name_tool -id @rpath/liblalia_api.dylib "$library"
 codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$library"
 
+# Copy the already signed universal helper unchanged before signing Lalia.
+helper=$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/lalia-highlight-worker
+if [ -n "${LALIA_BUILD_WORKER_SHA256:-}" ]; then
+    mkdir -p "$(dirname "$helper")"
+    cp "$target/$profile/lalia-highlight-worker" "$helper"
+    codesign --verify --strict "$helper"
+    sum=$(shasum -a 256 "$helper")
+    test "${sum%% *}" = "$LALIA_BUILD_WORKER_SHA256"
+    # Joining the slices and signing changes the library's bytes.
+    library_sum=$(shasum -a 256 "$library")
+    printf '%s\n' "${sum%% *}" "${library_sum%% *}" > "$target/$profile/lalia-highlight-worker.embedded"
+else
+    rm -f "$helper"
+fi
+
 if [ "$films" = 1 ]; then
     python3 -B "$PROJECT_DIR/Runner/embed-player.py" "$LALIA_PLAYER_LIBS" \
         "$TARGET_BUILD_DIR/$EXECUTABLE_PATH" "$frameworks" "$LALIA_FILM_MODULES"

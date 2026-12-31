@@ -74,6 +74,11 @@ group can exceed this byte budget.
   places, formats with their kinds, commands and optional `cleanup` in
   `declarations`, and the requested access in `rights`. Separate words
   with one space. The `operations` describe example inputs for model tests.
+  Set `retained` on each original kind to the most inputs its group
+  needs, including the original (1–254, default 254). Try lowering the
+  item's bound from 3 to 2 and running `test` on the same signed file.
+  Keeping both the newest Set and Edit with the item must exceed 2.
+  The kit checks 300 changes per kind, reunion and restart.
   Omit `cleanup` to forbid automatic erasure. Drawing and reduction never
   save anything.
 

@@ -2,8 +2,9 @@
 
 Use disposable profiles and the supplied examples only. This experiment
 compares Wasm recommendations with Lalia's ordinary alerts. It cannot
-change delivery. The normal app build has no worker. Windows and macOS
-confinement is implemented but **unverified on native systems**.
+change delivery. The Windows and Mac download recipes include a pinned
+worker. The normal app still builds with the extension host disabled.
+Packaging alone cannot establish confinement on either system.
 The [mark lifetime table](marks.md) is a synthetic host experiment only.
 The session table and
 `tests/session.rs` cover whole-message marks, including edits, scrolling,

@@ -73,6 +73,10 @@ void main() {
                 '`',
                 '``',
                 '````',
+                '[a [b] @Ada](https://example.org/p_(q))',
+                '[next](<http://example.org>)',
+                '](https://a.example/',
+                '[',
                 ' ',
                 'a',
                 'ß',
@@ -101,6 +105,7 @@ void main() {
         if (!hide) expect(actual, closed);
       }
       expect(outsideCode(text).length, text.length);
+      expect(outsideLinksAndCode(text).length, text.length);
     },
   );
 
@@ -108,7 +113,8 @@ void main() {
     final ticks = '`' * tc.draw(integers(min: 1, max: 5));
     final bars = tc.draw(sampled(['||', '||x||', '<@7>', 'x\t|| y']));
     final code = '${ticks}a $bars b$ticks';
-    final secret = '||first $code second||';
+    final secret = '||first $code [second](https://example.org/)||';
+    expect(previewLinks(secret), isEmpty);
     final text = '$code $secret $code';
     final message = MessageText(text, writers: const {'7': 'Ada`||'});
     final start = tc.draw(integers(min: 0, max: code.length + 1));

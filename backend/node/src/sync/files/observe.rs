@@ -472,7 +472,13 @@ mod drawn {
                 changed.borrow_and_update();
                 rested.borrow_and_update();
                 runs.borrow_and_update();
-                let moves = node.files_move().is_some();
+                // A stopped driver cannot reload rows until go_on. It must
+                // still finish its transfers, copies and collection below.
+                let moves = if self.database_stopped() {
+                    self.moves().is_some()
+                } else {
+                    node.files_move().is_some()
+                };
                 {
                     let view = locked(&self.view);
                     let Collection {

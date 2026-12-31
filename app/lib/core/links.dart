@@ -2,9 +2,20 @@ import 'markup.dart';
 import 'outside.dart';
 import 'protocol.dart' show calendarLimitMs, validSnowflake;
 
-/// Keep the displayed spelling (including case) and the parsed destination
-/// together. A preview may describe a link but never chooses its target.
-typedef MessageLink = ({int start, String text, Uri uri});
+/// [text] is the destination as typed. The whole source range includes
+/// the marks around a named link. A preview never chooses the target.
+typedef MessageLink = ({
+  int start,
+  int end,
+  String text,
+  String label,
+  Uri uri,
+  int? wordsEnd,
+});
+
+extension LinkLabel on MessageLink {
+  bool get named => wordsEnd != null;
+}
 
 final _url = RegExp(
   // It ends before the mark that closes a spoiler.
@@ -45,11 +56,40 @@ final _token = RegExp(
 
 /// Substitutions in source order. Code marks disappear, but the contents
 /// keep their original places for partial selections and search matches.
-Iterable<({int start, int end, RegExpMatch? sign, bool hidden})> _parts(
+typedef _Part = ({
+  int start,
+  int end,
+  RegExpMatch? sign,
+  bool hidden,
+  MarkdownMark? mark,
+});
+
+Iterable<_Part> _parts(
   String text,
   bool hideSpoilers, [
   bool Function(int start)? spoilerOpen,
+  Iterable<MessageLink>? named,
 ]) sync* {
+  final links = (named ?? _names(_candidates(text, false))).iterator;
+  var more = links.moveNext();
+  _Part part(
+    int start,
+    int end, {
+    RegExpMatch? sign,
+    bool hidden = false,
+    MarkdownMark? mark,
+  }) => (start: start, end: end, sign: sign, hidden: hidden, mark: mark);
+  Iterable<_Part> tokens(int start, int end) sync* {
+    for (final sign in _token.allMatches(text.substring(start, end))) {
+      yield part(start + sign.start, start + sign.end, sign: sign);
+    }
+  }
+
+  _Part hide(int start, int end, {bool direction = false}) => part(
+    start,
+    end,
+    mark: MarkdownMark.link(start, end, direction: direction),
+  );
   for (final piece in markup(
     text,
     hideSpoilers: hideSpoilers,
@@ -57,26 +97,33 @@ Iterable<({int start, int end, RegExpMatch? sign, bool hidden})> _parts(
   )) {
     final (:start, :end, :code, :hidden) = piece;
     if (hidden) {
-      yield (start: start, end: end, sign: null, hidden: true);
+      yield part(start, end, hidden: true);
     } else if (code != null) {
       if (start < code.from) {
-        yield (start: start, end: code.from, sign: null, hidden: false);
+        yield part(start, code.from);
       }
-      yield (
-        start: code.to.clamp(start, end),
-        end: end,
-        sign: null,
-        hidden: false,
-      );
+      yield part(code.to.clamp(start, end), end);
     } else {
-      for (final sign in _token.allMatches(text.substring(start, end))) {
-        yield (
-          start: start + sign.start,
-          end: start + sign.end,
-          sign: sign,
-          hidden: false,
-        );
+      var at = start;
+      while (more && links.current.start < end) {
+        final link = links.current;
+        more = links.moveNext();
+        if (link.start < start) continue;
+        yield* tokens(at, link.start);
+        final from = link.start + 1, to = link.wordsEnd!;
+        yield hide(link.start, from);
+        final words = text.substring(from, to);
+        for (final m in _direction.allMatches(words)) {
+          // A mark by itself has no word widget to hide it.
+          final inside =
+              m.start > 0 && words[m.start - 1].trim().isNotEmpty ||
+              m.end < words.length && words[m.end].trim().isNotEmpty;
+          yield hide(from + m.start, from + m.end, direction: inside);
+        }
+        yield hide(to, link.end);
+        at = link.end;
       }
+      yield* tokens(at, end);
     }
   }
 }
@@ -130,7 +177,7 @@ typedef MessageSign = ({
   MarkdownMark? mark,
 });
 
-final _direction = RegExp(r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]');
+final _direction = RegExp(r'[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]+');
 final _breaks = RegExp(r'\r\n|[\r\n\u0085\u2028\u2029]');
 
 /// The same reading for a row, selection, quote, search hit or announcement.
@@ -168,9 +215,9 @@ class MessageText {
     return ms == null ? null : time?.call(ms, sign.namedGroup('style') ?? 'f');
   }
 
-  Iterable<MarkdownMark> _marks(Iterable<SourceRange> links) => markdown(
+  Iterable<MarkdownMark> _marks(Iterable<_Candidate> links) => markdown(
     text,
-    links: links,
+    links: links.map((link) => link.span),
     signs: _token.allMatches(text).map((s) => (start: s.start, end: s.end)),
     names: names,
   );
@@ -180,7 +227,12 @@ class MessageText {
     if (links.isEmpty) return;
     final closing = _marks(links).where((m) => m.close).iterator;
     var more = closing.moveNext();
-    for (final (:start, :end) in links) {
+    for (final (:span, :named) in links) {
+      if (named != null) {
+        yield named;
+        continue;
+      }
+      final (:start, :end) = span;
       while (more && closing.current.start < start) {
         more = closing.moveNext();
       }
@@ -190,12 +242,55 @@ class MessageText {
           : end;
       final address = _address(text.substring(start, stop));
       final uri = webAddress(address);
-      if (uri != null) yield (start: start, text: address, uri: uri);
+      if (uri != null) {
+        yield (
+          start: start,
+          end: start + address.length,
+          text: address,
+          label: address,
+          uri: uri,
+          wordsEnd: null,
+        );
+      }
+    }
+  }
+
+  /// Each inline box has its own source range. Keep the spaces in the
+  /// paragraph so the line setter can break and justify between words.
+  Iterable<({int start, int end, String label, MessageLink link, bool first})>
+  linkWords() sync* {
+    for (final link in addresses()) {
+      final end = link.wordsEnd;
+      if (end == null) {
+        yield (
+          start: link.start,
+          end: link.end,
+          label: link.label,
+          link: link,
+          first: true,
+        );
+        continue;
+      }
+      final from = link.start + 1;
+      var first = true;
+      for (final word in _word.allMatches(text.substring(from, end))) {
+        final label = word[0]!.replaceAll(_direction, '');
+        if (label.isEmpty) continue;
+        yield (
+          start: from + word.start,
+          end: from + word.end,
+          label: label,
+          link: link,
+          first: first,
+        );
+        first = false;
+      }
     }
   }
 
   Iterable<MessageSign> signs({bool hideSpoilers = false}) sync* {
-    final marks = _marks(_candidates(text, false)).iterator;
+    final links = _candidates(text, false).toList();
+    final marks = _marks(links).iterator;
     var more = marks.moveNext();
     Iterable<MessageSign> until(int stop) sync* {
       while (more && marks.current.start < stop) {
@@ -213,7 +308,12 @@ class MessageText {
       }
     }
 
-    for (final (:start, :end, :sign, :hidden) in _parts(text, hideSpoilers)) {
+    for (final (:start, :end, :sign, :hidden, :mark) in _parts(
+      text,
+      hideSpoilers,
+      null,
+      _names(links),
+    )) {
       yield* until(start);
       while (more && marks.current.start < end) {
         more = marks.moveNext();
@@ -225,12 +325,15 @@ class MessageText {
       } else if (sign.namedGroup('channel') != null) {
         final chat = channels[sign[0]];
         if (chat == null) continue;
+        label = (channel?.call(chat) ?? chat).replaceAll(_direction, '');
         link = (
           start: start,
+          end: end,
           text: sign[0]!,
+          label: label,
+          wordsEnd: null,
           uri: Uri(scheme: 'lalia', pathSegments: ['channel', chat]),
         );
-        label = (channel?.call(chat) ?? chat).replaceAll(_direction, '');
       } else {
         final names = writers;
         if (names == null) continue;
@@ -245,7 +348,7 @@ class MessageText {
         link: link,
         hidden: hidden,
         writer: sign?.namedGroup('writer'),
-        mark: null,
+        mark: mark,
       );
     }
     yield* until(text.length);
@@ -266,7 +369,16 @@ class MessageText {
     var at = start;
     var last = end ?? text.length;
     if (at == last) return '';
+    var keepLinks = false;
     if (copying && !hideSpoilers) {
+      for (final link in _names(_candidates(text, false))) {
+        if (link.start >= last) break;
+        if (link.end <= at) continue;
+        if (at > link.start && last <= link.wordsEnd!) break;
+        keepLinks = true;
+        if (at > link.start) at = link.start;
+        if (last < link.end) last = link.end;
+      }
       final typed = spoilerCopy(text, at, last, spoilerOpen);
       if (typed != null) return typed;
     } else if (!hideSpoilers && (at != 0 || last != text.length)) {
@@ -297,6 +409,7 @@ class MessageText {
     for (final sign in signs(hideSpoilers: hideSpoilers)) {
       if (sign.start >= last) break;
       if (sign.end <= at) continue;
+      if (keepLinks && sign.mark?.link == true) continue;
       if (sign.mark?.list == true &&
           sign.end - sign.start == sign.label.length) {
         continue;
@@ -322,21 +435,110 @@ Iterable<MessageLink> messageLinks(
       ?sign.link,
 ]..sort((a, b) => a.start.compareTo(b.start));
 
-Iterable<SourceRange> _candidates(String text, bool preview) sync* {
+typedef _Candidate = ({SourceRange span, MessageLink? named});
+
+Iterable<MessageLink> _names(Iterable<_Candidate> links) =>
+    links.map((link) => link.named).nonNulls;
+
+final _word = RegExp(r'\S+');
+final _bracket = RegExp(r'\[|\]|\(|\)|\|\|');
+
+/// Pair each bracket once, even with many unmatched openers. Only read
+/// the contents of disjoint pairs. Code and spoiler edges end a label.
+Iterable<_Candidate> _prose(String text, int from, int to) sync* {
+  Iterable<_Candidate> plain(int start, int end) sync* {
+    for (final match in _url.allMatches(text.substring(start, end))) {
+      final at = start + match.start;
+      final stop = at + _address(match[0]!).length;
+      yield (span: (start: at, end: stop), named: null);
+    }
+  }
+
+  final piece = text.substring(from, to);
+  if (!piece.contains('](')) {
+    yield* plain(from, to);
+    return;
+  }
+  final square = <int>[], round = <int>[];
+  final pairs = <int, int>{};
+  for (final mark in _bracket.allMatches(piece)) {
+    final at = from + mark.start;
+    switch (mark[0]) {
+      case '[':
+        square.add(at);
+      case '(':
+        round.add(at);
+      case ']':
+        if (square.isNotEmpty) pairs[square.removeLast()] = at;
+      case ')':
+        if (round.isNotEmpty) pairs[round.removeLast()] = at;
+      case '||':
+        square.clear();
+        round.clear();
+    }
+  }
+  var next = from;
+  for (var start = from; start < to; start++) {
+    if (text[start] != '[') continue;
+    final close = pairs[start];
+    if (close == null || !text.startsWith('](', close)) continue;
+    final stop = pairs[close + 1];
+    if (stop == null) continue;
+    final label = text.substring(start + 1, close).replaceAll(_direction, '');
+    var address = text.substring(close + 2, stop);
+    if (address.startsWith('<') && address.endsWith('>')) {
+      address = address.substring(1, address.length - 1);
+    }
+    final uri = webAddress(address);
+    if (uri != null &&
+        (start == 0 || text[start - 1] != '!') &&
+        label.trim().isNotEmpty &&
+        !_breaks.hasMatch(label) &&
+        !address.contains('<') &&
+        !address.contains('>')) {
+      yield* plain(next, start);
+      next = stop + 1;
+      yield (
+        span: (start: start, end: next),
+        named: (
+          start: start,
+          end: next,
+          text: address,
+          label: label,
+          uri: uri,
+          wordsEnd: close,
+        ),
+      );
+    }
+    start = stop;
+  }
+  yield* plain(next, to);
+}
+
+Iterable<_Candidate> _candidates(String text, bool preview) sync* {
   if (!text.contains('://')) return;
   for (final piece in markup(
     text,
     spoilerOpen: preview ? (_) => false : null,
   )) {
     if (piece.hidden || piece.code != null) continue;
-    for (final match in _url.allMatches(
-      text.substring(piece.start, piece.end),
-    )) {
-      final start = piece.start + match.start;
-      final address = _address(match.group(0)!);
-      yield (start: start, end: start + address.length);
-    }
+    yield* _prose(text, piece.start, piece.end);
   }
+}
+
+/// The same UTF-16 positions for the composer, signed names and recipients.
+String outsideLinksAndCode(String text) {
+  final prose = outsideCode(text);
+  if (!text.contains('@')) return prose;
+  var at = 0;
+  final result = StringBuffer();
+  for (final link in MessageText(text).addresses()) {
+    result
+      ..write(prose.substring(at, link.start))
+      ..write(' ' * (link.end - link.start));
+    at = link.end;
+  }
+  return at == 0 ? prose : (result..write(prose.substring(at))).toString();
 }
 
 /// Only web links may have preview metadata in the local protocol. A card

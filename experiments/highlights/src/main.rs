@@ -1,6 +1,8 @@
 //! One precompiled component, one request at a time. The host can discard the
 //! process at any point. No diagnostics from the guest on the wire.
 mod budget;
+#[cfg(test)]
+mod limits;
 #[path = "../pipe.rs"]
 mod pipe;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
@@ -26,6 +28,8 @@ fn fresh(engine: &Engine) -> wasmtime::Result<Store<StoreLimits>> {
     let mut store = Store::new(engine, limits);
     store.limiter(|limits| limits);
     store.set_fuel(10_000_000)?;
+    // Wasmtime charges one unit per u8 before allocating the result.
+    store.set_hostcall_fuel(pipe::REPLY);
     Ok(store)
 }
 
@@ -43,10 +47,8 @@ fn turns(
         let size = u32::from_le_bytes(size);
         let bytes = pipe::frame(input, size & !pipe::REDUCING, 1..=pipe::REQUEST)?;
         let mut store = fresh(engine)?;
-        // Wasmtime charges one unit per u8 before allocating the result.
-        // Take the owned copy before the guest's post-return frees it.
-        store.set_hostcall_fuel(pipe::REPLY);
         let guest = pre.instantiate(&mut store)?;
+        // Take the owned copy before the guest's post-return frees it.
         let data = if size & pipe::REDUCING != 0 {
             guest.call_reduce(&mut store, &bytes)?
         } else {
@@ -62,6 +64,19 @@ fn turns(
     Ok(())
 }
 
+fn engine() -> wasmtime::Result<Engine> {
+    let mut config = Config::new();
+    config
+        .target("pulley64")?
+        .consume_fuel(true)
+        .signals_based_traps(false)
+        .memory_init_cow(false)
+        .memory_reservation(8 << 20)
+        .memory_guard_size(0)
+        .memory_reservation_for_growth(0);
+    Engine::new(&config)
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Seed the thread's hash tables before losing access to getrandom.
     let _seed = std::hash::RandomState::new();
@@ -73,16 +88,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut size = [0; 4];
     input.read_exact(&mut size)?;
     let bytes = pipe::frame(&mut input, u32::from_le_bytes(size), 1..=pipe::COMPONENT)?;
-    let mut config = Config::new();
-    config
-        .target("pulley64")?
-        .consume_fuel(true)
-        .signals_based_traps(false)
-        .memory_init_cow(false)
-        .memory_reservation(8 << 20)
-        .memory_guard_size(0)
-        .memory_reservation_for_growth(0);
-    let engine = Engine::new(&config)?;
+    let engine = engine()?;
     let component = Component::new(&engine, bytes)?;
     if component.component_type().imports(&engine).next().is_some() {
         return Err("imports forbidden".into());

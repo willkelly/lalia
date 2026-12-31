@@ -19,7 +19,7 @@ import 'frb/api/voice.dart';
 import 'frb/api/folders.dart';
 import 'frb/frb_generated.dart';
 import 'locked.dart';
-import 'markup.dart' show outsideCode;
+import 'links.dart' show outsideLinksAndCode;
 import 'note_desk.dart';
 import 'note_model.dart';
 import 'player_device.dart';
@@ -2207,7 +2207,7 @@ class FrbCore
                 chatIdHex: chat,
                 clientMsgId: clientId,
                 text: text,
-                outsideCode: outsideCode(text),
+                outsideCode: outsideLinksAndCode(text),
                 replyToUiIdHex: replyId,
                 files: looked,
               ),
@@ -2228,7 +2228,7 @@ class FrbCore
               opId: opId,
               targetUiIdHex: msgId,
               text: text,
-              outsideCode: outsideCode(text),
+              outsideCode: outsideLinksAndCode(text),
               baseFpHex: base,
             ),
             text: text,
@@ -2281,7 +2281,7 @@ class FrbCore
                 chatIdHex: chat,
                 clientMsgId: id,
                 question: question,
-                outsideCode: outsideCode(question),
+                outsideCode: outsideLinksAndCode(question),
                 choices: command.args['choices']! as List<String>,
                 several: command.args['several']! as bool,
               ),

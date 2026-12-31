@@ -67,6 +67,12 @@ def fixtures(folder):
         (Path(author) / "header").write_bytes(header)
         keygen("-Y", "sign", "-n", "lalia-extension", "-f", "publisher", "header")
         signature = (Path(author) / "header.sig").read_bytes()
+        future = bytes((1 << 20) + 8193)
+        text = b"\n".join([key, b"future", b"beside", b"shown-text mark",
+                            str(len(future)).encode(), hashlib.sha256(future).hexdigest().encode()]) + b"\n"
+        (Path(author) / "future").write_bytes(text)
+        keygen("-Y", "sign", "-n", "lalia-extension", "-f", "publisher", "future")
+        (folder / "future.lalia").write_bytes(text + (Path(author) / "future.sig").read_bytes() + future)
     (folder / "other.lalia").write_bytes(header + signature + component)
     original = b"".join(signed.splitlines(keepends=True)[:6])
     (folder / "invalid.lalia").write_bytes(original + signature + component)

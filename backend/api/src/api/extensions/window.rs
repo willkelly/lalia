@@ -125,7 +125,7 @@ pub(in crate::api) fn inspect(
         .read_saved(index, file, changed, |path| {
             Review::read(path).inspect_err(|error| {
                 use lalia_release::package::Invalid;
-                failure = match error.get_ref().and_then(|e| e.downcast_ref::<Invalid>()) {
+                failure = match crate::api::packages::invalid(error) {
                     Some(Invalid::Newer) => Failure::Newer,
                     _ => Failure::Invalid,
                 };
@@ -166,10 +166,11 @@ pub(in crate::api) fn status(
     for slot in listing.slots {
         match slot {
             Slot::Installed(copy) if copy.name == name => return Ok(Some(copy.into())),
+            Slot::Newer(slot) if slot == name => return Err(Failure::Newer),
             Slot::Unavailable(slot) | Slot::Damaged { name: slot, .. } if slot == name => {
                 return Err(Failure::Unavailable);
             }
-            Slot::Installed(_) | Slot::Damaged { .. } | Slot::Unavailable(_) => {}
+            Slot::Installed(_) | Slot::Damaged { .. } | Slot::Unavailable(_) | Slot::Newer(_) => {}
         }
     }
     if listing.more || listing.unexpected || !lalia_release::package::valid_name(name) {
@@ -229,6 +230,12 @@ pub(in crate::api) fn library(session: u64, id: u64) -> Result<Vec<ExtensionSlot
             Slot::Unavailable(name) => ExtensionSlotDto {
                 name,
                 state: ExtensionSlotStateDto::Unavailable,
+                installed: None,
+                damage: None,
+            },
+            Slot::Newer(name) => ExtensionSlotDto {
+                name,
+                state: ExtensionSlotStateDto::Newer,
                 installed: None,
                 damage: None,
             },

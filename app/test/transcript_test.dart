@@ -107,6 +107,11 @@ Future<void> clickAt(WidgetTester t, Offset at) async {
   await t.pump(kDoubleTapMinTime);
 }
 
+Future<bool> Function(Uri) _recordLaunch(List<Uri> opened) => (uri) async {
+  opened.add(uri);
+  return true;
+};
+
 void main() {
   property(
     'dividers follow local dates in log order across either DST change',
@@ -462,13 +467,7 @@ void main() {
     'independent clicks open links; touch and keyboard never wait for a mouse click',
     (t) async {
       final opened = <Uri>[];
-      final store = await pumpApp(
-        t,
-        launch: (uri) async {
-          opened.add(uri);
-          return true;
-        },
-      );
+      final store = await pumpApp(t, launch: _recordLaunch(opened));
       const url = 'https://example.org/article';
       say(store, chat, 'first', url);
       say(store, chat, 'second', url);
@@ -494,15 +493,107 @@ void main() {
     },
   );
 
-  for (final edit in [false, true]) {
-    testWidgets('pending link is cancelled by ${edit ? 'edit' : 'deletion'}', (
-      t,
-    ) async {
-      final store = await pumpApp(t);
-      const url = 'https://example.org/article';
-      say(store, chat, 'web', url);
+  testWidgets(
+    'a named link is spoken and focused once but each word opens it',
+    (t) async {
+      final opened = <Uri>[];
+      final store = await pumpApp(t, launch: _recordLaunch(opened));
+      String? copied;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = call.arguments['text'];
+          }
+          return null;
+        },
+      );
+      const label = 'Northern river trail';
+      const url = 'https://example.org/map';
+      const id = 'msg:$chat:web';
+      say(store, chat, 'web', 'See [$label]($url) ||directions||');
       await t.pumpAndSettle();
-      await clickAt(t, glyph(t, textIn('msg:$chat:web', url), 5));
+      final spoken = <String>[];
+      final links = <String>[];
+      bool visit(SemanticsNode node) {
+        final data = node.getSemanticsData();
+        spoken.addAll([data.label, data.value, data.hint, data.tooltip]);
+        if (data.flagsCollection.isLink) {
+          expect(data.hasAction(SemanticsAction.tap), isTrue);
+          links.add(data.label);
+        }
+        node.visitChildren(visit);
+        return true;
+      }
+
+      visit(t.getSemantics(byId(id)));
+      expect(links.single, stringContainsInOrder([label, url]));
+      final speech = spoken.join('\n');
+      for (final word in [...label.split(' '), url]) {
+        expect(word.allMatches(speech), hasLength(1), reason: word);
+      }
+      final first = Focus.of(t.element(textIn(id, 'Northern')));
+      final next = Focus.of(t.element(textIn(id, ' Spoiler ')));
+      next.requestFocus();
+      await t.pump();
+      await chord(t, LogicalKeyboardKey.tab, shift: true);
+      expect(first.hasPrimaryFocus, isTrue);
+      await chord(t, LogicalKeyboardKey.enter);
+      expect(opened, [Uri.parse(url)]);
+      await chord(t, LogicalKeyboardKey.tab);
+      expect(next.hasPrimaryFocus, isTrue);
+
+      final last = textIn(id, 'trail');
+      await t.tap(last);
+      await t.pump();
+      expect(opened, List.filled(2, Uri.parse(url)));
+      final mouse = await t.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer();
+      await mouse.moveTo(t.getCenter(last));
+      await t.pumpAndSettle();
+      expect(find.text(url), findsOneWidget);
+      await mouse.removePointer();
+      await t.tap(
+        last,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryButton,
+      );
+      await t.pumpAndSettle();
+      expect(copied, url);
+      expect(opened, hasLength(2));
+      opened.clear();
+      final point = glyph(t, last, 2);
+      await clickAt(t, point);
+      expect(opened, isEmpty);
+      await t.pump(kDoubleTapTimeout);
+      expect(opened, [Uri.parse(url)]);
+      await clickAt(t, point);
+      await clickAt(t, point);
+      await copy(t);
+      expect(copied, 'trail');
+      await t.pump(kDoubleTapTimeout);
+      expect(opened, [Uri.parse(url)]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
+  const article = 'https://example.org/article';
+  for (final (change, held, replacement) in const [
+    ('deletion', false, null),
+    ('edit', false, 'different $article'),
+    ('an address change during a press', true, '[read more]($article/new)'),
+  ]) {
+    testWidgets('pending link is cancelled by $change', (t) async {
+      final opened = <Uri>[];
+      final store = await pumpApp(t, launch: _recordLaunch(opened));
+      say(store, chat, 'web', held ? '[read more]($article)' : article);
+      await t.pumpAndSettle();
+      final word = textIn('msg:$chat:web', held ? 'more' : article);
+      final press = await t.startGesture(
+        glyph(t, word, 2),
+        kind: PointerDeviceKind.mouse,
+      );
+      if (!held) await press.up();
       final core = store.state.core;
       store.dispatch(
         CoreSnapshot(
@@ -513,15 +604,27 @@ void main() {
               for (final row in core.rows)
                 if (row.id != 'web')
                   row.toJson()
-                else if (edit)
-                  {...row.toJson(), 'text': 'different $url'},
+                else if (replacement != null)
+                  {...row.toJson(), 'text': replacement},
             ],
           }),
         ),
       );
       await t.pump();
+      if (held) {
+        expect(
+          find.ancestor(of: word, matching: byHint('$article/new')),
+          findsOneWidget,
+        );
+        await press.up();
+      }
+      await press.removePointer();
       await t.pump(kDoubleTapTimeout);
-      expect(byId('msg:$chat:web'), edit ? findsOneWidget : findsNothing);
+      expect(opened, isEmpty);
+      expect(
+        byId('msg:$chat:web'),
+        replacement == null ? findsNothing : findsOneWidget,
+      );
     });
   }
 
@@ -529,13 +632,7 @@ void main() {
     'mouse link waits for a single click; double selects a word and triple the body',
     (t) async {
       final launched = <Uri>[];
-      final store = await pumpApp(
-        t,
-        launch: (uri) async {
-          launched.add(uri);
-          return true;
-        },
-      );
+      final store = await pumpApp(t, launch: _recordLaunch(launched));
       String? primary;
       t.binding.defaultBinaryMessenger.setMockMethodCallHandler(desktopPaths, (
         call,
@@ -1443,7 +1540,9 @@ void main() {
         final cluster = tc.draw(sampled(['👩🏾‍💻', '🌱', 'e\u0301', 'cats']));
         final left = 'a' * tc.draw(integers(min: 1, max: 4));
         final right = 'z' * tc.draw(integers(min: 1, max: 4));
-        final inside = tc.draw(booleans()) ? '$cluster $url' : '$url $cluster';
+        final link = tc.draw(sampled([url, '[wind and rain]($url)']));
+        final first = tc.draw(booleans());
+        final inside = first ? '$cluster $link' : '$link $cluster';
         const id = 'part';
         final before = tc.draw(integers(min: 0, max: 24));
         for (var i = 0; i < before; i++) {
@@ -1456,7 +1555,9 @@ void main() {
           matching: find.textContaining('$left ', findRichText: true),
         );
         final paragraph = t.renderObject<RenderParagraph>(body);
-        final start = left.length + 1;
+        // Stop just one word into the link, from either side.
+        final at = paragraph.text.toPlainText().indexOf(cluster);
+        final start = first ? at : at - 2;
         final boxes = paragraph.getBoxesForSelection(
           TextSelection(
             baseOffset: start,

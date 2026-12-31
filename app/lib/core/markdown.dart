@@ -8,6 +8,9 @@ enum LineMark { quote, rest, bullet, number }
 /// sign when reading the words of a message. A pair of style marks has
 /// one opening and one closing edge; unpaired marks never reach the view.
 class MarkdownMark {
+  const MarkdownMark.link(int start, int end, {bool direction = false})
+    : this._(start, end, link: true, linkDirection: direction);
+
   const MarkdownMark._(
     this.start,
     this.end, {
@@ -15,11 +18,14 @@ class MarkdownMark {
     this.prefix = '',
     this.style,
     this.close = false,
+    this.link = false,
+    this.linkDirection = false,
   });
 
   final int start, end;
   final MessageStyle? style;
   final bool close;
+  final bool link, linkDirection;
   final LineMark? line;
   // Digits and any literal backslashes before a line mark.
   final String prefix;

@@ -1305,6 +1305,208 @@ fn offline_record_changes_survive_until_their_authors_erase_them() {
 }
 
 #[test]
+fn a_full_initial_fold_leaves_smaller_selections_chat_and_other_packages_usable() {
+    use lalia_node::sync::app_reader::fold::Error;
+    use lalia_node::sync::app_writer::{EraseRefusal, Grant};
+    use lalia_proto::app::Body;
+
+    // Every group is a single visible original. Compare signed identities
+    // and their data before and after overflow, independent of arrival order.
+    async fn read(
+        node: &Arc<Node>,
+        name: Vec<u8>,
+        selection: Selection,
+    ) -> Result<BTreeMap<EntryHash, Vec<u8>>, Error> {
+        let view = node.app_chunks(Channel.a());
+        let mut next = view.records(view.revision().unwrap(), name, 1, selection, None);
+        let mut fold = Fold::new([0, 1, 2, 3].into(), false, false);
+        loop {
+            let chunk = next.await.unwrap().unwrap();
+            fold.extend(chunk.changes, chunk.targets, |group| {
+                assert_eq!(group.len(), 1);
+                std::future::ready(Ok(Reduction {
+                    keep: vec![(0, true, None)],
+                    free: vec![],
+                }))
+            })
+            .await?;
+            match chunk.result {
+                Err(more) => next = view.resume(more),
+                Ok(Update::Ready(cursor)) => {
+                    assert_eq!(cursor.missing(), 0);
+                    break;
+                }
+                Ok(_) => panic!("incomplete selection {selection:?}"),
+            }
+        }
+        fold.finish()?;
+        assert_eq!(fold.missing(), 0);
+        assert!(!fold.overflowed(None));
+        Ok(fold
+            .kept()
+            .map(|group| {
+                let (op, shown) = &group[0];
+                assert!(*shown);
+                (op.id.hash, op.data.clone())
+            })
+            .collect())
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    fixed_writer(async {
+        let mut h = History::new(dir.path(), [START.stamp; 2], false).await;
+        let chat = Channel.a();
+        let [a, b] = [0, 1].map(|i| h.peers[i].node.clone());
+        // Fill offline, then exchange the history once. Each singleton costs
+        // 512 for its group, 256 for its record, plus data and link slots.
+        const COUNT: usize = 4692;
+        const DATA: usize = Body::data_limit(0);
+        const LINKED: usize = Body::data_limit(1);
+        const BASE: usize = 512 + 256;
+        // At the boundary add the pin, one linked item and an empty local original.
+        const PAD: usize = (8 << 20)
+            - COUNT * (BASE + DATA)
+            - 3 * BASE
+            - LINKED
+            - std::mem::size_of::<Option<Root>>();
+        let events: Vec<_> = (1..=u64::try_from(COUNT).unwrap())
+            .map(seed_event)
+            .collect();
+        AppWrite {
+            body: Some(AppBody::Data(2, &[7; DATA])),
+            ..START
+        }
+        .send_batch(&a, chat, &events)
+        .await;
+        for node in [&a, &b] {
+            node.acknowledge_readers(chat, ReaderKind::Records)
+                .await
+                .unwrap();
+        }
+        let grant = |node: &Arc<Node>, name| {
+            node.watch_access()
+                .unwrap()
+                .grant_app(chat, name, 1)
+                .unwrap()
+        };
+        let owner = grant(&a, package());
+        let friend = grant(&b, package());
+        let save = async |writer: &Arc<Grant>, id: &str, kind, data, links| {
+            let action = AppAction::Record {
+                root: None,
+                kind,
+                data,
+                links,
+            };
+            writer
+                .click_at(writer.reading().unwrap(), id.into(), action)
+                .await
+                .unwrap()
+                .1
+                .unwrap()
+        };
+        let pin = save(&owner, "pin", 0, vec![8; PAD], vec![]).await;
+        let item = save(&owner, "linked", 1, vec![9; LINKED], vec![pin]).await;
+        let all = async |node: &Arc<Node>| read(node, package(), Selection::All).await;
+        let before = all(&a).await.unwrap();
+        assert_eq!(before.len(), COUNT + 2);
+        assert_eq!(
+            before.values().filter(|data| data.len() == DATA).count(),
+            COUNT
+        );
+        let local = save(&owner, "local", 3, vec![], vec![]).await;
+        let mut at_limit = all(&a).await.expect("exactly 8 MiB must fit");
+        assert_eq!(at_limit.remove(&local.hash), Some(vec![]));
+        assert!(at_limit == before);
+        drop(at_limit);
+        let remote = save(&friend, "remote", 3, vec![1], vec![]).await;
+        h.connect().await;
+        stream::settle(&h, |_| true).await;
+        let charge = a.app_space(chat, &package(), true).unwrap();
+        assert!(matches!(all(&a).await, Err(Error::TooMuch)));
+        assert_eq!(
+            read(&a, package(), Selection::Kind(0)).await.unwrap(),
+            [(pin.hash, vec![8; PAD])].into()
+        );
+        assert_eq!(
+            read(&a, package(), Selection::Linked(pin)).await.unwrap(),
+            [(pin.hash, vec![8; PAD]), (item.hash, vec![9; LINKED])].into()
+        );
+
+        chat_command::command(
+            &a,
+            chat,
+            seed_event(10_000),
+            chat_command::native("Tea".into(), None),
+        )
+        .await
+        .unwrap();
+        let sibling = [[7; 32].as_slice(), b"other"].concat();
+        let other = grant(&a, sibling.clone());
+        let saved = save(&other, "other", 0, vec![5], vec![]).await;
+        stream::settle(&h, |_| true).await;
+        let check_other = async |node: &Arc<Node>| {
+            let page = node.window::<ChatFeature>(chat, None, 1).unwrap();
+            assert!(
+                matches!(page.rows.as_slice(), [WindowRow::Item { view, .. }]
+                if view.text.as_deref() == Some("Tea"))
+            );
+            assert_eq!(
+                read(node, sibling.clone(), Selection::All).await.unwrap(),
+                [(saved.hash, vec![5])].into()
+            );
+        };
+        check_other(&b).await;
+        let mixed = owner
+            .erase_at(
+                owner.reading().unwrap(),
+                "mixed".into(),
+                vec![local, remote],
+            )
+            .await
+            .unwrap();
+        assert!(matches!(mixed.outcome, CommandOutcome::Refused(_)));
+        assert_eq!(mixed.refused, [(remote, EraseRefusal::NotYours)]);
+        assert_eq!(a.app_space(chat, &package(), true).unwrap(), charge);
+        assert_eq!(
+            read(&a, package(), Selection::Kind(3)).await.unwrap(),
+            [(local.hash, vec![]), (remote.hash, vec![1])].into()
+        );
+        for (writer, target) in [(&owner, local), (&friend, remote)] {
+            let erased = writer
+                .erase_at(writer.reading().unwrap(), "erase".into(), vec![target])
+                .await
+                .unwrap();
+            assert!(matches!(
+                erased.outcome,
+                CommandOutcome::Done {
+                    replayed: false,
+                    ..
+                }
+            ));
+            stream::settle(&h, |_| true).await;
+            if target == local {
+                // The remote original costs one byte more than the local one.
+                assert!(matches!(all(&b).await, Err(Error::TooMuch)));
+            }
+        }
+        for node in [&a, &b] {
+            assert!(
+                all(node).await.unwrap() == before,
+                "lost or changed a surviving original"
+            );
+        }
+        a.shutdown().await.unwrap();
+        b.shutdown().await.unwrap();
+        drop((h, a, b));
+        let reopened = History::open(dir.path(), 1, START.stamp).await;
+        assert!(all(&reopened.node).await.unwrap() == before);
+        check_other(&reopened.node).await;
+        reopened.node.shutdown().await.unwrap();
+    });
+}
+
+#[test]
 fn a_late_original_brings_earlier_changes_into_kind_and_linked_selections() {
     let dir = tempfile::tempdir().unwrap();
     fixed_writer(async {

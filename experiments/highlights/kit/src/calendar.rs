@@ -25,6 +25,39 @@ fn reductions(guest: &mut Running, fields: &[&str], salt: u8) -> Result<()> {
     let december = event(false, -DAY, 0, fields)?;
     let january = event(false, 0, DAY, fields)?;
     let february = event(false, 31 * DAY, 32 * DAY, fields)?;
+    let mut ask = |batch: Vec<usize>| {
+        let mut e = wire::group(FORMAT, batch.len());
+        for &i in &batch {
+            let (kind, data): (_, &[u8]) = match i {
+                0 => (0, &december),
+                301 => (2, &[]),
+                _ if i % 2 == 1 => (1, &january),
+                _ => (1, &february),
+            };
+            let author = u8::try_from(i % 2)?;
+            wire::change(
+                &mut e,
+                kind,
+                data,
+                (u32::from(salt ^ author) + 1, author == salt % 2),
+            );
+        }
+        let bytes = guest.reduce(wire::finish(e)?, Instant::now() + Duration::from_millis(50))?;
+        exercise::positions(&bytes, &batch, false)
+    };
+    let kept = exercise::growth(2, &mut ask)?;
+    ensure!(
+        kept.keep
+            == [
+                (0, true, None),
+                (300, true, Some(wire::Key::Interval(31 * DAY, 32 * DAY)))
+            ],
+        "lost last edit"
+    );
+    ensure!(
+        ask(vec![0, 300, 301, 302])?.keep == [(0, false, None), (301, false, None)],
+        "an edit revived a removed event"
+    );
     let history: [(u32, &[u8]); 6] = [
         (0, &december),
         (1, &january),
@@ -124,6 +157,7 @@ pub(super) fn check(bytes: &[u8], test: bool) -> Result<Vec<Field>> {
         );
         println!("Dated fields and order agreed on restart for 0, 1, 7 and 255 events");
         println!("Calendar edits won before overlap; Remove stayed terminal without cleanup");
+        println!("Calendar retained at most two inputs through 300 edits from two writers");
     }
     Ok(original.0)
 }

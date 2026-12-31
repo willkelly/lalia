@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import select
 import shutil
+import signal
 import socket
 import subprocess
 import tempfile
@@ -70,7 +71,7 @@ def installed(root, binary, example):
           flush=True)
 
 
-def lifetime(root, binary, component):
+def lifetime(root, binary, component, *, abort=False):
     # Keep stdin open throughout. EOF on a different inherited pipe proves
     # that the worker actually closed spare descriptors before saying A.
     read, write = os.pipe()
@@ -98,7 +99,12 @@ def lifetime(root, binary, component):
                 assert closed.read(1) == b"", "inherited descriptor survived"
                 assert not (root / "neighbour").exists()
                 assert not select.select([listener], [], [], 0)[0], "unexpected connection"
-                if component:
+                if abort:
+                    # Keep the lifetime writer open. A handled signal exits
+                    # normally with this code; an uncaught signal is negative.
+                    child.send_signal(signal.SIGABRT)
+                    assert child.wait(timeout=5) == 128 + signal.SIGABRT
+                elif component:
                     # A second writer keeps the child alive after the first
                     # closes. Demand a reply as evidence, without sleeping.
                     with os.fdopen(os.dup(write), "wb"):
@@ -109,17 +115,41 @@ def lifetime(root, binary, component):
                         assert child.stdout.read(1) == b"S", "extra writer did not keep worker alive"
                 else:
                     owner.close()
-                assert child.wait(timeout=5) == 71, "lifetime EOF did not stop the worker"
+                if not abort:
+                    assert child.wait(timeout=5) == 71, "lifetime EOF did not stop the worker"
                 assert child.stdout.read() == child.stderr.read() == b""
             finally:
                 if child.returncode is None:
                     child.kill()
-    print("Mac lifetime EOF:", "idle after compile" if component else "waiting for input", flush=True)
+    if abort:
+        print("Mac worker handled SIGABRT after Seatbelt, silent exit", flush=True)
+    else:
+        print("Mac lifetime EOF:", "idle after compile" if component else "waiting for input", flush=True)
+
+
+def reports():
+    found = set()
+    for base in (Path.home(), Path("/")):
+        folder = base / "Library/Logs/DiagnosticReports"
+        try:
+            for path in folder.iterdir():
+                if path.name.startswith(("lalia-highlight", "lalia_highlight")):
+                    found.add((path, path.stat().st_mtime_ns))
+        except FileNotFoundError:
+            pass
+    return found
 
 
 def check(binary, example):
     with tempfile.TemporaryDirectory(dir=binary.parent) as folder:
         root = Path(folder).resolve()
+        github = os.environ.get("GITHUB_ACTIONS") == "true"
+        if github:
+            before = reports()
+            lifetime(root, binary, b"", abort=True)
         installed(root, binary, example)
         lifetime(root, binary, b"")
         lifetime(root, binary, Path(__file__).with_name("friends.wat").read_bytes())
+        if github:
+            assert not reports() - before, "new Mac worker diagnostic report"
+            print("No new worker report through the end of the Mac trial", flush=True)

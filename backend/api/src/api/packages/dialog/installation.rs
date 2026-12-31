@@ -104,7 +104,10 @@ impl Dialog {
             .iter()
             .find_map(|slot| match slot {
                 Slot::Damaged { name, .. } if selected.is_none_or(|n| n == name) => Some(name),
-                Slot::Installed(_) | Slot::Damaged { .. } | Slot::Unavailable(_) => None,
+                Slot::Installed(_)
+                | Slot::Damaged { .. }
+                | Slot::Unavailable(_)
+                | Slot::Newer(_) => None,
             })
             .ok_or_else(expired)?;
         let mut removal = self.library.damaged(name)?;

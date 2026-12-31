@@ -5,7 +5,7 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
-    show integers, lists, sampled;
+    show booleans, integers, lists, sampled;
 import 'package:lalia/core/links.dart';
 import 'package:lalia/core/markup.dart';
 import 'package:lalia/core/search.dart' show snippet;
@@ -188,7 +188,9 @@ void main() {
       final (before, after) = tc.draw(
         sampled([('(', ')'), ('[', '].'), ('', ''), ('', '.')]),
       );
-      final text = '$prefix${before}https://a.example/x_y/$i$after';
+      final address = 'https://a.example/x_y/$i';
+      final link = tc.draw(booleans()) ? '[two **words**]($address)' : address;
+      final text = '$prefix$before$link$after';
       plain.add(text);
       styled.add('${styles.join()}$text${styles.reversed.join()}');
     }

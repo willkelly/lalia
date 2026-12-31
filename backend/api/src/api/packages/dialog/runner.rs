@@ -16,6 +16,7 @@ use lalia_node::sync::app_reader::ReadLane;
 use lalia_node::sync::app_writer::Grant;
 use lalia_node::sync::{AccessWatch, Node};
 use lalia_node::{AudienceId, ChatAuthorId};
+mod admission;
 mod calendar;
 mod cards;
 pub(super) mod command;
@@ -42,7 +43,7 @@ fn author_name(directory: &lalia_node::sync::app::Directory, author: ChatAuthorI
 }
 
 static READS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
-    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(2)));
+    std::sync::LazyLock::new(admission::reads);
 
 #[derive(Default)]
 struct Grants {

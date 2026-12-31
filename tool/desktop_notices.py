@@ -136,6 +136,8 @@ PARTS = {
     r"lalia-share": ("The program that shares a screen, with Rust libraries and headers of PipeWire below.",
                      [LALIA, RUST, "Library pipewire-0.3.65"]),
     r"lalia-share\.exe": ("The program that shares a screen, with the Rust libraries below.", [LALIA, RUST]),
+    r"lalia-highlight-worker(?:\.exe)?": ("The extension worker, with Wasmtime and the Rust libraries below.",
+                                         [LALIA, RUST]),
     **{pattern: ("GStreamer: " + ", with ".join(names), [f"Library {name}" for name in names])
        for pattern, names in GST.items()},
     **{re.escape(name): ("FFmpeg 8.1.2", ["Library ffmpeg-8.1.2"]) for name in FFMPEG},
@@ -288,15 +290,17 @@ def crates(system):
     targets = {"linux": ["x86_64-unknown-linux-gnu"], "windows": ["x86_64-pc-windows-msvc"],
                "macos": ["aarch64-apple-darwin", "x86_64-apple-darwin"]}[system]
     # Voice is in the app itself, and sharing a screen has a program of its own.
-    roots = [("api", "bundled-sqlite,mac-films" if films else "bundled-sqlite")]
+    roots = [("backend/api", "bundled-sqlite,mac-films" if films else "bundled-sqlite")]
+    if system != "linux":
+        roots.append(("experiments/highlights", "installed"))
     if system == "linux" or trial:
-        roots.append(("voice", "opus,strong"))
+        roots.append(("backend/voice", "opus,strong"))
     if system in ("linux", "windows"):
-        roots.append(("screen", "capture,drawn"))
+        roots.append(("backend/screen", "capture,drawn"))
     found = {}
     for target, (folder, features) in itertools.product(targets, roots):
         about = json.loads(output("cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", target,
-                                  "--manifest-path", ROOT / f"backend/{folder}/Cargo.toml",
+                                  "--manifest-path", ROOT / folder / "Cargo.toml",
                                   "--no-default-features", "--features", features))
         packages = {p["id"]: p for p in about["packages"]}
         nodes = {n["id"]: n for n in about["resolve"]["nodes"]}
@@ -310,14 +314,36 @@ def crates(system):
             found[package["name"], package["version"]] = package
             # Tools for the build and the tests are not inside the library.
             todo += [d["pkg"] for d in nodes[node]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
+    if system != "linux":
+        engine, = [p for p in found.values() if p["name"] == "wasmtime"]
+        for package in found.values():
+            if package["license"] == "Apache-2.0 WITH LLVM-exception" and not any(
+                    re.match(r"(?i)licen[cs]e|copying|unlicense", path.name) for path in texts_of(package)):
+                package["shared_license"] = engine_license(package, engine)
     # Our own crates have no source. A repaired copy in backend/vendor has none either, but is not ours.
     return [package for (name, _), package in sorted(found.items()) if package["source"] or not name.startswith("lalia-")]
+
+
+def engine_license(package, engine):
+    """Some Wasmtime crates share the root license at the same revision."""
+    def revision(folder):
+        return json.loads((folder / ".cargo_vcs_info.json").read_text("utf-8"))["git"]["sha1"]
+
+    folder = Path(engine["manifest_path"]).parent
+    shared = folder / "LICENSE"
+    if (not package["name"].startswith(("wasmtime-", "cranelift-", "pulley-"))
+            or revision(Path(package["manifest_path"]).parent) != revision(folder)
+            or "LLVM Exceptions" not in shared.read_text("utf-8")):
+        refuse(f"review the LLVM exception for {crate(package)}")
+    return shared
 
 
 def texts_of(package):
     """The license files of a crate, from the crate itself or added by us."""
     texts = [p for p in sorted(Path(package["manifest_path"]).parent.iterdir()) if p.is_file()
              and re.match(r"(?i)(licen[cs]e|copying|copyright|notice|unlicense)", p.name)]
+    if "shared_license" in package:
+        texts.append(package["shared_license"])
     return [*texts, *EXTRA.glob(f"cargo/{package['name']}-{package['version']}.txt")]
 
 
@@ -410,8 +436,12 @@ def sources(system):
 
 def crate_sources(packages, revision):
     # Without tomllib, which the Python of our oldest build system does not have.
-    sums = {(name, version): sha256 for name, version, sha256 in re.findall(
-        r'\nname = "(.+)"\nversion = "(.+)"\nsource = ".+"\nchecksum = "(\w+)"', (ROOT / "Cargo.lock").read_text())}
+    sums = {}
+    for lock in (ROOT / "Cargo.lock", ROOT / "experiments/highlights/Cargo.lock"):
+        for name, version, sha256 in re.findall(
+                r'\nname = "(.+)"\nversion = "(.+)"\nsource = ".+"\nchecksum = "(\w+)"', lock.read_text()):
+            if sums.setdefault((name, version), sha256) != sha256:
+                refuse(f"conflicting checksums for {name} {version}")
     for package in packages:
         name, version = package["name"], package["version"]
         if package["source"] is None:

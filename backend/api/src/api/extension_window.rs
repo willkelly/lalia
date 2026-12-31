@@ -110,6 +110,7 @@ pub enum ExtensionSlotStateDto {
     Ready,
     Damaged,
     Unavailable,
+    Newer,
 }
 
 #[derive(Debug)]

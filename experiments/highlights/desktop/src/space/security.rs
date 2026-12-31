@@ -254,7 +254,10 @@ impl Creation {
         };
         match result {
             Ok(()) => require(written == 4 && flag == 1)?,
-            Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => (),
+            Err(e) if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+                #[cfg(test)]
+                super::trial::LPAC_UNCONFIRMED.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             Err(e) => return Err(e),
         }
         // SAFETY: only the suspended child's primary token is adjusted.

@@ -9,14 +9,26 @@ struct Budget;
 #[global_allocator]
 static ALLOCATOR: Budget = Budget;
 
+fn charge(live: &AtomicUsize, n: usize) -> bool {
+    live.fetch_update(Relaxed, Relaxed, |old| {
+        old.checked_add(n).filter(|new| *new <= LIMIT)
+    })
+    .is_ok()
+}
+
 fn reserve(n: usize) {
-    if LIVE
-        .fetch_update(Relaxed, Relaxed, |old| {
-            old.checked_add(n).filter(|new| *new <= LIMIT)
-        })
-        .is_err()
-    {
+    if !charge(&LIVE, n) {
         super::stop(72);
+    }
+}
+
+#[test]
+fn live_bytes_include_previous_allocations() {
+    let limit = 256 << 20;
+    for total in [limit - 1, limit, limit + 1] {
+        let live = AtomicUsize::new(17);
+        assert_eq!(charge(&live, total - 17), total <= limit);
+        assert_eq!(live.load(Relaxed), if total <= limit { total } else { 17 });
     }
 }
 

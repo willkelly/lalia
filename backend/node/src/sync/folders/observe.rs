@@ -366,10 +366,15 @@ mod drawn {
 
         /// Wait until what is wanted follows the lists that are read.
         pub async fn lists_followed(&self) {
-            let mut followed = self.folders.probe.followed.subscribe();
+            let mut followed = self.watch_followed();
             while !self.folders.view().following.is_empty() {
                 followed.changed().await.expect("the node is open");
             }
+        }
+
+        /// A Follow finished, even if it changed no rows.
+        pub fn watch_followed(&self) -> watch::Receiver<()> {
+            self.folders.probe.followed.subscribe()
         }
 
         /// Whether the last reading had what the person has seen until now.

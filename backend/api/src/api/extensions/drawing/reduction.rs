@@ -320,7 +320,7 @@ mod tests {
         assert_eq!(tree.leaf(1).unwrap().creates, None);
         assert_eq!(tree.leaf(2).unwrap().creates, Some(true));
         let limit = lalia_node::sync::app_reader::Body::data_limit(1);
-        for size in [limit, limit + 1] {
+        for size in [limit - 1, limit, limit + 1] {
             let mut e = Encoder::new(Vec::new());
             e.array(3)
                 .unwrap()
@@ -341,7 +341,7 @@ mod tests {
             e.bool(true).unwrap().u8(7).unwrap().u8(1).unwrap();
             e.bytes(&vec![0; size]).unwrap().encode([3]).unwrap();
             e.bytes(&[]).unwrap().null().unwrap();
-            assert_eq!(bind(&request, &e.into_writer()).is_ok(), size == limit);
+            assert_eq!(bind(&request, &e.into_writer()).is_ok(), size <= limit);
         }
         for handle in [0, 1, 2, 4] {
             let mut changed = *save;
@@ -705,26 +705,51 @@ mod tests {
         assert_eq!(pane.reduced(&fold), Ok(0));
         assert_eq!(pane.log.len(), 255);
         let mut near_limit = Preview::default();
-        for n in 0..RUN_IDS - 1 {
+        let authors = Authors::default();
+        for n in 1..=65_535_u32 {
             let mut hash = [42; 32];
-            hash[..8].copy_from_slice(&n.to_be_bytes());
-            near_limit.number(hash.into()).unwrap();
+            hash[..4].copy_from_slice(&n.to_be_bytes());
+            assert_eq!(near_limit.number(hash.into()), Ok(n));
+            assert_eq!(
+                authors.identify(ChatAuthorId::Member(hash.into())),
+                Ok((n, false))
+            );
         }
         assert_eq!(near_limit.reduced(&fold), Err(Error::TooMuch));
         assert!(near_limit.log.is_empty());
-        assert_eq!(near_limit.numbers.len(), RUN_IDS - 1);
+        assert_eq!(near_limit.numbers.len(), 65_535);
         let mut small = Fold::default();
         small.extend(vec![add.clone()], vec![], keep).await.unwrap();
         assert_eq!(near_limit.reduced(&small), Ok(0));
-        assert_eq!(near_limit.reduced(&small), Ok(0));
-        assert_eq!(near_limit.log[0].id, u32::try_from(RUN_IDS).unwrap());
-        let mut pending = Fold::default();
-        let unknown = set(5, original(6), true);
-        let many = vec![unknown; (8 << 20) / 256 + 1];
+        assert_eq!(authors.identify(add.item.author), Ok((65_536, false)));
+        assert_eq!(near_limit.number(original(2).hash), Err(Error::TooMuch));
         assert_eq!(
-            pending.extend(many, vec![], keep).await,
+            authors.identify(ChatAuthorId::Device(add.id.device)),
             Err(Error::TooMuch)
         );
+        assert_eq!(authors.identify(add.item.author), Ok((65_536, false)));
+        assert_eq!(near_limit.reduced(&small), Ok(0));
+        assert_eq!(near_limit.log[0].id, 65_536);
+        // Pending changes share one 512-byte group. The first 8,191
+        // cost 1 KiB each; 256 bytes of the last KiB pay for the record.
+        let pending = |size| {
+            let mut op = entry(5, 2, vec![0; size]);
+            op.item.root = Some(original(6));
+            op
+        };
+        for size in [255, 256, 257] {
+            let mut many = vec![pending(768); 8191];
+            many.push(pending(size));
+            let result = Fold::default().extend(many, vec![], keep).await;
+            assert_eq!(
+                result,
+                if size <= 256 {
+                    Ok(())
+                } else {
+                    Err(Error::TooMuch)
+                }
+            );
+        }
         let mut many = fold.clone();
         many.extend(vec![entry(0, 1, b"\x61X".to_vec())], vec![], keep)
             .await
@@ -815,6 +840,20 @@ mod tests {
                     assert!(pane.log.is_empty());
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn page_bytes_exclude_wire_overhead() {
+        for last in [383, 384, 385] {
+            let mut ops: Vec<_> = (1..=16).map(|i| entry(i, 1, vec![0; 1000])).collect();
+            ops.push(entry(17, 1, vec![0; last]));
+            let mut fold = Fold::default();
+            fold.extend(ops, vec![], keep_all).await.unwrap();
+            let mut pane = Preview::default();
+            let first = pane.window(&fold, None).unwrap().unwrap();
+            assert_eq!(pane.log.len(), if last > 384 { 16 } else { 17 });
+            assert_eq!(first.more.is_some(), last > 384);
         }
     }
 

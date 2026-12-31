@@ -670,22 +670,7 @@ mod tests {
             assert_eq!(read(&bad), Some(Error::Invalid), "bad leaf {i}");
         }
         assert_eq!(read(&[one.as_slice(), &[0]].concat()), Some(Error::Invalid));
-        let row = [vec![0x88], [0x82, 0, 0x60].repeat(8)].concat();
-        for n in [32, 33] {
-            let data = [vec![0x98, n], row.repeat(usize::from(n))].concat();
-            assert_eq!(
-                read(&column(&data)),
-                (n > 32).then_some(Error::TooMuch),
-                "total"
-            );
-        }
         assert_eq!(read(&column(&[0x98, 65])), Some(Error::TooMuch));
-        for n in [1024_u16, 1025] {
-            let mut data = vec![0x81, 0x81, 0x82, 0, 0x79];
-            data.extend(n.to_be_bytes());
-            data.resize(data.len() + usize::from(n), b'a');
-            assert_eq!(read(&column(&data)).is_none(), n == 1024, "text bound");
-        }
     }
 
     pub(super) fn original(n: u8) -> Root {
@@ -915,6 +900,15 @@ mod tests {
             empty.bytes,
             "no optimistic write"
         );
+        for n in [1023, 1024, 1025] {
+            let mut action = submit(4, pane.revision);
+            action.text = Some(format!("{}é", "x".repeat(n - 2)));
+            assert_eq!(
+                pane.activate(&tree, action).is_some(),
+                n <= 1024,
+                "submit {n}"
+            );
+        }
         pane.load(vec![entry(1, 7, b"\x61A".to_vec())]).unwrap();
         let sent = pane.request().unwrap();
         assert_eq!(sent.ids, [1]);

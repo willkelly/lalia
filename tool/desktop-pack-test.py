@@ -664,6 +664,87 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    def test_worker_moves_only_with_the_matching_build(self):
+        for system, name in [("windows", "lalia-highlight-worker.exe"),
+                             ("macos", "Contents/Helpers/lalia-highlight-worker")]:
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as folder:
+                app = Path(folder, "app")
+                helper = app / name
+                helper.parent.mkdir(parents=True)
+                first = windows_program([], []) if system == "windows" else b"first"
+                pin = hashlib.sha256(first).hexdigest()
+                with self.assertRaisesRegex(SystemExit, "missing"):
+                    packing.check_worker(app, system, pin)
+                if system == "windows":
+                    helper.write_bytes(windows_program([], [], machine=0xAA64))
+                    with self.assertRaisesRegex(SystemExit, "x64"):
+                        packing.check_worker(app, system, packing.digest(helper))
+                helper.write_bytes(first)
+                helper.chmod(0o755)
+                target = Path(folder, "target")
+                release = target / "release"
+                release.mkdir(parents=True)
+                shutil.copy(helper, release / helper.name)
+                libraries = ([target / t / "release/liblalia_api.dylib" for t in packing.MAC_TARGETS]
+                             if system == "macos" else [release / "lalia_api.dll"])
+                for library in libraries:
+                    library.parent.mkdir(parents=True, exist_ok=True)
+                    library.write_bytes(b"library")
+                packing.worker_pair(target, system, pin, save=True)
+                packing.worker_pair(target, system, pin)
+                for library in libraries:
+                    library.write_bytes(b"stale")
+                    with self.assertRaisesRegex(SystemExit, "different builds"):
+                        packing.worker_pair(target, system, pin)
+                    library.write_bytes(b"library")
+                if system == "macos":
+                    staged = app / "Contents/Frameworks/liblalia_api.dylib"
+                    staged.parent.mkdir()
+                    staged.write_bytes(b"signed")
+                    (release / (helper.name + ".embedded")).write_text(f"{pin}\n{packing.digest(staged)}\n")
+                else:
+                    staged = app / "lalia_api.dll"
+                    shutil.copy(libraries[0], staged)
+                packing.worker_pair(target, system, pin, stage=app)
+                staged.write_bytes(b"stale")
+                with self.assertRaisesRegex(SystemExit, "library"):
+                    packing.worker_pair(target, system, pin, stage=app)
+                staged.unlink()
+                self.assertEqual(packing.desktop_notices.about(helper)[1], ["Lalia", "Rust standard library"])
+                packing.check_worker(app, system, pin)
+                moved = app.rename(Path(folder, "a different folder"))
+                helper = moved / name
+                packing.check_worker(moved, system, pin)
+                extra = moved / "old" / helper.name
+                extra.parent.mkdir()
+                shutil.copy(helper, extra)
+                with self.assertRaisesRegex(SystemExit, "extra copy"):
+                    packing.check_worker(moved, system, pin)
+                extra.unlink()
+                if system == "macos" and os.name != "nt":
+                    helper.chmod(0o644)
+                    with self.assertRaisesRegex(SystemExit, "executable bit"):
+                        packing.check_worker(moved, system, pin)
+                    helper.chmod(0o755)
+                helper.write_bytes(first + b"changed")
+                with self.assertRaisesRegex(SystemExit, "changed"):
+                    packing.check_worker(moved, system, pin)
+                second = packing.digest(helper)
+                packing.check_worker(moved, system, second)
+                helper.write_bytes(first)
+                with self.assertRaisesRegex(SystemExit, "changed"):
+                    packing.check_worker(moved, system, second)
+                packing.check_worker(moved, system, pin)
+                link = Path(folder, "another name")
+                link.hardlink_to(helper)
+                with self.assertRaisesRegex(SystemExit, "linked"):
+                    packing.check_worker(moved, system, pin)
+                link.unlink()
+                if os.name != "nt":
+                    helper.symlink_to(helper.rename(Path(folder, "elsewhere")))
+                    with self.assertRaisesRegex(SystemExit, "linked"):
+                        packing.check_worker(moved, system, pin)
+
     def test_windows_leaves_build_files_behind(self):
         with tempfile.TemporaryDirectory() as tmp:
             build, app = Path(tmp, "Release"), Path(tmp, "app")

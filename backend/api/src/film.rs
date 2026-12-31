@@ -142,6 +142,10 @@ impl<T> Films<T> {
     }
 }
 
+fn wait_line(ms: u128, ended: bool) -> Option<String> {
+    (ms >= 100).then(|| format!("film: waited_ms={ms} ended={}", u8::from(ended)))
+}
+
 impl<T> Opening<'_, T> {
     /// Did the failure reach the table before the player closed?
     pub fn stopped(self) -> bool {
@@ -149,11 +153,16 @@ impl<T> Opening<'_, T> {
     }
 
     /// Publish under the same lock as release, inside the runtime.
-    pub fn ready(self, key: FileKey, source: impl FilmSource) -> std::io::Result<bool> {
+    pub fn ready(self, key: FileKey, mut source: impl FilmSource) -> std::io::Result<bool> {
         let mut table = self.films.table();
         if table.waiting.remove(&self.id).is_none() {
             return Ok(false);
         }
+        source.on_wait(|waited, ended| {
+            if let Some(text) = wait_line(waited.as_millis(), ended) {
+                crate::log::line("rust", &text);
+            }
+        });
         let (loaded, size) = (source.loaded(), source.size());
         let content = source.content();
         let index = source.index().map(Arc::new).map(watch::Sender::new);

@@ -1195,7 +1195,7 @@ class ExtensionSlotDto {
           damage == other.damage;
 }
 
-enum ExtensionSlotStateDto { ready, damaged, unavailable }
+enum ExtensionSlotStateDto { ready, damaged, unavailable, newer }
 
 class ExtensionSourcesDto {
   final bool people;

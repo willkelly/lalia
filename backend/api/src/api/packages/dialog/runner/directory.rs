@@ -759,9 +759,12 @@ mod tests {
         let mut pane = Pane {
             view: Some(view()),
             exposure: 7,
-            membership: (0..65).map(|n| person(n).target).collect(),
             ..Default::default()
         };
+        for count in [63, 64, 65] {
+            pane.membership = (0..count).map(|n| person(n).target).collect();
+            assert_eq!(pane.more(), count > 64);
+        }
         pane.replace((0..64).map(person).collect());
         pane.drawn(Ok(vec![]));
         let first = pane.display().unwrap();

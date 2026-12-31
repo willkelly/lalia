@@ -20,6 +20,8 @@ use windows_sys::Win32::Storage::FileSystem::*;
 mod launch;
 mod registration;
 mod security;
+#[cfg(test)]
+mod trial;
 pub(super) use launch::Targets;
 
 /// The API supplies its existing bounded, read-back-checked record store.
@@ -132,6 +134,8 @@ impl Request {
 }
 
 struct Windows {
+    #[cfg(test)]
+    trial: trial::Trial,
     store: Box<dyn Store>,
     _directory: File,
     folder: Folder,
@@ -251,6 +255,8 @@ impl System for Windows {
         self.call("Verify process, thread and token rights", |s| {
             let child = &s.children[&ticket];
             child.verify_security(&creation, profile.sid(), || s.live())?;
+            #[cfg(test)]
+            s.trial.verified(s.children.get_mut(&ticket).unwrap())?;
             Ok(name)
         })
     }
@@ -285,6 +291,8 @@ impl Space {
         let folder = identity(&dir)?;
         let (local, root) = platform::windows_folders()?;
         Ok(Self(Arc::new(Mutex::new(Owner::new(Windows {
+            #[cfg(test)]
+            trial: trial::Trial::default(),
             store,
             folder,
             _directory: dir,
@@ -363,7 +371,11 @@ impl Space {
             output,
             ticket: None,
         };
+        #[cfg(test)]
+        let waiting = Instant::now();
         let mut owner = self.0.lock().unwrap();
+        #[cfg(test)]
+        let acquired = Instant::now();
         request.live()?;
         require(!owner.system().removing)?;
         owner.system_mut().problem = None;
@@ -387,6 +399,8 @@ impl Space {
                 finished: false,
             })
         });
+        #[cfg(test)]
+        owner.system_mut().trial.started(waiting, acquired);
         drop(owner);
         // A failed or late suspended creation may also need an exit wait.
         if resumed.is_err() {
@@ -420,6 +434,8 @@ impl Running {
         if self.finished {
             return Ok(());
         }
+        #[cfg(test)]
+        trial::before_stop(self);
         self.child.stop()?;
         self.child.wait()?;
         let effects = self.child.targets.verify();
