@@ -61,14 +61,11 @@ struct Binding {
     general: Option<AudienceId>,
 }
 
-/// Only the local trial build can name a second invented member. This
-/// allows opening the local trial; reader warnings come from direct Hellos.
-#[cfg(feature = "installed-extensions")]
-pub(super) fn list_trial(network: NetworkId, service: DeviceId) -> Option<&'static str> {
-    let (n, rest) = option_env!("LALIA_LIST_TRIAL")?.split_once(':')?;
-    let (s, devices) = rest.split_once(':')?;
-    (n == hex::encode(network.as_bytes()) && s == hex::encode(service.as_bytes()))
-        .then_some(devices)
+/// The first Hello can go out before SessionRuntime exists. Advertise
+/// lists exactly when the app can give this profile extension controls.
+#[cfg(any(test, feature = "installed-extensions"))]
+fn with_lists(opening: Opening, dir: &Path) -> bool {
+    opening == Opening::App && dir.is_absolute()
 }
 
 /// A later version that changes how a profile is saved first adds a key here,
@@ -464,6 +461,7 @@ const REMAINS: [&str; 3] = ["-wal", "-shm", "-journal"];
 /// A profile held under its writer lock. Inspecting it writes nothing else.
 pub(super) struct Profile {
     dir: PathBuf,
+    opening: Opening,
     writer: Writer,
     saved: Option<Identity>,
     has_roster: bool,
@@ -500,6 +498,10 @@ impl Profile {
 
     pub(super) fn inspect(dir: PathBuf) -> Result<Self, ApiError> {
         Self::inspect_as(dir, Opening::App)
+    }
+
+    pub(super) fn peer(dir: PathBuf) -> Result<Self, ApiError> {
+        Self::inspect_as(dir, Opening::Peer)
     }
 
     fn inspect_as(dir: PathBuf, opening: Opening) -> Result<Self, ApiError> {
@@ -619,6 +621,7 @@ impl Profile {
         let lost = !has_roster && (opened || backup.is_some() || !present && remains || cut);
         let profile = Self {
             dir,
+            opening,
             writer,
             saved,
             has_roster,
@@ -844,6 +847,9 @@ impl Profile {
         let (binding, roster) = join.parse()?;
         id.check_network(binding)?;
         let is_bridge = id.check_offer(binding, &roster, !self.has_roster)?;
+        if is_bridge {
+            self.opening = Opening::Peer;
+        }
         // A bridge waits for its own messages and counts on without a gap.
         let own_after = if self.lost && !is_bridge {
             Some(service_time_ms.ok_or(ApiError::NoServiceTime)?)
@@ -872,7 +878,8 @@ impl Profile {
         offer: Option<Offer>,
         reach: Reach,
     ) -> Result<SessionOpenDto, ApiError> {
-        self.try_open(id, binding, offer, reach, Opening::App)
+        let opening = self.opening;
+        self.try_open(id, binding, offer, reach, opening)
             .map_err(OpenError::into_api)
     }
 
@@ -916,30 +923,25 @@ impl Profile {
         }
         let member = id.member(binding);
         #[cfg(feature = "installed-extensions")]
-        let trial = list_trial(binding.network, binding.service).is_some_and(|devices| {
-            let own = hex::encode(member.signing.verifying_key().as_bytes());
-            devices.split(',').any(|device| device == own)
-        });
+        let eligible = with_lists(opening, &self.dir);
         #[cfg(all(
             any(feature = "desktop-extensions", feature = "highlight-trial"),
             not(feature = "installed-extensions")
         ))]
-        let trial = false;
+        let eligible = id.dev_signer.is_some()
+            && matches!(reach, Reach::Local { .. })
+            && self.dir.is_absolute();
         #[cfg(all(
             any(feature = "highlight-trial", feature = "desktop-extensions"),
             any(target_os = "linux", target_os = "macos", windows)
         ))]
-        let extensions = ((id.dev_signer.is_some() || trial)
-            && matches!(reach, Reach::Local { .. })
-            && self.dir.is_absolute())
-        .then(|| packages::dialog::Controls::new(self.dir.join("extensions")));
-        // The first Hello can go out before SessionRuntime exists. Promise
-        // a list pane only when this session will actually have one.
+        let extensions =
+            eligible.then(|| packages::dialog::Controls::new(self.dir.join("extensions")));
         #[cfg(all(
             feature = "installed-extensions",
             any(target_os = "linux", target_os = "macos", windows)
         ))]
-        let opening = if opening == Opening::App && extensions.is_some() {
+        let opening = if extensions.is_some() {
             Opening::AppWithLists
         } else {
             opening
@@ -1181,6 +1183,19 @@ impl SessionRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_app_with_an_absolute_profile_offers_lists() {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path();
+        assert!(with_lists(Opening::App, dir));
+        assert!(!with_lists(Opening::App, Path::new("relative")));
+        let bridge = Profile::peer(dir.into()).unwrap();
+        assert!(!with_lists(bridge.opening, dir));
+        for keep in [false, true] {
+            assert!(!with_lists(Opening::House { keep }, dir));
+        }
+    }
 
     #[cfg(windows)]
     #[test]

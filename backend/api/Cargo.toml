@@ -22,15 +22,17 @@ convert = ["dep:rustix", "lalia-node/convert"]
 test-support = ["lalia-node/test-support", "windows-films"]
 # Disposable sessions only. The worker has its own workspace.
 highlight-trial = ["test-support", "dep:lalia-highlight-desktop", "lalia-highlight-desktop?/developer"]
-# Passive Linux host. No launcher, worker path or test support.
+# Passive desktop host. No launcher, worker path or test support.
 desktop-extensions = []
-# Linux only. Select the pinned launcher separately from the passive host.
+# Select the pinned launcher separately from the passive host.
 installed-extensions = [
     "desktop-extensions",
     "chrono/clock",
     "dep:lalia-highlight-desktop",
     "lalia-highlight-desktop?/installed",
 ]
+# Only for callers exercising the three disposable signed files.
+extension-fixtures = ["installed-extensions"]
 updates = ["lalia-release/updates"]
 
 [dependencies]

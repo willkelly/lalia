@@ -246,6 +246,8 @@ class ExtensionScreen extends StatelessWidget {
     final pane = dialog.copy?.pane;
     final details = <Widget>[];
     const others = 'Your other extensions keep running.';
+    const unchecked =
+        'This version of Lalia only accepts extensions checked for it.';
     const stays =
         'Removing it clears its permissions. Messages, saved files and shared changes stay. $others';
     String summary;
@@ -298,7 +300,7 @@ class ExtensionScreen extends StatelessWidget {
           if (!page.matches && installed?.name != copy.name)
             'This file can’t replace your copy.'
           else if (page.matches && !page.allowed)
-            'You can only inspect this file.'
+            unchecked
           else if (page.matches) ...[
             'Choices are saved on this device. $others',
             if (installed != null)
@@ -425,7 +427,7 @@ class ExtensionScreen extends StatelessWidget {
                       : null,
               };
         } else {
-          note = 'You can review removal here.';
+          note = '$unchecked You can remove it.';
         }
         details.addAll(_details(context, 'Installed copy', copy));
       case AbsentExtension(:final name):

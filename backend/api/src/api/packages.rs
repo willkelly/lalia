@@ -1,5 +1,4 @@
-//! Local files for the disposable desktop trial. Only a reviewed example
-//! may enter the worker.
+//! Local extension files. Only a reviewed package may enter the worker.
 #[cfg(feature = "highlight-trial")]
 use lalia_highlight_desktop::Worker;
 use lalia_release::package::{self, Package};

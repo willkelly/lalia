@@ -27,7 +27,7 @@ def exercise(worker, pin):
         if digest(Path(shutil.copy(worker, folder))) != pin:
             sys.exit("Worker changed since pinning")
         os.environ["LALIA_BUILD_WORKER_SHA256"] = pin
-        installation.compile_caller(app, passive.build(passive.INSTALLED), source="visible.rs")
+        installation.compile_caller(app, passive.build(passive.FIXTURES), source="visible.rs")
         subprocess.run([app, "enroll"], cwd=folder, check=True)
         with socket.socket(type=socket.SOCK_DGRAM) as a, socket.socket(type=socket.SOCK_DGRAM) as b:
             for s in (a, b):

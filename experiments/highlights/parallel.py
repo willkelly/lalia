@@ -183,16 +183,13 @@ pub static ENDED: std::sync::OnceLock<std::sync::mpsc::Sender<()>> = std::sync::
     installed = installation.library(messages, "lalia_api")
     command = ["rustc", "--edition=2024", "--crate-name=lalia_api", "--crate-type=rlib",
                src / "lib.rs", "-o", output, "-L", installed.parent / "deps"]
-    for feature in ("default", "libfido2", "desktop-extensions", "installed-extensions"):
+    for feature in ("default", "libfido2", "desktop-extensions", "installed-extensions", "extension-fixtures"):
         command.extend(["--cfg", f'feature="{feature}"'])
     for name in ("chrono", "flutter_rust_bridge", "hex", "lalia_node", "lalia_pictures",
                  "lalia_release", "lalia_screen", "minicbor", "ring", "tempfile", "tokio",
                  "tracing", "lalia_highlight_desktop"):
         command.extend(["--extern", f"{name}={installation.library(messages, name)}"])
-    env = os.environ.copy()
-    if commands:
-        env["LALIA_LIST_TRIAL"] = (folder / "trial").read_text()
-    subprocess.run(command, env=env, check=True)
+    subprocess.run(command, check=True)
     return output
 
 

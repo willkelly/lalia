@@ -19,7 +19,7 @@
 
 # Features that are off by default and that a suite turns on.
 # The tests of lalia-screen turn on its invented pictures themselves.
-features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/windows-films", "lalia-voice/opus", "lalia-voice/strong", "lalia-screen/codec", "lalia-screen/drawn", "lalia-api/highlight-trial", "lalia-api/desktop-extensions", "lalia-api/installed-extensions"]
+features = ["*/test-support", "*/convert", "*/bundled-sqlite", "lalia-api/windows-films", "lalia-voice/opus", "lalia-voice/strong", "lalia-screen/codec", "lalia-screen/drawn", "lalia-api/highlight-trial", "lalia-api/desktop-extensions", "lalia-api/installed-extensions", "lalia-api/extension-fixtures"]
 
 # Separate desktop experiment. Keep Wasmtime out of the normal Rust suite.
 [suite.highlights]
@@ -45,7 +45,7 @@ skipped = 0
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 471
+passed = 472
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.

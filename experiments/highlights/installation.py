@@ -134,7 +134,7 @@ def interruptions(folder, app, worker):
 
 
 def check(worker, pin):
-    # The pinned caller gets only the installed feature. Cargo enables
+    # The installed caller also accepts the signed fixtures. Cargo enables
     # test support for API dev targets, so link the ordinary rlib directly.
     with tempfile.TemporaryDirectory(dir=worker.parent) as directory:
         folder = Path(directory)
@@ -147,7 +147,7 @@ def check(worker, pin):
         if digest(folder / "spare") != pin:
             sys.exit("Worker changed since pinning")
         os.environ["LALIA_BUILD_WORKER_SHA256"] = pin
-        compile_caller(app, passive.build(passive.INSTALLED))
+        compile_caller(app, passive.build(passive.FIXTURES))
         for mode in ("drawing", "reducing"):
             if mode == "reducing":
                 # The second publisher also exercises an offline reader.

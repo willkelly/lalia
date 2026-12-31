@@ -1,5 +1,4 @@
-//! The same calls in every app. Only the installed Linux build
-//! can open a panel, in a local founder session or a pinned local trial.
+//! The same calls in every app. Only the installed desktop host can open a panel.
 use super::FileDto;
 
 #[cfg(feature = "installed-extensions")]

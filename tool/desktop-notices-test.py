@@ -25,13 +25,11 @@ class Licenses(unittest.TestCase):
                 self.assertEqual(notices.unlicensed(found), [])
                 places = dict(notices.crate_sources(found, revision))
                 by_name = {p["name"]: p for p in found}
-                self.assertEqual("wasmtime" in by_name, system != "linux")
-                if system != "linux":
-                    self.assertIn("SHA-256", places[notices.crate(by_name["wasmtime"])])
-                    for package in found:
-                        if package["license"] == "Apache-2.0 WITH LLVM-exception":
-                            texts = "".join(map(notices.text_of, notices.texts_of(package)))
-                            self.assertIn("LLVM Exceptions", texts, package["name"])
+                self.assertIn("SHA-256", places[notices.crate(by_name["wasmtime"])])
+                for package in found:
+                    if package["license"] == "Apache-2.0 WITH LLVM-exception":
+                        texts = "".join(map(notices.text_of, notices.texts_of(package)))
+                        self.assertIn("LLVM Exceptions", texts, package["name"])
                 for name in ("chardetng", "encoding_rs", "core_detect", "multiversion_no_op"):
                     package = by_name[name]
                     files = {p.name: p for p in notices.texts_of(package)}
@@ -58,7 +56,8 @@ class Licenses(unittest.TestCase):
         for processor in ("aarch64", "x86_64"):
             tree = notices.output("cargo", "tree", "--locked", "--edges=normal", "--prefix=none", "--format={p}",
                                   f"--target={processor}-apple-darwin", "--no-default-features",
-                                  "--features=bundled-sqlite", "--manifest-path", notices.ROOT / "backend/api/Cargo.toml")
+                                  "--features=bundled-sqlite,installed-extensions",
+                                  "--manifest-path", notices.ROOT / "backend/api/Cargo.toml")
             used = {" ".join(line.split()[:2]) for line in tree.splitlines() if not line.startswith("lalia-")}
             self.assertEqual(used - found, set(), processor)
 

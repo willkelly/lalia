@@ -18,7 +18,7 @@ su - friend -c 'set -e; for one in new old; do
   chmod +x got/$one/lalia-profile
 done'
 
-missing=$(su - friend -c 'cd new/lalia; for f in $(find . -name lalia-app -o -name "*.so*"); do
+missing=$(su - friend -c 'cd new/lalia; for f in $(find . -name lalia-app -o -name lalia-highlight-worker -o -name "*.so*"); do
   ldd $f 2>/dev/null | grep "not found" | sed "s|^|$f |"; done' || true)
 [ -z "$missing" ] || { echo "FAILED: the image lacks libraries"; echo "$missing"; exit 1; }
 

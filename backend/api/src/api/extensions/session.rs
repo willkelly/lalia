@@ -514,7 +514,7 @@ impl Panel {
         })
     }
 
-    /// Only the pinned example can expose controls. A new inspection
+    /// Only a pinned package can expose controls. A new inspection
     /// or closing the panel expires this edit, including during cleanup.
     pub fn settings(&self) -> io::Result<u64> {
         self.review_settings(None)?

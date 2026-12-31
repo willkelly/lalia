@@ -49,15 +49,6 @@ fn main() {
             assert!(answer.answer.refusal.is_none());
             fs::write(path, export_join(id).unwrap().roster_cbor).unwrap();
         }
-        // Only this disposable joined device can open the local trial.
-        fs::write(
-            "trial",
-            format!(
-                "{}:{}:{}",
-                session.network_id_hex, session.service_signer_hex, session.device_id_hex
-            ),
-        )
-        .unwrap();
         let mut chat = [0; 32];
         let mut owner = [0; 32];
         hex::decode_to_slice(channel, &mut chat).unwrap();
@@ -326,13 +317,13 @@ fn main() {
             let other = inspect("other.lalia").unwrap();
             assert!(other.posted_by.is_some() && other.current.is_none());
             let error = panel.confirm(&other).unwrap_err();
-            assert_eq!(error.to_string(), "only the supplied example can run");
+            assert_eq!(error.to_string(), "extension not checked for this build");
             assert!(!slot.exists());
             fs::copy("other.lalia", slot).unwrap();
             let replacement = inspect("other.lalia").unwrap();
             assert_eq!(replacement.current, replacement.incoming);
             let error = panel.confirm(&replacement).unwrap_err();
-            assert_eq!(error.to_string(), "only the supplied example can run");
+            assert_eq!(error.to_string(), "extension not checked for this build");
             // A fresh review matches the pin of the installed copy.
             // The incoming publisher alone disagrees.
             let different = example();

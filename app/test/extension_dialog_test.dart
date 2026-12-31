@@ -784,6 +784,10 @@ void main() {
       );
       expect(find.text(label), can ? findsOneWidget : findsNothing);
       expect(
+        find.textContaining('only accepts extensions checked for it'),
+        !allowed && incoming.matches ? findsOneWidget : findsNothing,
+      );
+      expect(
         find.text('Show installed copy'),
         update ? findsOneWidget : findsNothing,
       );

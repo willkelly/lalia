@@ -35,7 +35,12 @@ case ${CARGO_TARGET_DIR:-target} in
 esac
 # Clang finds its own headers of C++. Those of the other compiler do not suit it.
 export CPLUS_INCLUDE_PATH="$GUIX_ENVIRONMENT/include"
-cargo build --frozen -p lalia-api --profile "$profile"
+worker="$CARGO_TARGET_DIR/$mode/lalia-highlight-worker"
+cargo build --frozen --manifest-path experiments/highlights/Cargo.toml \
+    --bin lalia-highlight-worker --features installed --profile "$profile"
+sum=$(sha256sum "$worker")
+export LALIA_BUILD_WORKER_SHA256=${sum%% *}
+cargo build --frozen -p lalia-api --features installed-extensions --profile "$profile"
 # A program of its own, so that the app starts without PipeWire. The invented
 # screen is for the check at the end.
 LIBCLANG_PATH="$GUIX_ENVIRONMENT/lib" cargo build --frozen -p lalia-screen \
@@ -51,6 +56,6 @@ export LDFLAGS
     sdk build linux "--$mode" --no-pub --no-tree-shake-icons
 )
 bundle=app/build/linux/$arch/$mode/bundle
-cp "$CARGO_TARGET_DIR/$mode/lalia-share" "$bundle/"
+cp "$CARGO_TARGET_DIR/$mode/lalia-share" "$worker" "$bundle/"
 python3 -B tool/share-check.py "$bundle"
 echo "Run $bundle/lalia"

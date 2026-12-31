@@ -8,8 +8,11 @@ mod commands;
 #[cfg(feature = "highlight-trial")]
 mod extension_points;
 pub mod extension_window;
-#[cfg(all(feature = "desktop-extensions", not(target_os = "linux")))]
-compile_error!("The desktop extension host is available only on Linux.");
+#[cfg(all(
+    feature = "desktop-extensions",
+    not(any(target_os = "linux", target_os = "macos", windows))
+))]
+compile_error!("The desktop extension host requires Linux, macOS or Windows.");
 #[cfg(all(feature = "desktop-extensions", feature = "highlight-trial"))]
 compile_error!("Build the disposable trial separately from the desktop host.");
 #[cfg(all(

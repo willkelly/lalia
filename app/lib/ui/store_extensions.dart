@@ -203,7 +203,7 @@ extension SavedExtensions on Store {
       if (current()) dispatch(ExtensionDecision(request, action));
     }
 
-    // A named copy outside the pinned example remains removable.
+    // A named copy without a matching pin remains removable.
     Future<ExtensionFinding> controls(ExtensionCopy expected) async {
       if (!current()) throw ExtensionFailureDto.changed;
       try {

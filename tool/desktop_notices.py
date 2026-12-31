@@ -290,9 +290,9 @@ def crates(system):
     targets = {"linux": ["x86_64-unknown-linux-gnu"], "windows": ["x86_64-pc-windows-msvc"],
                "macos": ["aarch64-apple-darwin", "x86_64-apple-darwin"]}[system]
     # Voice is in the app itself, and sharing a screen has a program of its own.
-    roots = [("backend/api", "bundled-sqlite,mac-films" if films else "bundled-sqlite")]
-    if system != "linux":
-        roots.append(("experiments/highlights", "installed"))
+    api = "bundled-sqlite,installed-extensions"
+    roots = [("backend/api", api + ",mac-films" if films else api),
+             ("experiments/highlights", "installed")]
     if system == "linux" or trial:
         roots.append(("backend/voice", "opus,strong"))
     if system in ("linux", "windows"):
@@ -314,12 +314,11 @@ def crates(system):
             found[package["name"], package["version"]] = package
             # Tools for the build and the tests are not inside the library.
             todo += [d["pkg"] for d in nodes[node]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-    if system != "linux":
-        engine, = [p for p in found.values() if p["name"] == "wasmtime"]
-        for package in found.values():
-            if package["license"] == "Apache-2.0 WITH LLVM-exception" and not any(
-                    re.match(r"(?i)licen[cs]e|copying|unlicense", path.name) for path in texts_of(package)):
-                package["shared_license"] = engine_license(package, engine)
+    engine, = [p for p in found.values() if p["name"] == "wasmtime"]
+    for package in found.values():
+        if package["license"] == "Apache-2.0 WITH LLVM-exception" and not any(
+                re.match(r"(?i)licen[cs]e|copying|unlicense", path.name) for path in texts_of(package)):
+            package["shared_license"] = engine_license(package, engine)
     # Our own crates have no source. A repaired copy in backend/vendor has none either, but is not ours.
     return [package for (name, _), package in sorted(found.items()) if package["source"] or not name.startswith("lalia-")]
 

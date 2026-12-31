@@ -27,7 +27,7 @@ pub(crate) fn mirrored(network: NetworkId, discord: u64) -> AudienceId {
 #[frb(ignore)]
 pub fn found_trial(dir: &str, name: &str) -> Result<(), ApiError> {
     let path = |part: &str| format!("{dir}/{part}");
-    let service = create_profile(path("service"), "Trial service".into(), true)?;
+    let service = Profile::peer(path("service").into())?.create("Trial service".into(), true)?;
     let done = || {
         let join = export_join(service.session_id)?;
         let request = prepare_join(path("person"), name.to_owned(), None, join.clone())?;
@@ -35,7 +35,8 @@ pub fn found_trial(dir: &str, name: &str) -> Result<(), ApiError> {
         let request = prepare_join(path("bridge"), "Discord".to_owned(), None, join)?;
         let bridge = admit_bridge(service.session_id, &request)?;
         for (part, join) in [("person", person), ("bridge", bridge)] {
-            close_session(open_joined_session(path(part), join, true)?.session_id)?;
+            let profile = Profile::peer(path(part).into())?;
+            close_session(profile.join(&join, None, true)?.session_id)?;
         }
         Ok(())
     };
@@ -124,7 +125,7 @@ pub fn prepare_bridge(dir: &str) -> Result<String, ApiError> {
     if trial(dir)? {
         return Err(ApiError::Other(NOT_OURS.into()));
     }
-    let (device, key) = Profile::inspect(format!("{dir}/bridge").into())?.bridge()?;
+    let (device, key) = Profile::peer(format!("{dir}/bridge").into())?.bridge()?;
     Ok(BridgeLine::Bridge(device, key).to_string())
 }
 
@@ -144,7 +145,7 @@ pub fn join_bridge(
     let Some(BridgeLine::Network(network, signer)) = BridgeLine::read(line) else {
         return Err("This is not the whole line that founder.mjs printed.".into());
     };
-    let profile = Profile::inspect(format!("{dir}/bridge").into()).map_err(text)?;
+    let profile = Profile::peer(format!("{dir}/bridge").into()).map_err(text)?;
     if !profile.is_prepared() {
         return Err("Run `lalia-bridge prepare` first.".into());
     }
@@ -369,9 +370,9 @@ impl Mirror {
             let service = sign_in_service().map_err(ApiError::Other)?;
             return Self::open_real(dir, service, false);
         }
-        let profile = Profile::inspect(format!("{dir}/bridge").into())?;
+        let profile = Profile::peer(format!("{dir}/bridge").into())?;
         let events = profile.bridge_key().ok_or(ApiError::ProfileNotJoined)?;
-        let service = Profile::inspect(format!("{dir}/service").into())?;
+        let service = Profile::peer(format!("{dir}/service").into())?;
         let service = service.reopen_alone()?.session_id;
         let bridge = if profile.is_lost() {
             export_join(service).and_then(|join| profile.join(&join, None, true))
@@ -405,7 +406,7 @@ impl Mirror {
         service: ServiceClient,
         local_only: bool,
     ) -> Result<Self, ApiError> {
-        let profile = Profile::inspect(format!("{dir}/bridge").into())?;
+        let profile = Profile::peer(format!("{dir}/bridge").into())?;
         let events = profile.bridge_key().ok_or(ApiError::ProfileNotJoined)?;
         let session = if profile.is_lost() {
             let (network, signer) = profile.network().ok_or(ApiError::ProfileNotJoined)?;

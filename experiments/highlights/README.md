@@ -127,14 +127,15 @@ from `highlight-trial`. The trial renders the separate install, approval,
 start and result screens using the signed `friends` fixture. These are
 text tests with synthetic posts. The app displays no marks.
 
-The separate Linux `installed-extensions` build selects only the
-desktop crate's sealed launcher. Its panel can install `friends` and
-`list` from saved posts and run them together. The two `list` examples
+The [desktop packs](../../doc/desktop-apps.md#extensions) select
+`installed-extensions`, which uses only the pinned launcher. The Linux
+checks also build `extension-fixtures` separately. Its panel can install
+`friends` and `list` from saved posts and run them together. The two `list` examples
 have different publishers. Remove one before installing the other.
 Extensions start off unless you select **Install and turn on**. Check this
 build with `cargo build -p lalia-api --lib --features
 installed-extensions`. API tests enable `test-support`, which this
-build rejects. The ordinary build selects neither extension feature.
+build rejects. The default Cargo build selects neither extension feature.
 
 `installation.py` links two callers with `rustc`. The first saves five
 invented attachments and closes the profile. The second reopens offline

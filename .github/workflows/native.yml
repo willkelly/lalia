@@ -138,7 +138,6 @@ jobs:
         # For all three systems, and before the long build.
         run: python3 tool/desktop-notices-test.py
       - name: Build the installed worker before its library
-        if: matrix.system != 'linux'
         env: &mac-target
           MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
@@ -153,10 +152,8 @@ jobs:
           if [ "${{ matrix.system }}" = macos ]; then
             targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
           fi
-          cargo build --release --locked -p lalia-api --lib --bins $FEATURES $targets
-          if [ "${{ matrix.system }}" != linux ]; then
-            python3 tool/desktop-pack.py --pair-worker
-          fi
+          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,installed-extensions $targets
+          python3 tool/desktop-pack.py --pair-worker
       - name: Build the program that shares a screen
         if: matrix.system == 'linux'
         # Apart from the app, which must start without PipeWire.
@@ -331,7 +328,7 @@ jobs:
         run: python3 tool/desktop-pack.py --build-worker
       - name: Build the Rust library and profile tool
         run: |
-          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,windows-films
+          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,windows-films,installed-extensions
           python3 tool/desktop-pack.py --pair-worker
       - name: Build the player DLL and check all six films with the pinned GStreamer SDK
         env:
@@ -512,7 +509,7 @@ jobs:
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
-          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,mac-films $targets
+          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,mac-films,installed-extensions $targets
           python3 tool/desktop-pack.py --pair-worker
           cargo build --release --locked -p lalia-voice --lib --features opus,strong $targets
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/liblalia_voice.a \

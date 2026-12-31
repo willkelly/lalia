@@ -125,7 +125,7 @@ fn copied(from: &Path, to: &Path, stop: &AtomicBool) -> Result<(), ApiError> {
 }
 
 fn opened(copy: &Path, stop: &AtomicBool) -> Result<String, ApiError> {
-    let profile = Profile::inspect(copy.to_owned())?;
+    let profile = Profile::peer(copy.to_owned())?;
     // The start below says "damaged" to this. Here the person has to hear that
     // the messages can be whole. What else is wrong is said there.
     let steps = lalia_node::unfit_steps(&copy.join(DATABASE));

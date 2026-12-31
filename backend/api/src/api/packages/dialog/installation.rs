@@ -11,13 +11,18 @@ use std::time::{Duration, Instant};
 // SHA-256 of the complete signed file, including the publisher and signature.
 impl Details {
     pub(crate) fn pinned(&self) -> bool {
-        // Disposable desktop fixtures only. No production publisher is trusted.
-        matches!(
-            hex::encode(self.pin).as_str(),
+        let pin = hex::encode(self.pin);
+        #[cfg(feature = "extension-fixtures")]
+        if matches!(
+            pin.as_str(),
             "34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa"
                 | "5793cdf1e9ac657d69a45ddf3d41dfab2329e790fa379a835fb713b79a2c7675"
                 | "8f846ade45f6514267f8bbcde387165d9b2e9bd4061a10716328feee4a31c98b"
-        )
+        ) {
+            return true;
+        }
+        // Trial picnic.lalia, signed with a disposable key. Replace before release.
+        pin == "9d76a10133db30787f12101c2390dec4318d505542cdc2ab2350bbcfdec8cf67"
     }
 }
 
@@ -217,7 +222,7 @@ impl Dialog {
                 let previous = old.map(|details| details.pin);
                 let package = review.details();
                 if package.pin != new.pin || !new.pinned() {
-                    return Err(io::Error::other("only the supplied example can run").into());
+                    return Err(io::Error::other("extension not checked for this build").into());
                 }
                 if self.library.status()?.more {
                     return Err(expired().into());

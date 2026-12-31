@@ -665,7 +665,7 @@ class WindowsDownload(unittest.TestCase):
 
 class Archive(unittest.TestCase):
     def test_worker_moves_only_with_the_matching_build(self):
-        for system, name in [("windows", "lalia-highlight-worker.exe"),
+        for system, name in [("linux", "lalia-highlight-worker"), ("windows", "lalia-highlight-worker.exe"),
                              ("macos", "Contents/Helpers/lalia-highlight-worker")]:
             with self.subTest(system=system), tempfile.TemporaryDirectory() as folder:
                 app = Path(folder, "app")
@@ -685,25 +685,40 @@ class Archive(unittest.TestCase):
                 release = target / "release"
                 release.mkdir(parents=True)
                 shutil.copy(helper, release / helper.name)
-                libraries = ([target / t / "release/liblalia_api.dylib" for t in packing.MAC_TARGETS]
-                             if system == "macos" else [release / "lalia_api.dll"])
+                if system == "macos":
+                    libraries = [target / t / "release/liblalia_api.dylib" for t in packing.MAC_TARGETS]
+                else:
+                    libraries = [release / ("liblalia_api.so" if system == "linux" else "lalia_api.dll")]
+                clean = b"library" + pin.encode("ascii")
                 for library in libraries:
                     library.parent.mkdir(parents=True, exist_ok=True)
-                    library.write_bytes(b"library")
+                    library.write_bytes(clean)
+                for library in libraries:
+                    library.write_bytes(b"wrong worker")
+                    with self.assertRaisesRegex(SystemExit, "no pin"):
+                        packing.worker_pair(target, system, pin, save=True)
+                    for fixture in (b"34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa",
+                                    b"5793cdf1e9ac657d69a45ddf3d41dfab2329e790fa379a835fb713b79a2c7675",
+                                    b"8f846ade45f6514267f8bbcde387165d9b2e9bd4061a10716328feee4a31c98b"):
+                        library.write_bytes(clean + fixture)
+                        with self.assertRaisesRegex(SystemExit, "test fixture"):
+                            packing.worker_pair(target, system, pin, save=True)
+                    library.write_bytes(clean)
                 packing.worker_pair(target, system, pin, save=True)
                 packing.worker_pair(target, system, pin)
                 for library in libraries:
                     library.write_bytes(b"stale")
                     with self.assertRaisesRegex(SystemExit, "different builds"):
                         packing.worker_pair(target, system, pin)
-                    library.write_bytes(b"library")
+                    library.write_bytes(clean)
                 if system == "macos":
                     staged = app / "Contents/Frameworks/liblalia_api.dylib"
                     staged.parent.mkdir()
-                    staged.write_bytes(b"signed")
+                    staged.write_bytes(clean + b"signed")
                     (release / (helper.name + ".embedded")).write_text(f"{pin}\n{packing.digest(staged)}\n")
                 else:
-                    staged = app / "lalia_api.dll"
+                    staged = app / ("lib/liblalia_api.so" if system == "linux" else "lalia_api.dll")
+                    staged.parent.mkdir(exist_ok=True)
                     shutil.copy(libraries[0], staged)
                 packing.worker_pair(target, system, pin, stage=app)
                 staged.write_bytes(b"stale")
@@ -721,7 +736,7 @@ class Archive(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "extra copy"):
                     packing.check_worker(moved, system, pin)
                 extra.unlink()
-                if system == "macos" and os.name != "nt":
+                if system != "windows" and os.name != "nt":
                     helper.chmod(0o644)
                     with self.assertRaisesRegex(SystemExit, "executable bit"):
                         packing.check_worker(moved, system, pin)

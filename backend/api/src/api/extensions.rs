@@ -1,5 +1,5 @@
-//! Local founders and pinned trial devices. The passive host can inspect a saved card
-//! and remove a copy. The installed host can also check the supplied example.
+//! The passive host can inspect a saved card and remove a copy.
+//! The installed host can also run packages checked for this build.
 use super::packages::Review;
 #[cfg(feature = "installed-extensions")]
 use super::packages::dialog::ChangeError;
@@ -425,7 +425,7 @@ impl Panel {
                 available(rt)?;
                 if let Some(incoming) = &proposal.incoming {
                     if !incoming.pinned() {
-                        return Err(io::Error::other("only the supplied example can run").into());
+                        return Err(io::Error::other("extension not checked for this build").into());
                     }
                     if !proposal.offered() {
                         return Err(io::Error::other("different installation or publisher").into());

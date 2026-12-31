@@ -36,6 +36,24 @@ needs PipeWire, 0.3.48 or newer; without it the app works, and sharing says why 
 does not. [`share-check.py`](../tool/share-check.py) starts it with an invented
 screen in every finished app. `tool/linux-build` builds and checks it too.
 
+## Extensions
+
+Save the `.lalia` attachment in chat and choose **Review extension** on
+the file. Check the publisher key and the SHA-256 under **Details** with
+the author. **Install only** leaves it off. Under **Settings → Extensions**
+choose a channel and the access to allow, save, then turn it on.
+Removing an extension clears its permissions and leaves shared entries
+in the channel. On Windows remove extensions before deleting the app.
+
+Each desktop build uses `installed-extensions`. It checks the whole
+signed file against the packages reviewed for this build. The worker
+`lalia-highlight-worker` goes beside `lalia-app` on Linux, beside
+`lalia.exe` with the `.exe` suffix on Windows, and in `Contents/Helpers`
+on Mac. Build and sign the universal Mac worker before compiling either
+library. `desktop-pack.py` checks the worker digest in each library and
+checks the pair again after unpacking. Keep `extension-fixtures` out of
+every pack: it enables the three disposable files used in tests.
+
 GitHub often has no machine with an Apple processor: on 2026-12-23 the build
 got one in 2 of 6 tries, and the check on Intel got its machine in 5 of 6. So
 the app for macOS is built on an Intel one, for both processors, and
