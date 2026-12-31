@@ -1,12 +1,15 @@
-# One-way Discord mirror
+# Discord bridge
 
-## The new bridge, step 2
+The bridge in **v0.0.3** copies Discord messages into Lalia. Sending messages
+back to Discord was added after that release. The sending instructions below
+apply only to newer code.
 
-`doc/design/bridge.md` describes the bridge for the new core, and
-`doc/design/bridge-channels.md` which channels it shows, and to whom. This step
-shows a server live in a throw-away network on this computer, for the owner
-alone. `tool/discord-trial.sh` starts it. For the real network there is
-`tool/discord-bridge.sh`, and IMPORT.md goes through it step by step. `places.py` knows the channels and
+Use [`discord-trial.sh`](../tool/discord-trial.sh) for a throw-away network on
+one computer. For an existing network, see
+[`discord-bridge.sh`](../tool/discord-bridge.sh) and
+[how the service admits the bridge](../cloudflare/README.md#the-discord-bridge).
+
+`places.py` knows the channels and
 threads. `mirror.py` empties the spool of `gateway.py` into `lalia-bridge`,
 which holds the keys and the stores. A message leaves the spool only after
 Lalia has saved it. `test_mirror.py` checks all of it against a made-up
@@ -27,20 +30,39 @@ that begins with `saved FILE` needs no bot and never asks Discord.
 With `files FOLDER` the bridge gives the files in place. A trial without
 Discord only reads them. With Discord it also saves new attachments and
 fills gaps in the dated lists (`live_files.py`, `attachments.py`). Finished
-files and lists stay unchanged. `bridge-import.md` has the rules. `lines`
+files and lists stay unchanged. `lines`
 names each file that was not taken, with the reason.
 
-`lalia-bridge` also holds the founder's key and signs the channels. That is
-only for throw-away networks: whoever holds it can remove people.
+Only in the throw-away network does `lalia-bridge` also hold the founder's
+key. Whoever holds that key can remove people.
 
 The app and the program must come from versions of the core that understand
 each other. If they do not, the app stays "Offline" and shows no message. A
 message shows who wrote it on Discord, and a reply names its original.
 
-**The bridge only reads Discord.** `request` in `rights.py` is its one way
-to Discord's commands. Attachments use a separate GET without credentials
-to `cdn.discordapp.com`. On the live connection it says who it is and that
-it is still there. Tests in `test_gateway.py` refuse everything else.
+**Sending is off by default.** With the bridge stopped, `python3 bridge/mirror.py
+send DIR CHANNEL` enables one mirrored channel by Discord ID. `DIR` is
+the private bridge folder. Check the printed name. Append `off` to disable
+it. The first start with a bot counts messages already in Lalia as old, even
+if their clocks are ahead. After switching on again, edits and deletions of
+previously sent messages resume. Losing the spool disables sending.
+
+`python3 bridge/mirror.py send DIR all` chooses the text of all mirrored
+text, voice, announcement and stage channels, **including private channels**
+the bot can read. Forums, media channels and threads are excluded. A channel
+the bridge creates later sends from its first post. `send DIR CHANNEL off`
+keeps that channel off until you enable it again. `send DIR all off` stops
+all sending, including individual choices, and clears those exceptions.
+
+The bot writes **Name**: text. Mentions never ping anyone. Links get Discord's
+usual previews. For files the bot sends only a count. Replies link to the
+original when possible; otherwise they name its author without quoting the
+message, or say “answering a message in Lalia” if the author is unknown.
+Edits keep the names from the first attempt. A moderator's deletion stands.
+
+Only `sending.write` can post, edit or delete a bot message. `rights.request`
+only reads. Attachments use a separate GET without credentials to
+`cdn.discordapp.com`. The live connection only listens and maintains the session.
 
 | Right of the bot on Discord | |
 |---|---|
@@ -48,7 +70,8 @@ it is still there. Tests in `test_gateway.py` refuse everything else.
 | View Channel | give: only channels with it come to Lalia |
 | Read Message History | give: else old messages are missing, and those from while the bridge was off |
 | Manage Threads | only for private threads to which nobody invited the bot. Discord has no smaller right for that; this one also allows changing threads, which the bridge cannot do |
-| Send Messages, Manage Webhooks, Manage Channels, Manage Messages, Administrator, all others | leave off |
+| Send Messages | only in a chosen channel if sending is enabled |
+| Manage Webhooks, Manage Channels, Manage Messages, Administrator, all others | leave off |
 
 **May the bot read texts?** `python3 bridge/rights.py` asks for the bot's token
 without showing it, sends one question to Discord, and prints two bits and yes
@@ -73,7 +96,7 @@ until there are twice as many.
 **A lost bridge.** If the folder `bridge` still has the key but not its database,
 the bridge reads and writes nothing until another device gave its own messages
 back. If a second copy runs, the one that hears of the other stops. Never copy
-the folder back from a backup: `doc/design/bridge-import.md` says why.
+the folder back from a backup.
 
 The profiles, the spool and the token are in one folder,
 `~/.local/share/discord-trial-lalia`, which only the owner may read. The
@@ -291,24 +314,8 @@ reconnect also refreshes them. Future observations and unsupported names
 generate a warning without including the name or source ID. Message sync
 continues.
 
-`outbound.py` is an offline payload policy only. Neither the collector nor
-the writer sends to Discord. The policy accepts only new native public text
-on an enabled matching source, with a public sender name and no mentions or
-embeds. A webhook would be the Discord author. An exporter must persist an
-attempt before sending, reconcile uncertain results, and suppress its echoes
-on every collector before enabling writes.
-
-### Outbound delivery (Wave 2)
-
-| Event | Sender and collector behavior |
-| --- | --- |
-| Channel enabled | Discover incoming webhooks for that channel. Reuse only a `Lalia` webhook whose `application_id` matches our bot application, or create one. Never edit a user's or another application's webhook. |
-| Before sending | Persist the mapping and attempt. Store webhook tokens only in the sender's private SQLCipher state. Re-fetch a lost token using the bot. Keep tokens and webhook URLs out of logs, public history and spool exports. |
-| Author label | Use `<nick>` (IRC style), reserving two of 80 UTF-16 units for the brackets. For a reserved name or explicit username rejection, use `<lalia>` and prefix the body with the full `<nick> `. Never retry an ambiguous delivery as a name rejection. Keep mentions and embeds disabled and refuse an oversized result without truncating text. |
-| Gateway or history echo | Bind the application ID from the authenticated Gateway READY before ingesting this session. Discard any message with a webhook ID and that application ID, including retired webhooks, on live, forward, backward and reconciliation reads. Count its ID for pagination. Neither the author's display name, an application alone nor another app's webhook is an echo. The home sender also retains its retired IDs for reconciliation. |
-| Edit with incomplete origin | Fetch the exact message via REST before accepting the edit. Only a confirmed Unknown Message or a Gateway delete supplies a tombstone. An intervening newer live event wins. |
-| Webhook deleted | Rediscover or recreate it automatically. Refresh echo suppression before resuming queued sends. Reconcile an uncertain send before retrying. |
-| Permission revoked | Show `Not sent to Discord: bot lacks Manage Webhooks in #channel` for the affected channel. |
+The pilot collector and writer below only read Discord. Sending is part of
+the new bridge above.
 
 ## Running the pilot
 

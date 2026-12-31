@@ -748,6 +748,8 @@ fn only_an_intact_copy_decides_a_damaged_whole_original_on_upgrade() {
                 .is_some()
         );
         assert!(read.winner(a, me, seed_event(7)).unwrap().is_none());
+        // It can still turn out to be protected, so nobody may call it erased.
+        assert!(!read.erased(a, me, seed_event(7)).unwrap());
         assert_eq!(read.unconfirmed(a).unwrap(), 1);
         assert_eq!(
             store
@@ -763,6 +765,7 @@ fn only_an_intact_copy_decides_a_damaged_whole_original_on_upgrade() {
             protected.then_some(target.id())
         );
         assert_eq!(read.record(a, target.id()).unwrap().is_some(), protected);
+        assert_eq!(read.erased(a, me, seed_event(7)).unwrap(), !protected);
         assert_eq!(read.unconfirmed(a).unwrap(), u64::from(protected));
         let other = sibling(&writers, a, 1, 8, 2);
         store.commit_tx_plan(&other.receive(true)).unwrap();
@@ -1505,6 +1508,9 @@ fn lower_protected_version_returns_after_erasing_the_winner() {
         assert_eq!(hits(&store, "peppermint"), 1);
         store.commit_tx_plan(&signed.receive(true)).unwrap();
         assert_eq!(winner(&store), Some(protected.id()));
+        // Only the edit is gone. Its post has the name of an erase and stays.
+        let erased = |device, n| store.sync().unwrap().erased(a, device, seed_event(n));
+        assert!(!erased(d, 1).unwrap() && erased(d, 4).unwrap());
         assert_eq!(store.pending_edits(a).count(), 0);
         assert_eq!(hits(&store, "peppermint"), 0);
         assert_eq!(hits(&store, "post"), 2);

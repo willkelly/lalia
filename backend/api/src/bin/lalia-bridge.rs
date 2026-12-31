@@ -1,9 +1,8 @@
-//! Step 2 of doc/design/bridge.md. The Python side reads Discord and this
-//! program writes Lalia. Nothing about a message is ever printed, except as
-//! the answer to `show`.
+//! The bridge's private pipe. Only `show` and `people` return message text.
 use lalia_api::api::*;
 use lalia_node::origin::Origin;
-use lalia_node::{decode_cbor, encode_cbor};
+use lalia_node::{MessageRef, chat_item_key, decode_cbor, decode_chat_item_key, encode_cbor};
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -53,6 +52,7 @@ bridge, reads one line for each change, and answers each with ok:
                                   shown there: here MESSAGE THREAD|- [line], with
                                   the word line if it shows only one in its place
   put  CHANNEL MESSAGE TEXT ORIGIN REPLY_TO|- old|new
+                                  REPLY_TO is a Discord ID or @ and a Lalia key
                                   line and MESSAGE stand before the ok if there is
                                   only the line that Lalia cannot show the message
   gone CHANNEL MESSAGE
@@ -68,12 +68,20 @@ bridge, reads one line for each change, and answers each with ok:
                                   wait before it: a file cannot be read now, and
                                   nothing is done
   show CHANNEL                    a line per row stands before the ok
+  people CHANNEL SINCE            member posts after this place, oldest first:
+                                  person CHANNEL KEY PLACE NAME TEXT DELETED FILES
+                                  POLL NEWER REPLY_TO|- THREAD|- ANSWERING
+                                  rows CHANNEL comes once when that answer changes
+                                  or the missing channel returns
+  erased CHANNEL KEY [KEY]...     after people: erased KEY for each that its author
+                                  erased for good. If that happens later to one of
+                                  the others, rows CHANNEL comes too
   names                           a line per channel stands before the ok
 
-Two lines come without a question, between two answers: roster, if a newer one
+Other lines come without a question, between two answers: roster, if a newer one
 is here, and start with a word as after later, if the service gave none at the
 start.
-NAME, TEXT and PATH are UTF-8 in hex, and - if empty. ORIGIN is the map of
+NAME, ANSWERING, TEXT and PATH are UTF-8 in hex, and - if empty. ORIGIN is the map of
 doc/design/bridge-origin.md in hex. Any other answer is the
 reason why it stopped. Repeat the unanswered line after a restart.";
 
@@ -120,7 +128,14 @@ fn message(line: &str) -> Result<Option<Mirrored>, String> {
             state: MirroredState::There {
                 text: text(body)?,
                 origin: Box::new(origin(kept)?),
-                reply_to: optional(reply_to)?,
+                reply_to: if let Some(key) = reply_to.strip_prefix('@') {
+                    let key = hex::decode(key).map_err(|_| "bad reply")?;
+                    Some(BridgeTarget::Lalia(
+                        decode_chat_item_key(&key).ok_or("bad reply")?,
+                    ))
+                } else {
+                    optional(reply_to)?.map(BridgeTarget::Discord)
+                },
                 quiet: age == "old",
             },
         },
@@ -303,6 +318,52 @@ fn lines(
     lines
 }
 
+fn person(row: &PersonPost, out: &mut impl Write) -> Result<(), String> {
+    let field = |text: &str| {
+        if text.is_empty() {
+            "-".to_owned()
+        } else {
+            hex::encode(text)
+        }
+    };
+    let reply = match row.reply {
+        None => "-".into(),
+        Some(BridgeTarget::Discord(id)) => id.to_string(),
+        Some(BridgeTarget::Lalia(key)) => format!("@{}", hex::encode(chat_item_key(key))),
+    };
+    writeln!(
+        out,
+        "person {} {} {} {} {} {} {} {} {} {reply} {} {}",
+        row.channel,
+        hex::encode(chat_item_key(row.key)),
+        row.place,
+        field(&row.name),
+        field(&row.text),
+        u8::from(row.deleted),
+        row.files,
+        u8::from(row.poll),
+        u8::from(row.newer),
+        row.thread.map_or_else(|| "-".into(), |id| id.to_string()),
+        field(&row.answering)
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn key(field: &str) -> Result<MessageRef, String> {
+    let bytes = hex::decode(field).map_err(|_| "bad key")?;
+    decode_chat_item_key(&bytes).ok_or_else(|| "bad key".into())
+}
+
+fn erased(mirror: &Mirror, channel: u64, keys: &[MessageRef]) -> Result<Vec<MessageRef>, String> {
+    let mut gone = Vec::new();
+    for &key in keys {
+        if mirror.erased(channel, key)? {
+            gone.push(key);
+        }
+    }
+    Ok(gone)
+}
+
 pub fn serve(
     mirror: &Mirror,
     input: impl BufRead + Send + 'static,
@@ -317,9 +378,12 @@ pub fn serve(
     let (tell, mut news) = tokio::sync::mpsc::unbounded_channel();
     // Nobody listens any more once this has ended.
     mirror.spawn(mirror.watch(move |new| drop(tell.send(new)))?);
+    let mut state = mirror.watch_rows();
+    let mut watching: BTreeMap<_, (_, _, _, _, Vec<MessageRef>)> = BTreeMap::new();
     loop {
         let next = mirror.wait(async {
-            tokio::select! {
+            Some(tokio::select! {
+                Ok(()) = state.changed(), if !watching.is_empty() => return None,
                 // Discord can be quiet for days, and nobody asks anything then.
                 why = mirror.removed() => Err(why),
                 Some(new) = news.recv() => match new {
@@ -329,8 +393,32 @@ pub fn serve(
                 line = lines.recv() => Ok(Ok(line)),
                 // This loop keeps a sender, so there is always a next one.
                 Some(answer) = looked.recv() => Ok(Err(Some(answer))),
-            }
+            })
         });
+        let Some(next) = next else {
+            // A state wake includes our own writes. Ask Python to read again
+            // only when the channel returns or a person's rows change.
+            let mut changed = Vec::new();
+            for (&channel, (since, revision, rows, missing, absent)) in &mut watching {
+                let now = mirror.revision(channel)?;
+                if now != *revision {
+                    *revision = now;
+                    if (*missing && mirror.called(channel)?.is_some())
+                        || mirror.people(channel, *since)? != *rows
+                        || !erased(mirror, channel, absent)?.is_empty()
+                    {
+                        changed.push(channel);
+                    }
+                }
+            }
+            for channel in changed {
+                watching.remove(&channel);
+                writeln!(out, "rows {channel}")
+                    .and_then(|()| out.flush())
+                    .map_err(|e| e.to_string())?;
+            }
+            continue;
+        };
         let line = match next? {
             Ok(None) => return Ok(()),
             Ok(Some(line)) => line.map_err(|e| e.to_string())?,
@@ -353,6 +441,31 @@ pub fn serve(
             // its end, and nobody must be left here with the store.
             if !mirror.back(lines.recv())? {
                 return Ok(());
+            }
+        } else if let Some(fields) = line.strip_prefix("people ") {
+            let (channel, since) = fields.split_once(' ').ok_or("bad people question")?;
+            let (channel, since) = (number(channel)?, number(since)?);
+            let revision = mirror.revision(channel)?;
+            let missing = mirror.called(channel)?.is_none();
+            let rows = mirror.people(channel, since)?;
+            for row in &rows {
+                person(row, out)?;
+            }
+            watching.insert(channel, (since, revision, rows, missing, Vec::new()));
+        } else if let Some(fields) = line.strip_prefix("erased ") {
+            let (channel, keys) = fields.split_once(' ').ok_or("bad erased question")?;
+            let channel = number(channel)?;
+            let mut keys = keys.split(' ').map(key).collect::<Result<Vec<_>, _>>()?;
+            let gone = erased(mirror, channel, &keys)?;
+            for key in &gone {
+                writeln!(out, "erased {}", hex::encode(chat_item_key(*key)))
+                    .map_err(|e| e.to_string())?;
+            }
+            keys.retain(|key| !gone.contains(key));
+            // Without an entry a `rows` has gone out since the last `people`.
+            // It is asked again then.
+            if let Some((.., absent)) = watching.get_mut(&channel) {
+                *absent = keys;
             }
         } else if let Some(count) = line.strip_prefix("channels ") {
             let wishes = (0..number::<usize>(count)?).map(|_| match lines.blocking_recv() {

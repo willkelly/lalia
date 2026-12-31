@@ -52,8 +52,9 @@ mod refusal;
 mod window;
 pub(crate) use bridge::mirrored;
 pub use bridge::{
-    Answered, Left, LookedAt, Mirror, Mirrored, MirroredReply, MirroredRow, MirroredState, News,
-    Wished, admit_bridge, found_trial, join_bridge, prepare_bridge, sign_in_service,
+    Answered, BridgeTarget, Left, LookedAt, Mirror, Mirrored, MirroredReply, MirroredRow,
+    MirroredState, News, PersonPost, Wished, admit_bridge, found_trial, join_bridge,
+    prepare_bridge, sign_in_service,
 };
 pub mod files;
 pub mod search;

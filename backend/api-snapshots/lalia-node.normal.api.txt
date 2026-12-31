@@ -1138,6 +1138,7 @@ pub lalia_node::sync::Node::fn device_id(self: &Self) -> DeviceId
 pub lalia_node::sync::Node::fn device_registered(self: &Self)
 pub lalia_node::sync::Node::fn directory(self: &Self) -> Result<Directory, Ended>
 pub lalia_node::sync::Node::fn ended(self: &Self) -> Option<Ended>
+pub lalia_node::sync::Node::fn erased(self: &Self, a: AudienceId, target: lalia_proto::chat::MessageRef) -> Result<bool>
 pub lalia_node::sync::Node::fn export_roster(self: &Self) -> Result<Vec<u8>, Refusal>
 pub lalia_node::sync::Node::fn files(self: &Self, chats: &[AudienceId]) -> Vec<(FileRow, FileState)>
 pub lalia_node::sync::Node::fn files_asked_for(self: &Self) -> [BTreeSet<(ShareKey, String)>; 2]

@@ -1,15 +1,17 @@
-"""Show a Discord server live in Lalia, as doc/design/bridge.md, step 2.
+"""Show a Discord server live in Lalia, and send in the chosen channels.
 
 The gateway fills the spool, and this module empties it into the Rust driver.
 A row leaves the spool only after Lalia has saved it, so a crash at any point
 repeats rows, and the driver answers a repeated row like a new one.
+In the other direction `sending.py` asks the driver for people's posts.
 """
 
 import asyncio
 from collections import deque
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, ExitStack, suppress
 from datetime import datetime, timedelta, timezone
 import errno
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -129,6 +131,7 @@ class Driver:
         self._quiet = False  # It ended while nobody waited for an answer.
         self._running = None
         self.renewed = lambda: None  # Called when Lalia has a newer roster.
+        self.rows = lambda channel: None
 
     @classmethod
     async def start(cls, *command, tell=lambda what: None, running=None):
@@ -189,7 +192,10 @@ class Driver:
         lines = []
         try:
             while (line := await self.process.stdout.readline()).endswith(b"\n"):
-                if line == b"roster\n":  # These two answer no question.
+                if line.startswith(b"rows "):
+                    self.rows(discord_id(line.decode().split()[1]))
+                    continue
+                if line == b"roster\n":
                     self.renewed()
                     continue
                 if line.startswith(b"start "):
@@ -261,7 +267,7 @@ async def have(places, driver):
         if ask:
             wished[channel] = name, wish, now, again
         else:
-            places.has(channel, name)
+            places.has(channel, name, now)
     while wished:
         for channel, (_, wish, now, _) in wished.items():
             places.wish(channel, wish, now)
@@ -286,8 +292,10 @@ async def have(places, driver):
                 del wished[channel]
                 name, wish = fit(channel)
                 outrun[channel] = name, wish, now, False
-        for channel, (name, *_) in wished.items():
-            places.has(channel, name)
+            else:
+                places.has(channel, wished.pop(channel)[0], now)
+        for channel, (name, wish, *_) in wished.items():
+            places.has(channel, name, wish)
         # Each new turn needs one more rename by a person, so this ends.
         wished = outrun
 
@@ -317,6 +325,7 @@ async def noted(places, driver):
 
 async def deliver(places, changed, driver, wrote=lambda count: None):
     places.wake = changed.set
+    places.sending.wake = changed.set
     while True:
         changed.clear()
         while True:
@@ -354,6 +363,8 @@ async def mirror(places, driver, collect, wrote=lambda count: None, files=None):
     changed = asyncio.Event()
     driver.renewed = lambda: places.heard(roster=True)
     async with asyncio.TaskGroup() as group:
+        if places.sending.driver is not None:
+            group.create_task(places.sending.run())
         group.create_task(deliver(places, changed, driver, wrote))
         group.create_task(collect(changed.set))
         group.create_task(driver.ended())
@@ -467,7 +478,44 @@ class _Terminal:
                 say(text)
 
 
+@contextmanager
+def switch_lock(directory, *, running=False):
+    """The switch excludes a run even at startup. The driver's profile lock
+    still arbitrates between two starts and reports which profile is open.
+    Whoever starts, packs or unpacks an installed bridge (move.py,
+    discord-bridge.sh) holds the directory, so the switch needs both, and a
+    run asks only for what its own starter does not hold."""
+    with ExitStack() as held:
+        for path in (directory / "server",) if running else (directory, directory / "server"):
+            fd = os.open(path, os.O_RDONLY)
+            held.callback(os.close, fd)
+            try:
+                fcntl.flock(fd, (fcntl.LOCK_SH if running else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise MirrorError("Stop the bridge first.") from None
+        yield
+
+
+def send(directory, channel, on):
+    with switch_lock(directory), closing(Places(directory / "spool", private(directory / "server"))) as places:
+        if channel == "all":
+            say("Sending to all mirrored text, voice, announcement and stage channels, "
+                "including private and future channels, except those switched off." if on else
+                "Sending off for all channels, including individual choices. Exceptions cleared.")
+            places.send_all(on)
+            return
+        if not places.can_send(discord_id(channel)):
+            raise MirrorError("Choose a mirrored text, voice, announcement or stage channel by Discord ID.")
+        say(f"{places.name(channel)}: sending to Discord {'on' if on else 'off'}.")
+        places.sending.switch(channel, on)
+
+
 async def run(binary, directory, terminal=None):
+    with switch_lock(directory, running=True):
+        await _run(binary, directory, terminal)
+
+
+async def _run(binary, directory, terminal):
     """directory holds server, token and the profiles of the trial. With a saved
     copy it may have no token: then Discord is asked nothing."""
     guild = discord_id(private(directory / "server"))
@@ -511,6 +559,8 @@ async def run(binary, directory, terminal=None):
                                     running=_Running(directory, terminal))
         try:
             await meet(places, driver)
+            if token is not None:
+                await places.sending.start(driver)
             await mirror(places, driver, collect, wrote, files)
         finally:
             await driver.close()
@@ -633,13 +683,18 @@ def main(args):
                 compare(Path(directory))
             case ["lines", directory]:
                 lines(Path(directory))
+            case ["send", directory, channel]:
+                send(Path(directory), channel, True)
+            case ["send", directory, channel, "off"]:
+                send(Path(directory), channel, False)
             case ["run", binary, directory]:
                 terminal = _Terminal()
                 if not asyncio.run(stoppable(run(binary, Path(directory), terminal))):
                     terminal.tell("Stopped. Nothing is lost: the next start goes on here.")
             case _:
                 sys.exit("usage: mirror.py setup DIR | history DIR | saved DIR FILE | "
-                         "files DIR FOLDER | compare DIR | lines DIR | run DRIVER DIR")
+                         "files DIR FOLDER | compare DIR | lines DIR | send DIR CHANNEL|all [off] | "
+                         "run DRIVER DIR")
     except* (MirrorError, gateway.GatewayError) as errors:
         sys.exit("\n".join(str(error) for error in errors.exceptions))
     except* Exception as errors:

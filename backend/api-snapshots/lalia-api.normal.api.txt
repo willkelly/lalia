@@ -185,6 +185,18 @@
   pub field lalia_api::api::PeerRouteDto.device_hex: String
   pub field lalia_api::api::PeerRouteDto.path: String
   pub field lalia_api::api::PeerRouteDto.status: String
+  pub field lalia_api::api::PersonPost.answering: String
+  pub field lalia_api::api::PersonPost.channel: u64
+  pub field lalia_api::api::PersonPost.deleted: bool
+  pub field lalia_api::api::PersonPost.files: usize
+  pub field lalia_api::api::PersonPost.key: lalia_node::MessageRef
+  pub field lalia_api::api::PersonPost.name: String
+  pub field lalia_api::api::PersonPost.newer: bool
+  pub field lalia_api::api::PersonPost.place: i64
+  pub field lalia_api::api::PersonPost.poll: bool
+  pub field lalia_api::api::PersonPost.reply: Option<BridgeTarget>
+  pub field lalia_api::api::PersonPost.text: String
+  pub field lalia_api::api::PersonPost.thread: Option<u64>
   pub field lalia_api::api::PictureDto.delay_ms: u32
   pub field lalia_api::api::PictureDto.height: u32
   pub field lalia_api::api::PictureDto.motion: Option<MovingPicture>
@@ -680,6 +692,8 @@
   variant lalia_api::api::ApiError::RosterUnavailable
   variant lalia_api::api::ApiError::Unreadable(String)
   variant lalia_api::api::ApiError::Wire(lalia_node::WireError)
+  variant lalia_api::api::BridgeTarget::Discord(u64)
+  variant lalia_api::api::BridgeTarget::Lalia(lalia_node::MessageRef)
   variant lalia_api::api::FeatureDto::Chat
   variant lalia_api::api::FeatureDto::Folders
   variant lalia_api::api::FeatureDto::Notes
@@ -713,7 +727,7 @@
   variant lalia_api::api::MirroredReply::To(i64)
   variant lalia_api::api::MirroredReply::Unavailable
   variant lalia_api::api::MirroredState::Gone
-  variant lalia_api::api::MirroredState::There { text: String, origin: Box<lalia_node::origin::Origin>, reply_to: Option<u64>, quiet: bool }
+  variant lalia_api::api::MirroredState::There { text: String, origin: Box<lalia_node::origin::Origin>, reply_to: Option<BridgeTarget>, quiet: bool }
   variant lalia_api::api::NetworkAskDto::ApproveDevice
   variant lalia_api::api::NetworkAskDto::LetIn
   variant lalia_api::api::NetworkAskDto::MakeAdmin
@@ -919,6 +933,7 @@ impl Clone for lalia_api::api::Answered
 impl Clone for lalia_api::api::AskedDto
 impl Clone for lalia_api::api::AudienceDeviceDto
 impl Clone for lalia_api::api::BodyDto
+impl Clone for lalia_api::api::BridgeTarget
 impl Clone for lalia_api::api::ChannelAskDto
 impl Clone for lalia_api::api::ChannelSignDto
 impl Clone for lalia_api::api::ChannelViewDto
@@ -1072,6 +1087,7 @@ impl Clone for lalia_api::api::voice::VoiceSoundDto
 impl Clone for lalia_api::api::voice::VoiceUnheardDto
 impl Clone for lalia_api::api::voice::VoiceWayDto
 impl Copy for lalia_api::api::AlertLevelDto
+impl Copy for lalia_api::api::BridgeTarget
 impl Copy for lalia_api::api::FeatureDto
 impl Copy for lalia_api::api::FileStateDto
 impl Copy for lalia_api::api::MirroredReply
@@ -1136,6 +1152,7 @@ impl Debug for lalia_api::api::ApiError
 impl Debug for lalia_api::api::AskedDto
 impl Debug for lalia_api::api::AudienceDeviceDto
 impl Debug for lalia_api::api::BodyDto
+impl Debug for lalia_api::api::BridgeTarget
 impl Debug for lalia_api::api::ChannelAskDto
 impl Debug for lalia_api::api::ChannelSignDto
 impl Debug for lalia_api::api::ChannelViewDto
@@ -1169,6 +1186,7 @@ impl Debug for lalia_api::api::NoteBodyDto
 impl Debug for lalia_api::api::NotePieceDto
 impl Debug for lalia_api::api::OutsideDto
 impl Debug for lalia_api::api::PeerRouteDto
+impl Debug for lalia_api::api::PersonPost
 impl Debug for lalia_api::api::PictureDto
 impl Debug for lalia_api::api::PlaceDataDto
 impl Debug for lalia_api::api::PollBodyDto
@@ -1318,6 +1336,7 @@ impl Eq for lalia_api::api::AnswerDto
 impl Eq for lalia_api::api::Answered
 impl Eq for lalia_api::api::ApiError
 impl Eq for lalia_api::api::BodyDto
+impl Eq for lalia_api::api::BridgeTarget
 impl Eq for lalia_api::api::ChannelSignDto
 impl Eq for lalia_api::api::ChatBodyDto
 impl Eq for lalia_api::api::DmLeftDto
@@ -1337,6 +1356,7 @@ impl Eq for lalia_api::api::NoteActDto
 impl Eq for lalia_api::api::NoteBodyDto
 impl Eq for lalia_api::api::NotePieceDto
 impl Eq for lalia_api::api::OutsideDto
+impl Eq for lalia_api::api::PersonPost
 impl Eq for lalia_api::api::PlaceDataDto
 impl Eq for lalia_api::api::PollBodyDto
 impl Eq for lalia_api::api::PollVoteDto
@@ -1975,6 +1995,7 @@ impl PartialEq for lalia_api::api::AnswerDto
 impl PartialEq for lalia_api::api::Answered
 impl PartialEq for lalia_api::api::ApiError
 impl PartialEq for lalia_api::api::BodyDto
+impl PartialEq for lalia_api::api::BridgeTarget
 impl PartialEq for lalia_api::api::ChannelSignDto
 impl PartialEq for lalia_api::api::ChatBodyDto
 impl PartialEq for lalia_api::api::DmLeftDto
@@ -1994,6 +2015,7 @@ impl PartialEq for lalia_api::api::NoteActDto
 impl PartialEq for lalia_api::api::NoteBodyDto
 impl PartialEq for lalia_api::api::NotePieceDto
 impl PartialEq for lalia_api::api::OutsideDto
+impl PartialEq for lalia_api::api::PersonPost
 impl PartialEq for lalia_api::api::PlaceDataDto
 impl PartialEq for lalia_api::api::PollBodyDto
 impl PartialEq for lalia_api::api::PollVoteDto
@@ -2113,6 +2135,7 @@ impl StructuralPartialEq for lalia_api::api::AnswerDto
 impl StructuralPartialEq for lalia_api::api::Answered
 impl StructuralPartialEq for lalia_api::api::ApiError
 impl StructuralPartialEq for lalia_api::api::BodyDto
+impl StructuralPartialEq for lalia_api::api::BridgeTarget
 impl StructuralPartialEq for lalia_api::api::ChannelSignDto
 impl StructuralPartialEq for lalia_api::api::ChatBodyDto
 impl StructuralPartialEq for lalia_api::api::DmLeftDto
@@ -2132,6 +2155,7 @@ impl StructuralPartialEq for lalia_api::api::NoteActDto
 impl StructuralPartialEq for lalia_api::api::NoteBodyDto
 impl StructuralPartialEq for lalia_api::api::NotePieceDto
 impl StructuralPartialEq for lalia_api::api::OutsideDto
+impl StructuralPartialEq for lalia_api::api::PersonPost
 impl StructuralPartialEq for lalia_api::api::PlaceDataDto
 impl StructuralPartialEq for lalia_api::api::PollBodyDto
 impl StructuralPartialEq for lalia_api::api::PollVoteDto
@@ -2276,6 +2300,7 @@ pub const lalia_api::api::Mirror::NAME_BYTES: usize
 pub enum lalia_api::api::AlertLevelDto
 pub enum lalia_api::api::Answered
 pub enum lalia_api::api::ApiError
+pub enum lalia_api::api::BridgeTarget
 pub enum lalia_api::api::FeatureDto
 pub enum lalia_api::api::FileStateDto
 pub enum lalia_api::api::Left
@@ -2460,6 +2485,7 @@ pub lalia_api::api::Mirror::fn channel(self: &Self, channel: u64, name: &str, no
 pub lalia_api::api::Mirror::fn channels(self: &Self, wishes: &[Wished], ended: impl Future) -> Result<Option<Answered>, String>
 pub lalia_api::api::Mirror::fn close(self: Self) -> Result<(), String>
 pub lalia_api::api::Mirror::fn devices(self: &Self) -> Result<Vec<(String, String)>, String>
+pub lalia_api::api::Mirror::fn erased(self: &Self, channel: u64, key: MessageRef) -> Result<bool, String>
 pub lalia_api::api::Mirror::fn first_counted(self: &Self, channel: u64) -> Result<Option<i64>, String>
 pub lalia_api::api::Mirror::fn kept(self: &Self, channel: u64) -> Result<Vec<(u64, Option<u64>, bool)>, String>
 pub lalia_api::api::Mirror::fn look_at_files(self: &Self, channel: u64, message: u64, saved: Vec<(u64, PathBuf)>) -> Result<impl Future<Output = Option<LookedAt>> + Send + use<>, String>
@@ -2469,7 +2495,9 @@ pub lalia_api::api::Mirror::fn name_files(self: &Self, channel: u64, message: u6
 pub lalia_api::api::Mirror::fn names(self: &Self) -> Result<Vec<String>, String>
 pub lalia_api::api::Mirror::fn open(dir: &str) -> Result<Self, ApiError>
 pub lalia_api::api::Mirror::fn open_real(dir: &str, service: ServiceClient, local_only: bool) -> Result<Self, ApiError>
+pub lalia_api::api::Mirror::fn people(self: &Self, channel: u64, since: i64) -> Result<Vec<PersonPost>, String>
 pub lalia_api::api::Mirror::fn removed(self: &Self) -> impl Future<Output = String> + '_
+pub lalia_api::api::Mirror::fn revision(self: &Self, channel: u64) -> Result<TimelineToken, String>
 pub lalia_api::api::Mirror::fn rows(self: &Self, channel: u64) -> Result<Vec<MirroredRow>, String>
 pub lalia_api::api::Mirror::fn session_id(self: &Self) -> u64
 pub lalia_api::api::Mirror::fn spawn(self: &Self, work: impl Future<Output = ()> + Send + 'static)
@@ -2477,6 +2505,7 @@ pub lalia_api::api::Mirror::fn store(self: &Self) -> Result<([u8; 16], u64), Str
 pub lalia_api::api::Mirror::fn unasked(self: &Self) -> Option<&str>
 pub lalia_api::api::Mirror::fn wait<T>(self: &Self, next: impl Future<Output = T>) -> T
 pub lalia_api::api::Mirror::fn watch<T: FnMut(News) + Send + 'static>(self: &Self, tell: T) -> Result<impl Future<Output = ()> + Send + use<T>, String>
+pub lalia_api::api::Mirror::fn watch_rows(self: &Self) -> tokio::sync::watch::Receiver<u64>
 pub lalia_api::api::Mirror::fn write(self: &Self, m: &Mirrored, now_ms: i64) -> Result<bool, String>
 pub lalia_api::api::Mirror::fn write_page(self: &Self, all: &[Mirrored], now_ms: i64) -> Result<Vec<u64>, String>
 pub lalia_api::api::MovingPicture::fn next(self: &Self) -> Option<PictureDto>
@@ -2522,6 +2551,7 @@ pub struct lalia_api::api::NoteBodyDto
 pub struct lalia_api::api::NotePieceDto
 pub struct lalia_api::api::OutsideDto
 pub struct lalia_api::api::PeerRouteDto
+pub struct lalia_api::api::PersonPost
 pub struct lalia_api::api::PictureDto
 pub struct lalia_api::api::PollBodyDto
 pub struct lalia_api::api::PollVoteDto
@@ -2616,6 +2646,7 @@ pub struct lalia_api::api::voice::VoicePlaceDto
 pub type lalia_api::api::LookedAt = Vec<(u64, Result<(lalia_node::sync::files::LeftFiles, lalia_node::origin::FileCopy), &'static str>)>
 pub use lalia_api::api::Answered (= bridge::Answered)
 pub use lalia_api::api::ApiError (= crate::error::ApiError)
+pub use lalia_api::api::BridgeTarget (= bridge::BridgeTarget)
 pub use lalia_api::api::Left (= bridge::Left)
 pub use lalia_api::api::LookedAt (= bridge::LookedAt)
 pub use lalia_api::api::Mirror (= bridge::Mirror)
@@ -2624,6 +2655,7 @@ pub use lalia_api::api::MirroredReply (= bridge::MirroredReply)
 pub use lalia_api::api::MirroredRow (= bridge::MirroredRow)
 pub use lalia_api::api::MirroredState (= bridge::MirroredState)
 pub use lalia_api::api::News (= bridge::News)
+pub use lalia_api::api::PersonPost (= bridge::PersonPost)
 pub use lalia_api::api::Wished (= bridge::Wished)
 pub use lalia_api::api::admit_bridge (= bridge::admit_bridge)
 pub use lalia_api::api::found_trial (= bridge::found_trial)

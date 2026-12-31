@@ -1,8 +1,8 @@
-# The service at auth.wilk.dev
+# Sign-in service
 
-It decides who may join the network, signs the roster, and tells the relays
-which devices are in it. States, refusals and attacks are tables in
-doc/design/membership.md, section 2.
+The service uses Discord for sign-in. It decides who may join the network,
+signs the roster and tells the relays which devices are in it. Signing in
+doesn't require the [Discord bridge](../bridge/README.md).
 
 | File | |
 |---|---|
@@ -77,8 +77,8 @@ If one stops, it says what is live now and what to do.
 
 Is the Discord secret gone, make a new one in Discord's developer portal
 (OAuth2, Reset Secret), save it with `pass insert lalia/discord-client-secret`,
-and add `--discord-secret-from-pass` to step 3. Discord must have
-`https://auth.wilk.dev/api/auth/callback/discord` as a redirect.
+and add `--discord-secret-from-pass` to step 3. Register the service's HTTPS
+origin followed by `/api/auth/callback/discord` as the redirect in Discord.
 
 The keys never lie in a file of their own, except for the moment of the first
 upload: then they are in the user's runtime folder, readable only by that user.
@@ -103,8 +103,8 @@ repeated. Nothing is deployed.
 
 ## The Discord bridge
 
-Only the keys let it in, and only one ever
-(bridge-service.md). In this folder:
+Only the network keys can admit a bridge. The network allows just one.
+In this folder:
 
 1. `node founder.mjs --bridge LINE` lets in the bridge whose program printed
    LINE, and prints the answer for it. Both hold public values only. Repeated,

@@ -1,69 +1,90 @@
 # Lalia
 
-Lalia is a chat app for a circle of friends. The apps talk to each other
-directly, without a server that reads along. Messages are encrypted from device
-to device and signed by the device that wrote them. Every device keeps its own
-copy, and devices that were offline get what they missed from the others.
+Lalia is a desktop chat app for a circle of friends. Your device keeps your
+chat history and can catch up with other devices after time offline. Devices
+connect directly when they can and use relays when they need to. Each device
+signs the messages it sends. Messages are encrypted between devices, so a
+relay can't read them.
 
-It is written in Rust (network, storage, encryption, with
-[iroh](https://github.com/n0-computer/iroh)) and Flutter (the app), and is meant
-for Linux, Windows and macOS first.
+It runs on Linux, Windows and macOS, and is written in Rust (network, storage,
+encryption, with [iroh](https://github.com/n0-computer/iroh)) and Flutter (the
+app).
+
+## What's in v0.0.3
+
+- **Chat** in channels and private chats: replies, reactions, mentions, editing,
+  deleting, Markdown, syntax highlighting, pictures and GIFs.
+- **Files and folders**: send a file from its original location or share a
+  folder for others to browse and follow.
+- **Voice** with noise suppression, and sharing a window or the whole screen.
+- **Watch films together** in sync. Each viewer can choose from the available
+  audio tracks and subtitles.
+- **Themes and layouts** you can save as files and post in chat for friends
+  to try.
+- **[Extensions](doc/extensions.md)**: small signed programs that somebody
+  posts in a chat, such as a shared list. They run in a sandbox without access
+  to files or the network.
+- **[Discord bridge](bridge/README.md)** for friends who haven't moved yet. It
+  copies a server's channels into Lalia and, in the code after the `v0.0.3`
+  tag, can send text back. Everyone in the Lalia network can read the
+  mirrored channels, even private ones the bot can read.
 
 ## This is an early version
 
-- Things change without notice, also the network format and the stored data.
-  Don't keep anything in it that you can't lose.
-- It has not had an independent security review.
-- What works now: channels and private chats with text, replies, reactions,
-  editing and deleting. The app has no screen yet for making or joining a
-  network; a small command does that (below).
-- Voice works on Linux, in an app that is built with the parts for sound (below).
-- Files, shared notes and watching together existed in the
-  [first version](doc/first-network.md) and are being rebuilt.
-- There are no releases to download, and we can't promise support.
+There's no public app download for v0.0.3. To try it without an account,
+build the Linux app below and [open two windows](#try-it-with-two-windows).
+For normal sign-in, each network needs a separate
+[service](cloudflare/README.md) that decides who can join. It uses Discord
+for sign-in. The message bridge is optional.
+
+Lalia hasn't had an independent security review. Changes to the network
+protocol or stored data may break compatibility. Keep a separate copy of
+anything you can't afford to lose.
 
 ## Build it
 
-You need Flutter 3.41.4, Rust 1.98.1 and a C compiler. On Linux also clang,
-CMake, Ninja, pkg-config and the GTK 3 development files; on Windows Visual
-Studio with C++; on macOS Xcode.
+This builds a Linux x86-64 app for the two-window trial. It leaves out voice
+calls, screen sharing, the film player, extensions and FIDO2 security keys.
+For the full Linux, Windows and macOS builds, see [Desktop apps](doc/desktop-apps.md).
+
+Start in the root of a fresh checkout of the `v0.0.3` tag. Use Bash with
+Rust 1.98.1 (including Cargo) and Flutter 3.41.4 on your path. On Ubuntu
+22.04 you also need the usual C and C++ build tools, `clang`, `cmake`,
+`ninja-build`, `pkg-config` and `libgtk-3-dev`. Leave `CARGO_TARGET_DIR`
+unset so the commands below can find the binaries.
 
     cargo build --release --locked -p lalia-api --lib --bins \
       --no-default-features --features bundled-sqlite
     cd app
     flutter pub get --enforce-lockfile
     LALIA_MEDIA=OFF flutter build linux --release --no-tree-shake-icons
-
-Use `windows` or `macos` in place of `linux`. For macOS build the library for both
-processors first, as [the workflow](.github/workflows/native.yml) does. It is the
-exact recipe for all three systems and starts only by hand. What each app needs
-is in [Desktop apps](doc/desktop-apps.md).
-
-`LALIA_MEDIA=OFF` leaves out calls, screen sharing and the video player. They need
-more libraries, which `desktop.scm` lists.
-`--no-default-features` leaves out security keys, which need libfido2.
+    cd ..
 
 ## Try it with two windows
 
-`lalia-profile` makes profiles while the app is closed. Each file below is one
-line of text and holds no secret key.
+Stay in the same terminal on your Linux desktop. These commands create a
+private folder under your home directory, start a new network and join a
+second profile to it. Run them once, before opening the windows.
 
+    trial=$(mktemp -d "$HOME/lalia-demo.XXXXXXXX")
     tool=target/release/lalia-profile
-    $tool create ~/lalia-anna Anna > network.txt
-    $tool prepare ~/lalia-ben Ben @network.txt > request.txt
-    $tool admit ~/lalia-anna @request.txt > join.txt
-    $tool join ~/lalia-ben @join.txt
+    $tool create "$trial/one" One > "$trial/network.txt"
+    $tool prepare "$trial/two" Two @"$trial/network.txt" > "$trial/request.txt"
+    $tool admit "$trial/one" @"$trial/request.txt" > "$trial/join.txt"
+    $tool join "$trial/two" @"$trial/join.txt"
 
-Then start the app once for each. These settings keep both on this computer:
+Open one window per profile. The two copies connect on this computer
+without using relays. Ports 47811 and 47812 must be free.
 
     app=app/build/linux/x64/release/bundle/lalia
     export LALIA_V2_LOCAL_ONLY=1
-    LALIA_V2_PROFILE=~/lalia-anna LALIA_V2_PORT=47811 LALIA_V2_PEER_PORTS=47812 $app &
-    LALIA_V2_PROFILE=~/lalia-ben LALIA_V2_PORT=47812 LALIA_V2_PEER_PORTS=47811 $app &
+    LALIA_V2_PROFILE="$trial/one" LALIA_V2_PORT=47811 LALIA_V2_PEER_PORTS=47812 $app &
+    LALIA_V2_PROFILE="$trial/two" LALIA_V2_PORT=47812 LALIA_V2_PEER_PORTS=47811 $app &
 
-Without them the app also uses relays on the Internet to reach other devices.
-[`tool/two-copies.py`](tool/two-copies.py) does all of this by itself and checks
-that messages arrive and survive a restart.
+Send a message in one window and reply in the other. Close both windows,
+then repeat just the last block in the same terminal. Both messages should
+still be there. The profiles and their keys stay in `$trial` until you
+delete that folder.
 
 ## Work on it
 

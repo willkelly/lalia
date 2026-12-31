@@ -35,7 +35,7 @@ from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
 
 if __package__:
-    from . import files as files_module, gateway, inbox, mirror, places as places_module
+    from . import files as files_module, gateway, inbox, mirror, places as places_module, sending
     from .channels import fitted, shown_name, snowflake
     from .places import Places
     from .saved import Alone, Saved
@@ -48,6 +48,7 @@ else:
     import inbox
     import mirror
     import places as places_module
+    import sending
     from channels import fitted, shown_name, snowflake
     from places import Places
     from saved import Alone, Saved
@@ -63,6 +64,8 @@ DAY_ONE = datetime(2026, 1, 1, tzinfo=timezone.utc)
 CATEGORY, FORUM, THREADS, PRIVATE_THREAD = 4, 15, {11, 12}, 12
 AFTER = int(snowflake(time.time_ns() // 1_000_000 - 24 * 3600 * 1000))
 MS = 1 << 22
+SEND_FAULTS = ("before", "lost", "later page", "no history", "duplicates", "echo", "settled",
+               "bad receipt", 400, 403, 429, 503)
 PATIENCE = float(os.environ.get("PATIENCE", 60))  # Seconds until a wrong picture counts as final. Only a failure waits.
 
 
@@ -442,6 +445,43 @@ class Discord:
         self.told = self.told and status != 200
         return status, {"Date": date}, json.dumps(body).encode()
 
+    def bot(self, method, path, data):
+        """Discord stores the message, drops the nonce from history, and
+        may deliver the live echo before the HTTP client sees the answer."""
+        _, api, version, channels, place, messages, *target = path.split("/")
+        assert (api, version, channels, messages) == ("api", "v10", "channels", "messages")
+        assert place in self.places and self.places[place]["type"] in (0, 2, 5, 13)
+        assert not self.closed(place) and "gone" not in self.places[place]
+        if method == "DELETE":
+            mid, = target
+            if mid not in self.messages:
+                return 404, {"code": 10008}
+            self.delete(mid)
+            return 204, {}
+        assert data["allowed_mentions"] == {"parse": [], "replied_user": False}
+        assert "flags" not in data
+        if method == "POST":
+            assert not target and data["enforce_nonce"] and len(data["nonce"]) <= 25
+            ref = data.get("message_reference")
+            if ref:
+                assert ref["fail_if_not_exists"]
+                if ref["message_id"] not in self.messages:
+                    return 400, {"code": 50035, "errors": {"message_reference": {}}}
+            mid = self.new_id()
+            self.where[mid] = place
+            self.messages[mid] = dict(self.raw(mid, "plain", ""), author={"id": "42", "bot": True})
+            if ref:
+                self.messages[mid]["message_reference"] = ref
+        else:
+            assert method == "PATCH" and "message_reference" not in data
+            mid, = target
+            if mid not in self.messages:
+                return 404, {"code": 10008}
+        message = self.messages[mid]
+        assert message["channel_id"] == place
+        message["content"] = data["content"].replace("\r\n", "\n").replace("\r", "\n").strip()
+        return 200, dict(message, nonce=data.get("nonce"))
+
     def answer(self, path):
         url = urlsplit(path)
         query = {key: value for key, (value,) in parse_qs(url.query).items()}
@@ -703,6 +743,7 @@ class Connection:
                 return
             if frame["op"] == 2:
                 discord.log = [dispatch(1, "READY", {
+                    "user": {"id": "42"},
                     "application": {"id": "41"}, "session_id": "s",
                     "resume_gateway_url": "wss://gateway-a.discord.gg/"})]
                 missed = discord.log
@@ -1162,12 +1203,724 @@ class Mirror(unittest.TestCase):
             discord.glances.clear()
             discord.see(True)
             asyncio.run(self.session(None, discord, home, [self.leave_out, self.refuse]))
+            # Keep the same Discord and the notes across both directions.
+            fault = tc.draw(gs.sampled_from(SEND_FAULTS))
+            edits = tc.draw(gs.lists(gs.sampled_from(("write", "reply", "thread", "files", "rename",
+                                                      "edit", "delete", "erase", "off", "store", "moderator",
+                                                      "notes")), max_size=8))
+            asyncio.run(self.from_people(home, discord, fault, edits))
+            asyncio.run(self.all_channels(tc.draw(gs.sampled_from((0, 2, 5, 13))),
+                                          tc.draw(gs.sampled_from(("before", "running", "stop"))),
+                                          tc.draw(gs.booleans()), tc.draw(gs.booleans())))
 
     def test_lalia_shows_what_discord_holds(self):
         self.reached = set()
         self.history()
         self.assertEqual(self.reached, {
             "left out", "refused", "notes", "store", "counted", "deleted", "missing"}, "not drawn")
+
+    def test_sending_survives_each_break_and_follows_only_the_chosen_channel(self):
+        for fault in SEND_FAULTS:
+            with self.subTest(fault=fault), TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
+                asyncio.run(self.from_people(Path(home), Discord(), fault, [
+                    "rename", "store", "moderator", "off", "edit", "delete",
+                    "write", "thread", "files", "reply", "erase", "reply", "notes"]))
+
+    def test_all_channels_keep_the_first_post_and_the_exception_across_a_break(self):
+        for kind in (0, 2, 5, 13):
+            for when in ("before", "running", "stop"):
+                with self.subTest(kind=kind, when=when):
+                    asyncio.run(self.all_channels(kind, when, kind == 2, when == "stop"))
+
+    async def all_channels(self, kind, when, private, crash):
+        """A person writes as soon as Lalia makes the channel, before has().
+        On a crash the next called question finds that it was made."""
+        discord = Discord()
+        names = {}
+        posts = {}
+        sent = asyncio.Event()
+
+        class Driver:
+            name_room = 128
+
+            async def ask(inner, question, *why):
+                word, channel, *rest = question.split()
+                if word == "called":
+                    return ["name " + names[channel]] if channel in names else []
+                if word == "channels":
+                    for line in question.splitlines()[1:]:
+                        channel, name, prior = line.split()
+                        self.assertEqual(prior, "-")
+                        names[channel] = name
+                        posts[channel] = f"person {channel} {'ab' * 48} 1 41 6669727374 0 0 0 0 - - -"
+                    return []
+                self.assertEqual(word, "people")
+                self.assertEqual(channel, "3", "sending in a forum or a channel switched off")
+                return [posts[channel]] if int(rest[0]) < 1 else []
+
+        async def request(operation, *args):
+            if operation is gateway.rights.request:
+                return *discord.answer(*args), 0
+            entry, source, mid, body, nonce, reply = args
+            self.assertEqual((entry.channel, source, mid), ("3", "3", None))
+            return *discord.bot("POST", "/api/v10/channels/3/messages", {
+                "content": body, "nonce": nonce, "enforce_nonce": True,
+                "allowed_mentions": {"parse": [], "replied_user": False}}), 0
+
+        def list_place(channel):
+            places.listed([discord.known(discord.places[channel])], [])
+            places.allowed(channel, discord.answered())
+
+        def open_spool():
+            places = Places(directory, "1")
+            places.begin(discord.answered())
+            places.sending.ready("42")
+            places.sending.connect(request)
+            places.sending.wake = sent.set
+            return places
+
+        driver = Driver()
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            directory = Path(tmp) / "spool"
+            with closing(open_spool()) as places:
+                list_place(CHANNEL)
+                await mirror.have(places, driver)
+                places.send_all(True)
+                places.sending.switch(CHANNEL, False)
+                if when == "stop":
+                    await places.sending.start(driver)
+            if when != "running":
+                discord.open("3", kind, "fresh", private=private)
+            with closing(open_spool()) as places:
+                self.assertTrue(places.sending.all_on())
+                places.send_all(True)
+                self.assertFalse(list(places._db.execute("SELECT channel FROM sending")),
+                                 "a restart forgot the individual off")
+                await places.sending.start(driver)
+                async with patiently(self), asyncio.TaskGroup() as group:
+                    task = group.create_task(places.sending.run())
+                    if when == "running":
+                        discord.open("3", kind, "fresh", private=private)
+                        places.sending.allowed("3")
+                    discord.open("4", FORUM, "forum")
+                    list_place("3")
+                    list_place("4")
+                    if crash:
+                        places._db.execute("""CREATE TEMP TRIGGER broken BEFORE INSERT ON sending
+                            BEGIN SELECT raise(ABORT, 'lost power'); END""")
+                        with self.assertRaisesRegex(sqlite3.IntegrityError, "lost power"):
+                            await mirror.have(places, driver)
+                        self.assertFalse(places.home("3")[1], "made survived without its sending entry")
+                    else:
+                        await mirror.have(places, driver)
+                        self.assertEqual(list(places._db.execute("SELECT * FROM sending")),
+                                         [("3", 0, 0)], "a new channel would lose its first post")
+                        if when != "running":
+                            places.sending.allowed("3")
+                        await sent.wait()
+                    task.cancel()
+            with closing(open_spool()) as places:
+                await mirror.have(places, driver)
+                self.assertEqual(list(places._db.execute("SELECT * FROM sending")), [("3", 0, 0)])
+                await places.sending.start(driver)
+                self.assertEqual(set(places.sending.channels), {"3"})
+                await places.sending.channels["3"].send()
+                self.assertEqual([(m["channel_id"], m["content"]) for m in discord.messages.values()],
+                                 [("3", "**A**: first")])
+
+    def test_all_on_a_lost_spool_does_not_publish_an_old_channel(self):
+        async def check(places):
+            discord = Discord()
+            places.begin(discord.answered())
+            places.listed([discord.known(discord.places[CHANNEL])], [])
+            places.allowed(CHANNEL, discord.answered())
+            notes = places.sending
+            places.send_all(True)
+            notes.ready("42")
+            rows = [f"person 2 {'ab' * 48} {2**60} 41 6f6c64 0 0 0 0 - - -"]
+            read, sent = asyncio.Event(), asyncio.Event()
+
+            class Driver:
+                name_room = 128
+
+                async def ask(inner, text, *why):
+                    if text == "called 2":
+                        return ["name 67656e6572616c"]
+                    self.assertTrue(text.startswith("people 2 "))
+                    read.set()
+                    return list(rows)
+
+            async def request(operation, *args):
+                if operation is gateway.rights.request:
+                    return *discord.answer(*args), 0
+                entry, channel, mid, body, nonce, reply = args
+                answer = discord.bot("POST", f"/api/v10/channels/{channel}/messages", {
+                    "content": body, "nonce": nonce, "enforce_nonce": True,
+                    "allowed_mentions": {"parse": [], "replied_user": False}})
+                if body == "**A**: new":
+                    sent.set()
+                return *answer, 0
+
+            driver = Driver()
+            notes.connect(request)
+            await notes.start(driver)
+            async with patiently(self), asyncio.TaskGroup() as group:
+                task = group.create_task(notes.run())
+                await mirror.have(places, driver)
+                notes.allowed(CHANNEL)
+                await read.wait()
+                rows.append(f"person 2 {'cd' * 48} {2**60 + 1} 41 6e6577 0 0 0 0 - - -")
+                driver.rows(CHANNEL)
+                await sent.wait()
+                task.cancel()
+            self.assertEqual([m["content"] for m in discord.messages.values()], ["**A**: new"])
+
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            with closing(Places(Path(tmp) / "spool", "1")) as places:
+                asyncio.run(check(places))
+
+    def test_all_follows_a_private_voice_channel_until_hidden_or_deleted(self):
+        async def check(home):
+            discord = Discord()
+            pauses, receipts = asyncio.Queue(), asyncio.Queue()
+            rows = {CHANNEL: [], "3": []}
+
+            def tell(text):
+                if text.startswith("Sending "):
+                    pauses.put_nowait(text)
+
+            class Spool(Places):
+                def written(inner):
+                    super().written()
+                    for channel, key in inner._db.execute("SELECT channel, key FROM sent WHERE state = 'there'"):
+                        if key in pending:
+                            pending.remove(key)
+                            receipts.put_nowait(channel)
+
+            class Driver(mirror.Driver):
+                async def ask(inner, text, *why):
+                    answer = await super().ask(text, *why)
+                    if text.startswith("people "):
+                        return answer + rows[text.split()[1]]
+                    return answer
+
+            def write(token, entry, source, mid, body, nonce, reply):
+                self.assertEqual(entry.channel, source)
+                self.assertIsNone(mid)
+                with discord.world:
+                    status, data = discord.bot("POST", f"/api/v10/channels/{source}/messages", {
+                        "content": body, "nonce": nonce, "enforce_nonce": True,
+                        "allowed_mentions": {"parse": [], "replied_user": False}})
+                return status, {}, json.dumps(data).encode()
+
+            pending = set()
+
+            def post(channel, n):
+                key = f"{n:096x}"
+                pending.add(key)
+                rows[channel].append(f"person {channel} {key} {n} 41 3{n} 0 0 0 0 - - -")
+                driver.rows(channel)
+
+            async def collect(notify):
+                rest = gateway._Rest("fake", discord.request, discord.sleep, write=write)
+                client = gateway._Gateway("fake", "1", {}, rest, discord.connect, discord.sleep,
+                                          places=places)
+                await gateway._run(client, places, notify)
+
+            driver = await Driver.start(BINARIES[0], "run", home)
+            try:
+                with closing(Spool(home / "spool", "1", tell=tell)) as places:
+                    await mirror.meet(places, driver)
+                    places.send_all(True)
+                    await places.sending.start(driver)
+                    async with patiently(self, lambda: pending), asyncio.TaskGroup() as group:
+                        task = group.create_task(mirror.mirror(places, driver, collect))
+                        post(CHANNEL, 1)
+                        self.assertEqual(await receipts.get(), CHANNEL)
+                        discord.open("3", 2, "voice", private=True)
+                        post("3", 2)
+                        self.assertEqual(await receipts.get(), "3")
+                        pause = "Sending to voice paused. Check the bot's rights."
+                        discord.hide("3", True)
+                        self.assertEqual(await pauses.get(), pause)
+                        post("3", 3)
+                        post(CHANNEL, 4)
+                        self.assertEqual(await receipts.get(), CHANNEL)
+                        discord.hide("3", False)
+                        self.assertEqual(await receipts.get(), "3")
+                        discord.remove("3")
+                        self.assertEqual(await pauses.get(), pause)
+                        post("3", 5)
+                        post(CHANNEL, 6)
+                        self.assertEqual(await receipts.get(), CHANNEL)
+                        self.assertTrue(pauses.empty())
+                        self.assertEqual([m["content"] for m in discord.messages.values()],
+                                         [f"**A**: {n}" for n in (1, 2, 4, 3, 6)])
+                        self.assertEqual(set(places.sending.channels), {"2", "3"})
+                        task.cancel()
+            finally:
+                await driver.close()
+
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            network(Path(tmp))
+            asyncio.run(check(Path(tmp)))
+
+    def test_a_live_echo_settles_before_the_next_reply_even_if_the_send_is_waiting(self):
+        async def check(places):
+            discord = Discord()
+            places.begin(discord.answered())
+            places.listed([discord.known(discord.places[CHANNEL])], [])
+            places.allowed(CHANNEL, discord.answered())
+            places.has(CHANNEL, "general")
+            places.sending.switch(CHANNEL, True)
+            key = "43" * 48
+            discord.sent += 3000
+            paused, answered = asyncio.Event(), asyncio.Event()
+            places.sending.tell = lambda text: paused.set()
+            sent, reply = [], []
+            release = threading.Event()
+
+            class Driver:
+                async def ask(inner, text, *args):
+                    if text.startswith("people "):
+                        if not sent:
+                            return []
+                        return [f"person 2 {key} {2**60} 41 78 0 0 0 0 - - -"]
+                    if text.startswith("put "):
+                        reply.append(text.split()[5])
+                        answered.set()
+                    return []
+
+                async def ended(inner):
+                    await asyncio.Future()
+
+            driver = Driver()
+            await places.sending.start(driver)
+            sent.append("ready")
+
+            def write(token, entry, source, mid, body, nonce, reference):
+                if sent == ["ready"]:
+                    sent.append("paused")
+                    return 403, {}, b"{}"
+                with discord.world:
+                    _, echo = discord.bot("POST", "/api/v10/channels/2/messages", {
+                        "content": body, "nonce": nonce, "enforce_nonce": True,
+                        "allowed_mentions": {"parse": [], "replied_user": False}})
+                    sent.append(echo["id"])
+                    discord.tell("MESSAGE_CREATE", dict(echo, guild_id="1"))
+                    discord.post("plain", "reply", echo["id"])
+                release.wait()  # No HTTP answer until Lalia has the reply.
+                raise ConnectionResetError
+
+            rest = gateway._Rest("fake", discord.request, discord.sleep, write=write)
+            client = gateway._Gateway("fake", "1", {}, rest, discord.connect, discord.sleep,
+                                      places=places)
+
+            async def collect(notify):
+                await gateway._run(client, places, notify)
+
+            async with patiently(self), asyncio.TaskGroup() as group:
+                running = group.create_task(mirror.mirror(places, driver, collect))
+                try:
+                    await paused.wait()
+                    discord.hint("GUILD_ROLE_UPDATE", CHANNEL)
+                    await answered.wait()
+                    self.assertEqual(reply, ["@" + key])
+                    self.assertEqual(len(sent), 3)
+                    self.assertIsNone(places._known(CHANNEL, sent[-1]))
+                finally:
+                    release.set()
+                    running.cancel()
+
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            with closing(Places(Path(tmp) / "spool", "1")) as places:
+                asyncio.run(check(places))
+
+    def test_a_paused_channel_does_not_hold_up_another(self):
+        async def check(places):
+            discord = Discord()
+            discord.open("3", 0, "other")
+            places.begin(discord.answered())
+            places.listed([discord.known(p) for p in discord.places.values()], [])
+            for channel in ("2", "3"):
+                places.allowed(channel, discord.answered())
+                places.has(channel, discord.places[channel]["name"])
+                places.sending.switch(channel, True)
+            places.sending.ready("42")
+            paused, done = asyncio.Event(), asyncio.Event()
+            posts, calls = {}, []
+
+            class Driver:
+                async def ask(inner, question):
+                    _, channel, _ = question.split()
+                    return posts.get(channel, [])
+
+            async def request(operation, *args):
+                if operation is gateway.rights.request:
+                    return *discord.answer(*args), 0
+                entry, channel, mid, text, nonce, reply = args
+                self.assertEqual(channel, entry.channel)
+                self.assertIsNone(mid)
+                calls.append((channel, text))
+                if channel == "2":
+                    return 403, {}, 0
+                done.set()
+                return 200, {"id": "100", "channel_id": channel, "author": {"id": "42"}}, 0
+
+            notes = places.sending
+            notes.tell = lambda text: paused.set()
+            notes.connect(request)
+            driver = Driver()
+            await notes.start(driver)
+            for channel in ("2", "3"):
+                notes.allowed(channel)
+            posts["2"] = [f"person 2 {'ab' * 48} {2**60} 41 61 0 0 0 0 - - -"]
+            async with patiently(self), asyncio.TaskGroup() as group:
+                task = group.create_task(notes.run())
+                await paused.wait()
+                posts["3"] = [f"person 3 {'cd' * 48} {2**60} 42 62 0 0 0 0 - - -"]
+                driver.rows("2")
+                driver.rows("3")
+                await done.wait()
+                self.assertEqual(calls, [("2", "**A**: a"), ("3", "**B**: b")])
+                task.cancel()
+
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            with closing(Places(Path(tmp) / "spool", "1")) as places:
+                asyncio.run(check(places))
+
+    async def from_people(self, home, discord, fault, edits):
+        """Drive the sender through real spool commits and the real HTTP encoder.
+        Here the people pipe is made up. api/tests/bridge.rs checks its other end."""
+        place = discord.new_id()
+        discord.open(place, 0, "chosen")
+        discord.sent += 3000
+        messages, calls, said = [], [], []
+        erased = set()  # Deleted for good. Lalia has no row of them.
+        keys = [f"{n:096x}" for n in range(7 + len(edits))]
+        token = "not-a-token"
+        directory = home / "spool"
+        failure = fault
+        names = None
+
+        class People:
+            async def ask(inner, line):
+                word, channel, *asked = line.split()
+                self.assertEqual(channel, place)
+                if word == "erased":
+                    return [f"erased {key}" for key in asked if key in erased]
+                self.assertEqual(word, "people")
+                since, = asked
+                rows = []
+                for message in filter(None, messages):
+                    fields = message.split()
+                    if int(fields[3]) > int(since):
+                        if names:
+                            fields[4], fields[-1] = (name.encode().hex() or "-" for name in names)
+                        rows.append(" ".join(fields))
+                return rows
+
+        def row(n, text, name="Bo", *, deleted=False, reply="-", thread="-", files=0, clock=None):
+            return (f"person {place} {keys[n]} {(clock or line) + n} {name.encode().hex()} "
+                    f"{text.encode().hex() or '-'} {int(deleted)} {files} 0 0 {reply} {thread} 41")
+
+        def opened():
+            places = Places(directory, "1", tell=said.append)
+            places.begin(discord.answered())
+            places.listed([discord.known(discord.places[place])], [])
+            places.allowed(place, discord.answered())
+            places.has(place, "chosen")
+            places.sending.ready("42")
+            places.sending.connect(request)
+            return places
+
+        class Connection:
+            def __init__(inner, host, timeout):
+                self.assertEqual(host, "discord.com")
+
+            def request(inner, method, path, body=None, *, headers):
+                self.assertEqual(headers["Authorization"], "Bot " + token)
+                self.assertEqual(path.split("/")[4], place)
+                data = json.loads(body) if body else {}
+                self.assertLessEqual(set(data), {"content", "allowed_mentions",
+                                                 "nonce", "enforce_nonce", "message_reference"})
+                self.assertNotIn("hidden.txt", str(data))
+                self.assertNotIn("private bytes", str(data))
+                self.assertNotIn("ahead", str(data))
+                calls.append((method, data))
+                if method == "POST":
+                    # Another connection sees only committed attempts.
+                    path_db = places._db.execute("PRAGMA database_list").fetchone()[2]
+                    with closing(sqlite3.connect(path_db)) as db:
+                        saved = db.execute("""SELECT body, nonce FROM sent WHERE channel = ?
+                            AND state = 'attempted'""", (place,)).fetchall()
+                    self.assertEqual(saved, [(data["content"], data["nonce"])])
+                if isinstance(failure, int):
+                    inner.status, inner.message = failure, {"code": 50035, "message": token}
+                elif failure == "before":
+                    raise Broken
+                else:
+                    inner.status, inner.message = discord.bot(method, path, data)
+                inner.headers = {"Retry-After": "2"}
+
+            def getresponse(inner):
+                return nullcontext(inner)
+
+            def read(inner, limit):
+                return json.dumps(inner.message).encode()
+
+            def close(inner):
+                pass
+
+        async def request(operation, *args):
+            nonlocal failure
+            if operation is gateway.rights.request:
+                if failure == "unreadable":
+                    if "?" in args[0]:
+                        return 200, [], 0
+                    self.assertEqual(args[0], f"/channels/{place}/messages/{place}")
+                    return 403, {"code": 50013}, 0
+                status, data = discord.answer(*args)
+                return status, data, 0
+            self.assertIs(operation, sending.write)
+            try:
+                status, _, raw = operation(token, *args, connection=Connection)
+                answer = json.loads(raw)
+                if failure == "echo":
+                    places.ingest(place, answer)
+                    self.assertEqual(places.sending.target(place, answer["id"]), "@" + keys[2])
+                    raise ConnectionResetError(token)
+                if failure == "later page":
+                    for _ in range(103):
+                        discord.post("plain", "somebody else", None, place)
+                    raise Broken
+                if failure == "duplicates":
+                    # Two copies found after the nonce has expired.
+                    discord.bot("POST", f"/api/v10/channels/{place}/messages", calls[-1][1])
+                    raise Broken
+                if failure in ("lost", "no history"):
+                    raise Broken
+                if failure == "bad receipt":
+                    answer["id"] = "bad"
+                return status, answer, 2 if status == 429 else 0
+            finally:
+                failure = None
+
+        def ours():
+            return {mid: m["content"] for mid, m in discord.messages.items()
+                    if m["channel_id"] == place and m["author"]["id"] == "42"}
+
+        places = opened()
+        discord.sent += 3000  # After the first read, including the rest of its second.
+        try:
+            places.sending.switch(place, True)
+            line, = places._db.execute("SELECT line FROM sending WHERE channel = ?", (place,)).fetchone()
+            messages.extend([row(0, "before"), row(1, "ahead")])
+            await places.sending.start(People())
+            sender = places.sending.channels[place]
+            messages.append(row(2, "@everyone\r\nhello  ", files=2))
+            expected = "**Bo**: @everyone\nhello\n2 files in Lalia"
+            if fault in ("before", "lost", "later page", "duplicates", "no history"):
+                with self.assertRaises(Broken):
+                    await sender.send()
+            elif fault in (403, 429, 503, "bad receipt"):
+                with self.assertRaises(sending.Pause if fault == 403 else sending.Retry) as problem:
+                    await sender.send()
+                if fault == 429:
+                    self.assertEqual(problem.exception.args, (2,))
+                if fault == 403:
+                    # A definite refusal cannot be the parent of a later reply.
+                    parent = discord.post("plain", "other", None, place)
+                    reply = discord.post("plain", "reply", parent, place)
+                    places.catch_up(place, [discord.messages[parent], discord.messages[reply]])
+                    self.assertIn(reply, [row["message_id"] for row in places.pending()])
+            else:
+                await sender.send()
+            # The first attempt fixed the name, even if a retry is needed.
+            if fault != "settled":
+                messages[2] = row(2, "@everyone\r\nhello  ", "While away", files=2)
+            places.close()
+            places = opened()
+            await places.sending.start(People())
+            sender = places.sending.channels[place]
+            if fault == "no history":
+                failure = "unreadable"
+                with self.assertRaises(sending.Pause):
+                    await sender.send()
+                self.assertEqual(len(calls), 1)
+                failure = None
+                places.sending.allowed(place)
+            if fault == "duplicates":
+                first, extra = ours()
+                failure = "lost"
+                with self.assertRaises(Broken):
+                    await sender.recover()
+                self.assertEqual(ours(), {first: expected})
+                places.close()
+                places = opened()
+                await places.sending.start(People())
+                sender = places.sending.channels[place]
+                await sender.recover()  # Unknown message: already deleted.
+                self.assertEqual(places.sending.target(place, first), "@" + keys[2])
+                self.assertEqual(places.sending.target(place, extra), extra)
+            if fault == "lost":
+                # A reply from history can beat the search for the lost POST.
+                parent, = ours()
+                answer = discord.post("plain", "fast reply", parent, place)
+                places.catch_up(place, [discord.messages[answer]])
+                self.assertIsNotNone(places._known(place, answer))
+                self.assertNotIn(answer, [row["message_id"] for row in places.pending()])
+                await sender.recover()
+                answered = [places.answers(row) for row in places.pending() if row["message_id"] == answer]
+                self.assertEqual(answered, ["@" + keys[2]])
+            if fault == 400:
+                messages.append(row(3, "next"))
+                await sender.send()
+                self.assertEqual(list(ours().values()), ["**Bo**: next"])
+                messages[2] = row(2, "changed", "While away")
+                expected = "**Bo**: changed"
+            await sender.send()
+            self.assertEqual(list(ours().values()), (["**Bo**: next"] if fault == 400 else []) + [expected])
+            mid = next(reversed(ours()))
+            self.assertEqual(sum(verb == "POST" for verb, _ in calls),
+                             3 if fault == 400 else 2 if fault in ("before", 403, 429, 503) else 1)
+            self.assertEqual(places.sending.target(place, mid), "@" + keys[2])
+            # Neither a different channel's row nor a path made up by a caller
+            # is an entry on the saved list.
+            with self.assertRaises(ValueError):
+                await sender.ask(sending.write, sending.Entry("3", line), "3", None, "leak", "n")
+            messages.append(row(5, "outside").replace(f"person {place} ", "person 3 "))
+            with self.assertRaises(ValueError):
+                await sender.send()
+            messages.pop()
+            places.catch_up(place, [discord.messages[mid]])
+            self.assertIsNone(places._known(place, mid))
+            messages.append(row(4, "reply", reply="@" + keys[2]))
+            await sender.send()
+            reply = next(reversed(ours()))
+            self.assertEqual(discord.messages[reply]["message_reference"]["message_id"], mid)
+            self.assertEqual(places.answers({"channel_id": place, "message_id": "8",
+                                             "reference_id": reply}), "@" + keys[4])
+            # The original is visible on the pipe, but predates the switch.
+            # No part of its text may be included with the answer.
+            messages.append(row(5, "answer", reply="@" + keys[1]))
+            await sender.send()
+            past = next(reversed(ours()))
+            self.assertEqual(ours()[past], "> answering A\n**Bo**: answer")
+            self.assertNotIn("message_reference", discord.messages[past])
+            # A refused edit may not hold up the next post. A missing
+            # reference gets one new attempt naming only the author.
+            failure = 400
+            messages[2] = row(2, "refused")
+            messages.append(row(6, "another", reply="999"))
+            await sender.send()
+            third = next(reversed(ours()))
+            self.assertEqual(ours()[third], "> answering A\n**Bo**: another")
+            self.assertEqual(ours()[mid], expected)
+            seen = len(calls)
+            await sender.send()
+            self.assertEqual(len(calls), seen)
+            # A lost edit answer followed by a return to the previous text
+            # must not leave the intervening edit on Discord.
+            failure = "lost"
+            messages[-1] = row(6, "short lived", reply="999")
+            with self.assertRaises(Broken):
+                await sender.send()
+            messages[-1] = row(6, "another", reply="999")
+            await sender.send()
+            self.assertEqual(ours()[third], "> answering A\n**Bo**: another")
+            wanted = (["**Bo**: next"] if fault == 400 else []) + [
+                expected, "**Bo**: reply", "> answering A\n**Bo**: answer", "> answering A\n**Bo**: another"]
+            original = dict(zip(ours(), wanted, strict=True))
+            reply_index, third_index = len(messages) - 3, len(messages) - 1
+            clock = line
+            for n, action in enumerate(edits, 7):
+                if action == "notes":
+                    places.close()
+                    shutil.rmtree(directory)
+                    places = opened()
+                    await places.sending.start(People())
+                    self.assertEqual(places.sending.channels, {})
+                    places.start_history()
+                    self.assertTrue(places.walks(place))
+                    # Without receipts, only the identity from READY can
+                    # distinguish us from another bot with the same words.
+                    kept = next(reversed(ours()))
+                    copy = discord.post("plain", ours()[kept], None, place)
+                    discord.messages[copy]["author"]["bot"] = True
+                    places.catch_up(place, [discord.messages[kept], discord.messages[copy]])
+                    self.assertIsNone(places._known(place, kept))
+                    self.assertIsNotNone(places._known(place, copy))
+                    break
+                if action == "store":
+                    before = ours()
+                    places.meet("one", 1)
+                    places.meet("two", 0)
+                    saved, messages = messages, []
+                    await sender.send()
+                    self.assertEqual(ours(), before)
+                    messages = saved
+                    # Posts can come back before the names.
+                    previous, names = names, ("Lalia", "")
+                    count = len(calls)
+                    await sender.send()
+                    self.assertEqual(len(calls), count)
+                    names = previous
+                elif action == "off":
+                    before = ours()
+                    places.sending.switch(place, False)
+                    # Even if its writer's clock runs far ahead, it was
+                    # already in the store when the owner switched on again.
+                    messages.append(row(n, "while off", clock=2**60))
+                    places.sending.switch(place, True)
+                    places.close()
+                    places = opened()
+                    await places.sending.start(People())
+                    sender = places.sending.channels[place]
+                    clock = max(sender.entry.line, clock)
+                    self.assertEqual(places.sending.target(place, third), "@" + keys[6])
+                    self.assertEqual(ours(), before)
+                elif action == "moderator" and mid in ours():
+                    discord.delete(mid)
+                    del original[mid]
+                    places.delete(place, [mid])
+                    self.assertIsNone(places._known(place, mid))
+                    messages[2] = row(2, "never again")
+                elif action == "delete":
+                    messages[reply_index] = row(4, "", deleted=True)
+                    original.pop(reply, None)
+                elif action == "erase":
+                    messages[third_index] = None
+                    erased.add(keys[6])
+                    original.pop(third, None)
+                elif action == "rename":
+                    names = (f"Bo {n}", f"A {n}")
+                elif action == "edit" and third in ours():
+                    messages[third_index] = row(6, "@here", reply="999")
+                    original[third] = "> answering A\n**Bo**: @here"
+                # An answer can come together with the end of its message.
+                posting = action in ("write", "reply", "thread", "files", "erase")
+                if posting:
+                    parent = "@" + keys[6] if action in ("reply", "erase") else "999" if action == "thread" else "-"
+                    messages.append(row(n, f"post {n}", reply=parent, thread="8" if action == "thread" else "-",
+                                        files=int(action == "files"), clock=clock))
+                before = len(calls)
+                await sender.send()
+                if action == "rename":
+                    self.assertEqual(calls[before:], [])
+                self.assertEqual(sum(method == "POST" for method, _ in calls[before:]), int(posting))
+                if posting:
+                    latest = next(reversed(ours()))
+                    writer, answering = names or ("Bo", "A")
+                    named = action in ("thread", "erase") or action == "reply" and third not in original
+                    original[latest] = ((f"> answering {answering}\n" if named else "") +
+                                        f"**{writer}**: post {n}" + ("\n1 file in Lalia" if action == "files" else ""))
+                    ref = discord.messages[latest].get("message_reference", {})
+                    self.assertEqual(ref.get("message_id"), third if action == "reply" and not named else None)
+                self.assertEqual(list(ours().items()), list(original.items()))
+            self.assertNotIn(token, repr(said))
+        finally:
+            places.close()
 
     def snapshot(self, home, copy):
         shutil.rmtree(home / copy, ignore_errors=True)
@@ -2143,6 +2896,71 @@ class Mirror(unittest.TestCase):
             asyncio.run(check(places))
         self.assertEqual(said, [gateway.LEFT])
 
+    def test_a_held_thread_leaves_other_channels_free(self):
+        async def check(places):
+            discord = Discord()
+            discord.open("3", 0, "other")
+            places.begin(discord.answered())
+            places.listed([discord.known(p) for p in discord.places.values()], [])
+            for channel in (CHANNEL, "3"):
+                places.allowed(channel, discord.answered())
+                places.has(channel, discord.places[channel]["name"])
+            discord.sent += 3000
+            earlier = discord.post("plain", "older", None)
+            key = "ab" * 48
+            notes = places.sending
+            notes.ready("42")
+            notes.switch(CHANNEL, True)
+
+            class Driver:
+                async def ask(inner, text):
+                    return []
+
+            def write(token, entry, channel, mid, body, nonce, reference):
+                status, data = discord.bot("POST", f"/api/v10/channels/{channel}/messages", {
+                    "content": body, "nonce": nonce, "enforce_nonce": True,
+                    "allowed_mentions": {"parse": [], "replied_user": False}})
+                headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset-After": "bad"}
+                return status, headers, json.dumps(data).encode()
+
+            rest = gateway._Rest("fake", discord.request, discord.sleep, write=write)
+            notes.connect(rest.send)
+            await notes.start(Driver())
+            sender = notes.channels[CHANNEL]
+            with self.assertRaises(sending.Retry):
+                await sender.create(sending.Post(CHANNEL, key, 2**60, "Bo", "one"))
+            parent = next(reversed(discord.messages))
+            thread = discord.post("plain", "beginning", parent)
+            discord.open(thread, 11, "thread", CHANNEL)
+            places.listed([], [discord.known(discord.places[thread])])
+            places.reached(thread)
+            # The thread's own reply has a known target. Its beginning
+            # answers the bot message whose receipt is still missing.
+            reply = discord.post("plain", "in thread", earlier, thread)
+            other = discord.post("plain", "independent", None, "3")
+            for channel, mid in ((thread, reply), (CHANNEL, thread), ("3", other)):
+                self.assertTrue(places.ingest(channel, discord.messages[mid]))
+
+            def take():
+                rows = places.pending()
+                result = [(row["message_id"], places.answers(row)) for row in rows]
+                places.ack(rows)
+                return result
+
+            discord.troubles.append((403, "0"))
+            with self.assertRaises(sending.Pause):
+                await sender.recover()
+            self.assertEqual(take(), [(other, None)])
+            self.assertEqual(places.pending(), [])
+            await sender.recover()
+            self.assertEqual(take(), [(thread, "@" + key)])
+            self.assertEqual(take(), [(reply, earlier)])
+            self.assertEqual(places.pending(), [])
+
+        with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
+            with closing(Places(Path(tmp) / "spool", "1")) as places:
+                asyncio.run(check(places))
+
     def test_the_beginning_of_a_thread_goes_before_its_messages(self):
         discord = Discord()
 
@@ -2813,7 +3631,9 @@ class Mirror(unittest.TestCase):
                 answers[mid] = parent
 
         with TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
-            self.walk(discord, home, lambda _: True)  # A break right at the beginning.
+            # A break just after the archive list is saved. The first messages
+            # of active threads can now be written before that list is read.
+            self.walk(discord, home, lambda _: self.places.archive_known(CHANNEL), lalia=lalia)
             asked = []
             answer = discord.answer
             discord.answer = lambda path: asked.append(path) or answer(path)
@@ -2866,6 +3686,51 @@ class Mirror(unittest.TestCase):
             self.assertEqual(places.counts_from(CHANNEL), "0")
             places.ingest(CHANNEL, old)
             self.assertEqual(len(places.pending()), 1)
+
+    def test_a_new_channels_first_message_precedes_the_archive_questions(self):
+        async def check(home, count):
+            discord, asked = Discord(), []
+            for n in range(count - 1):
+                discord.open(str(100 + n), 0, f"room {n}")
+            finished = asyncio.Event()
+
+            class Notes(Places):
+                def walked(self):
+                    super().walked()
+                    finished.set()
+
+            def request(token, path):
+                asked.append(path)
+                return discord.request(token, path)
+
+            places = Notes(Path(home) / "spool", "1")
+            rest = gateway._Rest("fake", request, discord.patience)
+            client = gateway._Gateway("fake", "1", {}, rest, discord.connect, discord.sleep,
+                                      places=places)
+            with closing(places):
+                async with patiently(self), asyncio.TaskGroup() as group:
+                    running = group.create_task(gateway._run(client, places, lambda: None))
+                    await finished.wait()
+                    finished.clear()
+                    asked.clear()
+                    with discord.world:
+                        discord.sent += 2000
+                        new = discord.new_id()
+                        discord.open(new, 0, "new")
+                        discord.post("plain", "first", None, new)
+                    await finished.wait()
+                    running.cancel()
+                self.assertEqual([row["content"] for row in places.pending()], ["first"])
+            listing = asked.index("/guilds/1/channels")
+            first = next(i for i, path in enumerate(asked)
+                         if path.startswith(f"/channels/{new}/messages?after="))
+            self.assertLessEqual(first - listing - 1, 3)
+            self.assertEqual(sum("/threads/archived/" in path for path in asked[first:]),
+                             2 * (count + 1))
+
+        for count in (1, 40):
+            with self.subTest(count=count), TemporaryDirectory(dir=os.environ.get("TMPDIR")) as home:
+                asyncio.run(check(home, count))
 
     def test_a_channel_comes_with_the_first_allowed_read_and_needs_no_message(self):
         asked = []

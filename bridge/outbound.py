@@ -1,13 +1,8 @@
-"""Pure policy for one opted-in Lalia → Discord text route.
-
-The existing writer must supply verified new-post events, not snapshot rows.
-In particular, public_sender_name is a sender-approved export name bound to
-the post. Neither a local contact label nor a display hint authorizes export.
-"""
+"""What of a Lalia post can appear in a bot message. No paths or file names."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 import re
-import unicodedata
 
 if __package__:
     from .channels import discord_id
@@ -15,91 +10,75 @@ else:
     from channels import discord_id
 
 
-SUPPRESS_EMBEDS = 1 << 2
-_FIELDS = frozenset({"network_id", "chat", "scope", "origin", "kind", "new",
-                     "event_id", "public_sender_name", "text"})
+REST = "… (the rest is in Lalia)"
 
 
-def _digest(value):
-    return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+def normalized(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
-def _fits(value, limit):
-    # Bound supplementary characters conservatively, without slicing a post.
-    if not isinstance(value, str) or not 1 <= len(value) <= limit or not value.strip():
-        return False
-    try:
-        return len(value.encode("utf-16-le")) <= 2 * limit
-    except UnicodeError:
-        return False
+def _name(name):
+    return re.sub(r"([\\*_~`|<>\[\]()#])", r"\\\1", " ".join(name.split())[:128])
 
 
-def _username(name, rejected):
-    # Validate the whole public label before shortening the webhook name.
-    if (not _fits(name, 128) or not name.isprintable() or name != name.strip()
-            or "  " in name or len(name.encode()) > 128 or "\u2800" in name):
-        raise ValueError("Invalid public sender name")
-    # A reserved name can still be displayed in message text. Recognize
-    # compatibility spellings but preserve the signed public spelling.
-    folded = unicodedata.normalize("NFKC", name).casefold()
-    if not any(unicodedata.category(c)[0] in "LNPS" for c in folded):
-        raise ValueError("Invalid public sender name")
-    if (rejected or any(part in folded for part in ("discord", "clyde", "@", "#", ":", "```"))
-            or folded in ("everyone", "here")):
-        return "<lalia>", f"<{name}> "
-    nick = name.encode("utf-16-le")[:78 * 2].decode("utf-16-le", errors="ignore").rstrip()
-    return f"<{nick}>", ""
+def _key(value):
+    if not re.fullmatch("[a-f0-9]{96}", value):
+        raise ValueError("Invalid Lalia message key")
+    return value
 
 
-@dataclass(frozen=True, kw_only=True, repr=False)
-class Route:
-    """Opt in one immutable source on one network, never a display label."""
+def _text(value):
+    return "" if value == "-" else bytes.fromhex(value).decode()
 
-    network_id: str
-    guild_id: str
-    channel_id: str
-    enabled: bool = False
 
-    def __post_init__(self):
-        discord_id(self.guild_id)
-        discord_id(self.channel_id)
-        if not _digest(self.network_id) or type(self.enabled) is not bool:
-            raise ValueError("Invalid outbound mapping")
+@dataclass(frozen=True, repr=False)
+class Post:
+    channel: str
+    key: str
+    place: int
+    name: str
+    text: str
+    deleted: bool = False
+    files: int = 0
+    poll: bool = False
+    newer: bool = False
+    reply: str | None = None
+    thread: str | None = None
+    answering: str = ""
 
-    def payload(self, post: dict, *, destination: tuple[str, str], delivery: str,
-                name_rejected=False) -> dict | None:
-        """Return only the webhook body, or None for an ineligible event.
+    @classmethod
+    def read(cls, line):
+        (word, channel, key, place, name, text, deleted, files, poll, newer, reply,
+         thread, writer) = line.split(" ")
+        if word != "person" or not {deleted, poll, newer} <= {"0", "1"} or int(files) < 0:
+            raise ValueError("Invalid answer to people")
+        if reply.startswith("@"):
+            _key(reply[1:])
+        elif reply != "-":
+            discord_id(reply)
+        return cls(discord_id(channel), _key(key), int(place), _text(name), _text(text),
+                   deleted == "1", int(files), poll == "1", newer == "1",
+                   None if reply == "-" else reply, None if thread == "-" else discord_id(thread),
+                   _text(writer))
 
-        Match the independently verified (guild_id, channel_id) of the target.
-        Supply the writer's delivery status for (route, signed event_id), never
-        a client ID, timestamp or content hash. Serialize decisions and record
-        an attempt durably before dispatch. An interrupted attempt is uncertain:
-        reconcile it rather than replaying it. This function records nothing.
+    def nonce(self):
+        return sha256(bytes.fromhex(_key(self.key))).hexdigest()[:25]
 
-        Set name_rejected only after Discord explicitly refused the username.
-        Invalid keys, names and text on eligible posts raise ValueError for
-        review rather than silently losing data or substituting an identity.
-        """
-        if (not self.enabled or destination != (self.guild_id, self.channel_id)
-                or delivery != "unattempted" or not isinstance(post, dict)
-                or post.keys() != _FIELDS or post["network_id"] != self.network_id
-                or post["chat"] != f"#discord-{self.guild_id}-{self.channel_id}"
-                or post["scope"] != "public"
-                or post["origin"] != "native" or post["kind"] != "text"
-                or post["new"] is not True):
-            return None
-        if not _digest(post["event_id"]):
-            raise ValueError("Invalid signed event ID")
-        content = post["text"]
-        if (not _fits(content, 2000)
-                or any(unicodedata.category(c) == "Cc" and c not in "\t\n\r" for c in content)):
-            raise ValueError("Invalid or oversized webhook content")
-        username, prefix = _username(post["public_sender_name"], name_rejected)
-        if prefix and not _fits(prefix + content, 2000):
-            raise ValueError("Oversized webhook content with sender name")
-        return {
-            "username": username,
-            "content": prefix + content,
-            "allowed_mentions": {"parse": []},
-            "flags": SUPPRESS_EMBEDS,
-        }
+    def body(self, fallback):
+        prefix = f"**{_name(self.name)}**: "
+        if fallback:
+            prefix = f"> answering {_name(self.answering) or 'a message in Lalia'}\n" + prefix
+        suffix = ""
+        if self.files:
+            suffix += f"\n{self.files} file{'s' if self.files != 1 else ''} in Lalia"
+        if self.poll:
+            suffix += "\nA poll in Lalia"
+        if self.newer:
+            suffix += "\nMore in Lalia"
+        # Count UTF-16 units and shorten only the text, at a character boundary.
+        room = 4000 - len((prefix + suffix).encode("utf-16-le"))
+        text = normalized(self.text)
+        encoded = text.encode("utf-16-le")
+        if len(encoded) > room:
+            text = encoded[:room - 2 * len(REST)].decode("utf-16-le", "ignore") + REST
+        return normalized(prefix + text + suffix)

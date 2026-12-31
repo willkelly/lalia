@@ -29,7 +29,8 @@ external player handoff.
 The pinned desktop shell includes GStreamer, base, good and gst-libav. The
 runner loads individual modules from the Guix store, with a private
 registry, before GTK starts. The bundle of `tool/linux-build` relies on
-those store paths. The [app for others](desktop-apps.md) has no player yet.
+those store paths. The [Linux desktop pack](desktop-apps.md) includes the
+player and its libraries.
 Tested combinations are WebM VP8 with and without Vorbis, WebM VP9/Opus
 and Ogg Theora/Vorbis. The [Linux build](first-network.md#linux-desktop)
 requires the AVI demuxer and FFmpeg via `libgstlibav.so`. The player

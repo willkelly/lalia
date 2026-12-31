@@ -12,10 +12,12 @@ import time
 if __package__:
     from .channels import discord_id, milliseconds, shown_name, snowflake
     from .inbox import Inbox
+    from .sending import Notes
     from .spool import _PAGE_BYTES, _PER_CHANNEL, _transaction
 else:
     from channels import discord_id, milliseconds, shown_name, snowflake
     from inbox import Inbox
+    from sending import Notes
     from spool import _PAGE_BYTES, _PER_CHANNEL, _transaction
 
 
@@ -68,6 +70,7 @@ class Places(Inbox):
     def __init__(self, directory, guild, *, tell=lambda text: None, progress=lambda text: None):
         super().__init__(directory, guild)
         self.tell, self.progress = tell, progress
+        self.sending = Notes(self._db, tell, self.name)
         self._met = False  # Whether Lalia can be asked what it has, see meet().
         self._mark = 0  # The newest one in Lalia's store.
         self._found = asyncio.Event()  # It answered.
@@ -561,6 +564,8 @@ class Places(Inbox):
             self._db.execute("RELEASE title")
 
     def _store(self, channel, message_id, raw, through=None, *, backlog=False):
+        if self.sending.incoming(channel, message_id, raw):
+            return True
         if (self._place(channel) and self.old(channel, message_id) and not self.walks(channel)
                 and self._held(channel, message_id)[0] is None):
             return True  # Nobody has let this one in.
@@ -584,6 +589,13 @@ class Places(Inbox):
 
     def tops(self):
         return [place for place, in self._db.execute("SELECT id FROM places WHERE parent IS NULL")]
+
+    def can_send(self, place):
+        row = self._place(place)
+        return row and row[0] is None and row[1] in _TALK and row[-1]
+
+    def send_all(self, on):
+        self.sending.switch_all(filter(self.can_send, self.tops()), on)
 
     def unnamed(self):
         """Those that the bot could read and Lalia does not have, those that have
@@ -631,6 +643,9 @@ class Places(Inbox):
                              "WHERE id = ? AND wish <> ?", (place, wish))
             if now is not None:
                 self._db.execute("INSERT OR IGNORE INTO older VALUES (?, ?)", (place, now))
+                self.sending.forget_request(place)
+            elif self._place(place)[1] in _TALK:
+                self.sending.making(place, wish)
             self._db.execute("INSERT INTO names(id, wish) VALUES (?, ?) "
                              "ON CONFLICT(id) DO UPDATE SET wish = excluded.wish", (place, wish))
 
@@ -642,7 +657,7 @@ class Places(Inbox):
     def name(self, place):
         return self._place(place)[2]
 
-    def has(self, place, name):
+    def has(self, place, name, confirmed=None):
         self._refused.discard(place)
         self._waits.pop(place, None)
         self._told_wishes.pop(place, None)
@@ -652,13 +667,19 @@ class Places(Inbox):
             self._walked = False
             self._returned.set()
         with self._db:
-            self._db.execute("UPDATE places SET made = 1 WHERE id = ?", (place,))
+            first = self._db.execute("UPDATE places SET made = 1 WHERE id = ? AND made = 0",
+                                     (place,)).rowcount
+            added = first and self.can_send(place) and self.sending.made(place, confirmed)
             self._db.execute("INSERT OR REPLACE INTO names(id, name) VALUES (?, ?)", (place, name))
             self._db.execute("DELETE FROM older WHERE id = ?", (place,))
+        if added:
+            self.sending.joined(place)
 
     def refused(self, place, name, reason, asked):
         """Lalia has no room for this name or takes no such name, or the ID is that of another
         channel. A refused new name leaves the old one. asked: what asks() said before the question."""
+        with self._db:
+            self.sending.forget_request(place)
         self._wait(place, name, _REFUSED.get(reason, _START), asked)
         if self._told_wishes.get(place) == (name, reason):
             return
@@ -704,9 +725,13 @@ class Places(Inbox):
     def answers(self, row):
         """The message that this one answers, in a thread at least its beginning."""
         place, message = row["channel_id"], row["message_id"]
-        if row["reference_id"] or self._place(place)[0] is None:
-            return row["reference_id"]
+        if row["reference_id"]:
+            return self.sending.target(self.home(place)[0], row["reference_id"])
+        if self._place(place)[0] is None:
+            return None
         parent = self._place(place)[0]
+        if (target := self.sending.target(parent, place)) != place:
+            return target
         # A thread that began with a message has its ID.
         if self._db.execute("SELECT 1 FROM messages WHERE channel = ? AND message = ?",
                             (parent, place)).fetchone():
@@ -729,14 +754,35 @@ class Places(Inbox):
 
     def _next(self, old):
         """Of which place the next old or new messages are, its parent, and old."""
-        # A thread waits until its beginning is known: a link cannot be added later.
-        return self._db.execute("""
+        # _messages sends a thread's beginning first. If that message has
+        # to wait for recovery, skip the thread so other places get a turn.
+        return self._db.execute(f"""
+            WITH held AS (
+                SELECT channel, message FROM messages JOIN places ON id = channel
+                WHERE pending = 1 AND {self._answer_held}
+            )
             SELECT channel, parent, queue FROM messages JOIN places ON id = channel
             WHERE pending = 1 AND queue = ? AND (parent IS NULL OR reached)
             AND coalesce(parent, id) NOT IN (SELECT value FROM json_each(?))
             AND (NOT queue OR channel IS NOT ?)
+            AND NOT {self._answer_held}
+            AND NOT EXISTS (SELECT 1 FROM held
+                WHERE held.channel = places.parent AND held.message = places.id)
             ORDER BY sequence LIMIT 1
         """, (old, json.dumps([*self._refused]), self._gathered)).fetchone()
+
+    # After a crash a reply can arrive on a page before the sender finds its
+    # parent. Lalia cannot change the target once the reply has been signed.
+    # A live echo or the end of recovery wakes the delivery again.
+    _answer_id = """coalesce(json_extract(messages.payload, '$.reference_id'),
+                              CASE WHEN places.parent IS NOT NULL THEN places.id END)"""
+    _answer_held = f"""
+        EXISTS (SELECT 1 FROM sent
+            WHERE sent.channel = coalesce(places.parent, places.id) AND state = 'attempted'
+            AND (length({_answer_id}), {_answer_id}) > (length(sent.after_id), sent.after_id)
+            AND NOT EXISTS (SELECT 1 FROM sent AS known
+                WHERE known.channel = sent.channel AND known.message = {_answer_id}))
+    """
 
     def pending(self, *, unsigned=False):
         """The next ones of one place, the oldest first. Either all are old or none."""
@@ -754,6 +800,7 @@ class Places(Inbox):
             place, old = parent, *beginning
         order = "length(message) DESC, message DESC" if old else "length(message), message"
         yield from self._db.execute(f"""
-            SELECT sequence, payload, queue FROM messages
-            WHERE pending = 1 AND channel = ? AND queue = ? ORDER BY {order} LIMIT ?
+            SELECT sequence, payload, queue FROM messages JOIN places ON places.id = messages.channel
+            WHERE pending = 1 AND channel = ? AND queue = ? AND NOT {self._answer_held}
+            ORDER BY {order} LIMIT ?
         """, (place, old, PAGE if old else _PER_CHANNEL))

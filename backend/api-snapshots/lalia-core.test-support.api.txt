@@ -2039,6 +2039,7 @@ pub lalia_core::sync::Read::fn app_erase_target(self: &Self, chat: AudienceId, p
 pub lalia_core::sync::Read::fn channels_to_fetch(self: &Self) -> Result<BTreeSet<AudienceId>>
 pub lalia_core::sync::Read::fn charge(self: &Self, a: AudienceId, signer: DeviceId) -> Result<Charge>
 pub lalia_core::sync::Read::fn damaged_chats(self: &Self) -> Result<u64>
+pub lalia_core::sync::Read::fn erased(self: &Self, a: AudienceId, d: DeviceId, e: EventId) -> Result<bool>
 pub lalia_core::sync::Read::fn fingerprint(self: &Self, a: AudienceId, range: Range) -> Result<Fingerprint>
 pub lalia_core::sync::Read::fn generation(self: &Self) -> Result<i64>
 pub lalia_core::sync::Read::fn high_water(self: &Self, a: AudienceId) -> Result<i64>

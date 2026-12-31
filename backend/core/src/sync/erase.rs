@@ -46,6 +46,26 @@ impl State {
     }
 }
 
+impl Read<'_> {
+    /// An erased record is not only missing: its author's erase took effect
+    /// here, and no version is left. One with key 12 stays and is shown, and
+    /// a damaged one can still turn out to have it.
+    pub fn erased(&self, a: AudienceId, d: DeviceId, e: EventId) -> Result<bool> {
+        Ok(self.state.erased(self.db, a, d, e)?
+            && !erasing(self.db, a)?
+            && records::winner(self.db, a, d, e)?.is_none()
+            && !self
+                .db
+                .prepare(
+                    "SELECT 1 FROM sync_records INDEXED BY sync_other_versions
+                     WHERE a=(SELECT short FROM names WHERE id=?)
+                       AND signer=(SELECT short FROM names WHERE id=?) AND event=? AND kind=0
+                       AND (status>1 OR damage IS NOT NULL OR displaced IS NOT NULL)",
+                )?
+                .exists(params![a.as_bytes(), d.as_bytes(), e.as_bytes()])?)
+    }
+}
+
 pub(super) fn erased_by_owner(
     db: &Connection,
     trust: &Trust,

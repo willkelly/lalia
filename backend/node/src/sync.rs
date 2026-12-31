@@ -609,6 +609,13 @@ impl Node {
         state
     }
 
+    /// Whether the author erased this record for good. False says nothing
+    /// about a record that is missing for another reason.
+    pub fn erased(&self, a: AudienceId, target: lalia_proto::chat::MessageRef) -> Result<bool> {
+        let s = self.state.lock()?;
+        s.store.sync()?.erased(a, target.device, target.event_id)
+    }
+
     /// The read marks that rise when the member saw a window that ends at
     /// `end`, in a frame with this `arrival`.
     pub fn read_marks(

@@ -49,7 +49,7 @@ fn old(
                     ..Changing::default()
                 },
             }),
-            reply_to,
+            reply_to: reply_to.map(BridgeTarget::Discord),
             quiet,
         },
     }
@@ -189,11 +189,11 @@ fn a_person_reads_the_bridge_and_the_bridge_holds_nothing_else() {
     assert_ne!(signs[1].chat_id_hex, chat);
     // While the chat is prepared again: a reason, not a part of the messages.
     let node = session_node(mirror.session_id()).unwrap();
-    let id = AudienceId::from_bytes(hex::decode(&chat).unwrap().try_into().unwrap());
+    let audience = AudienceId::from_bytes(hex::decode(&chat).unwrap().try_into().unwrap());
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let quiet = runtime.block_on(async {
         let quiet = node.pause_work().await;
-        node.rebuild(id).await.unwrap();
+        node.rebuild(audience).await.unwrap();
         let answer = mirror.rows(CHANNEL).map(|rows| rows.len());
         assert_eq!(answer, Err("the chat is still being prepared".into()));
         quiet
@@ -230,12 +230,143 @@ fn a_person_reads_the_bridge_and_the_bridge_holds_nothing_else() {
     };
     let texts: Vec<_> = rows.iter().map(|r| r.text.as_str()).collect();
     assert!(texts.contains(&"one") && texts.contains(&"2"), "{texts:?}");
-    mirror.close().unwrap();
+    // A new reader asks after the line. Even the oldest mirrored messages
+    // are absent. A person's answer to one of them wakes the reader.
+    assert!(mirror.people(CHANNEL + 2, 0).unwrap().is_empty());
+    assert!(mirror.people(CHANNEL, 0).unwrap().is_empty());
+    let session = person.session_id;
+    let parent = after[0].id.clone();
+    let (input, mut ask) = std::io::pipe().unwrap();
+    let (output, mut out) = std::io::pipe().unwrap();
+    std::thread::scope(|scope| {
+        use std::io::{BufRead, BufReader, Write};
+        let serving = scope.spawn(move || {
+            let result = program::serve(&mirror, BufReader::new(input), &mut out);
+            mirror.close().unwrap();
+            result.unwrap();
+        });
+        let (send, answers) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            let mut lines = BufReader::new(output).lines();
+            lines.try_for_each(|line| send.send(line.unwrap()))
+        });
+        let next = || answers.recv_timeout(LIMIT).unwrap();
+        let read = |ask: &mut std::io::PipeWriter| {
+            writeln!(ask, "people {CHANNEL} {NOW}").unwrap();
+            let row = next();
+            assert_eq!(next(), "ok");
+            row
+        };
+        writeln!(ask, "people {CHANNEL} {NOW}").unwrap();
+        assert_eq!(next(), "ok");
+        std::fs::write(path("hidden.txt"), "private bytes").unwrap();
+        let file = choose_file(session, chat.clone(), path("hidden.txt"), false)
+            .unwrap()
+            .unwrap();
+        let files = looked(session, vec![file]).unwrap();
+        let key = do_send_post(
+            session,
+            chat.clone(),
+            "person".into(),
+            "hello".into(),
+            "hello".into(),
+            Some(parent),
+            files,
+        )
+        .unwrap()
+        .item
+        .unwrap();
+        assert_eq!(next(), format!("rows {CHANNEL}"));
+        let row = read(&mut ask);
+        let place = row.split(' ').nth(3).unwrap();
+        assert_eq!(
+            row,
+            format!(
+                "person {CHANNEL} {key} {place} {} {} 0 1 0 0 {original} - {}",
+                hex::encode("Person"),
+                hex::encode("hello"),
+                hex::encode("Ada")
+            )
+        );
+        let answer = id(NOW - 1000);
+        let MirroredState::There { origin, .. } = there(answer, "a", None).state else {
+            unreachable!()
+        };
+        let origin = hex::encode(lalia_node::encode_cbor(&*origin).unwrap());
+        writeln!(ask, "put {CHANNEL} {answer} 61 {origin} @{key} new").unwrap();
+        assert_eq!(next(), "ok");
+        writeln!(ask, "show {CHANNEL}").unwrap();
+        let shown: Vec<_> = std::iter::from_fn(|| Some(next()))
+            .take_while(|line| line != "ok")
+            .collect();
+        assert!(
+            shown
+                .iter()
+                .any(|line| line.contains(&format!(" {place} 61 ")))
+        );
+        do_edit_post(
+            session,
+            chat.clone(),
+            "edit".into(),
+            key.clone(),
+            "new".into(),
+            "new".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(next(), format!("rows {CHANNEL}"));
+        assert_eq!(read(&mut ask), row.replace("68656c6c6f", "6e6577"));
+        do_withdraw_post(session, chat.clone(), "delete".into(), key.clone(), false).unwrap();
+        assert_eq!(next(), format!("rows {CHANNEL}"));
+        assert_eq!(read(&mut ask).split(' ').nth(6), Some("1"));
+        writeln!(ask, "people {CHANNEL} {place}").unwrap();
+        assert_eq!(next(), "ok");
+        // Deleting for good leaves no row, not even to a reader who had none.
+        // An unknown key and the post that is only hidden are never called so.
+        let erased = do_send_post(
+            session,
+            chat.clone(),
+            "for good".into(),
+            "secret".into(),
+            "secret".into(),
+            None,
+            Vec::new(),
+        )
+        .unwrap()
+        .item
+        .unwrap();
+        assert_eq!(next(), format!("rows {CHANNEL}"));
+        writeln!(ask, "people {CHANNEL} {}", i64::MAX).unwrap();
+        assert_eq!(next(), "ok");
+        let unknown = "7".repeat(96);
+        let question = format!("erased {CHANNEL} {unknown} {key} {erased}");
+        writeln!(ask, "{question}").unwrap();
+        assert_eq!(next(), "ok");
+        do_withdraw_post(session, chat, "erase".into(), erased.clone(), true).unwrap();
+        assert_eq!(next(), format!("rows {CHANNEL}"));
+        writeln!(ask, "{question}").unwrap();
+        assert_eq!(next(), format!("erased {erased}"));
+        assert_eq!(next(), "ok");
+        // After a store loss Discord can allow sending before the channel
+        // is in the local roster. Wait for its return, even if empty.
+        let missing = CHANNEL + 2;
+        writeln!(ask, "people {missing} 0").unwrap();
+        assert_eq!(next(), "ok");
+        writeln!(ask, "channels 1\n{missing} 6261636b -").unwrap();
+        assert_eq!(next(), "ok");
+        let mut notice = next();
+        if notice == "roster" {
+            notice = next();
+        }
+        assert_eq!(notice, format!("rows {missing}"));
+        drop(ask);
+        serving.join().unwrap();
+    });
     close_session(person.session_id).unwrap();
     // The same search finds a text that a device has received. An own one that
     // nobody has confirmed stands only in its encrypted original.
-    assert!(holds(&path("person"), "orphan"));
-    assert!(!holds(&path("bridge"), PRIVATE));
+    assert!(holds(&dir.path().join("person"), "orphan"));
+    assert!(!holds(&dir.path().join("bridge"), PRIVATE));
 }
 
 /// The bridge knows a forum's title also if it cannot read the first message,
@@ -343,9 +474,13 @@ fn a_refusal_that_is_not_about_the_message_stops_the_bridge() {
 }
 
 /// Whether any file of a closed profile has the text.
-fn holds(profile: &str, text: &str) -> bool {
+fn holds(profile: &std::path::Path, text: &str) -> bool {
     std::fs::read_dir(profile).unwrap().any(|file| {
-        let bytes = std::fs::read(file.unwrap().path()).unwrap();
+        let file = file.unwrap();
+        if file.file_type().unwrap().is_dir() {
+            return holds(&file.path(), text);
+        }
+        let bytes = std::fs::read(file.path()).unwrap();
         bytes
             .windows(text.len())
             .any(|part| part == text.as_bytes())
@@ -1438,6 +1573,16 @@ fn a_second_bridge_is_refused_with_a_reason() {
          message a second time."
     );
     close_session(service).unwrap();
+
+    // Read the same channel on a different device. Even if a successor
+    // could start, posts made by the earlier bridge must never go out.
+    let path = |part: &str| dir.path().join(part);
+    std::fs::rename(path("bridge"), path("before")).unwrap();
+    std::fs::rename(path("person"), path("bridge")).unwrap();
+    let other = Mirror::open(dir.path().to_str().unwrap()).unwrap();
+    assert_eq!(texts(&other), ["one"]);
+    assert!(other.people(CHANNEL, 0).unwrap().is_empty());
+    other.close().unwrap();
 }
 
 fn copy(from: &std::path::Path, to: &std::path::Path) {

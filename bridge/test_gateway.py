@@ -31,6 +31,7 @@ def dispatch(seq, name, data):
 
 
 READY = dispatch(1, "READY", {
+    "user": {"id": "42"},
     "application": {"id": "41"},
     "session_id": "session",
     "resume_gateway_url": "wss://gateway-us-east1-b.discord.gg/",
@@ -1316,7 +1317,7 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, [("fake", "/channels/2/messages" + ("" if i == 1 else "/4"))
                                  for i in range(6)])
 
-    def test_nothing_but_a_read_reaches_discord(self):
+    def test_the_ordinary_request_can_only_read(self):
         wire = []
 
         class Connection(HTTPSConnection):
@@ -1351,7 +1352,8 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire, [])
 
     def test_no_other_part_of_the_bridge_can_reach_a_server(self):
-        """`rights.py` asks, `gateway.py` listens, `attachments.py` reads the CDN.
+        """`rights.py` asks, `gateway.py` listens, `attachments.py` reads the CDN,
+        and only `sending.write` can change a bot message.
         Any additional way out must fail here,
         also one through asyncio or another program."""
         folder = Path(gateway.__file__).parent
@@ -1359,6 +1361,7 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
                 "multiprocessing", "pty", "subprocess", "urllib", "urllib3", "websockets"}
         allowed = {
             "rights.py": {"http.client"},
+            "sending.py": {"http.client"},
             "attachments.py": {"http.client", "urllib.parse"},
             # Of http.client only the name of its error, of urllib only the quoting.
             "gateway.py": {"http.client", "urllib.parse", "websockets.exceptions",
@@ -1425,11 +1428,17 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
                          and ast.unparse(node).startswith("http.client.")}
                 reads = file.name in ("rights.py", "attachments.py")
                 self.assertLessEqual(calls, {"http.client.HTTPException"} | (
-                    {"http.client.HTTPSConnection"} if reads else set()))
+                    {"http.client.HTTPSConnection"} if reads or file.name == "sending.py" else set()))
                 sends = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                          and ast.unparse(node.func) == "client.request"]
-                self.assertEqual([node.args[0].value for node in sends],
-                                  ["GET"] if reads else [])
+                if file.name == "sending.py":
+                    write = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
+                                 and node.name == "write")
+                    self.assertTrue(set(sends) <= set(ast.walk(write)))
+                    self.assertEqual(sorted(node.args[0].value for node in sends),
+                                     ["DELETE", "PATCH", "POST"])
+                else:
+                    self.assertEqual([node.args[0].value for node in sends], ["GET"] if reads else [])
                 if file.name == "attachments.py":
                     self.assertEqual(ast.unparse(sends[0]),
                                      "client.request('GET', path, headers={'User-Agent': USER_AGENT})")
@@ -1502,6 +1511,38 @@ class RestTest(unittest.IsolatedAsyncioTestCase):
         replies = iter([(429, {"Retry-After": "600"}, b"")] * 9 + [(200, {}, b"[]")])
         self.assertEqual(await rest.get("/channels/2/messages"), [])
         self.assertEqual([round(wait) for wait in script.waits[waits + 1:]], [600] * 9)
+
+    async def test_zero_rate_intervals_preserve_the_answer(self):
+        reset = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset-After": "0.000"}
+        for status, headers, data in ((200, reset, {"id": "2"}), (201, reset, {"id": "3"}),
+                                      (403, reset, {}), (429, {"Retry-After": "0"}, {}),
+                                      (429, {}, {"retry_after": 0})):
+            with self.subTest(status=status, headers=headers):
+                body = json.dumps(data).encode()
+                rest = gateway._Rest("fake", write=lambda *_: (status, headers, body))
+                self.assertEqual(await rest.send(gateway.sending.write), (status, data, 1 / 50))
+        for bad in ("-1", "NaN", "later", False):
+            body = json.dumps({"retry_after": bad}).encode()
+            rest = gateway._Rest("fake", write=lambda *_: (429, {}, body))
+            with self.assertRaises(gateway.sending.Retry):
+                await rest.send(gateway.sending.write)
+        socket = Socket(interval=0)
+        with self.assertRaisesRegex(gateway.GatewayError, "Invalid Discord interval"):
+            await Transcript(socket).client().listen(socket)
+        self.assertEqual(socket.sent, [])
+
+    async def test_only_a_global_sending_limit_holds_back_a_read(self):
+        for limited, expected in ((b'{"retry_after":7,"global":true}', 7),
+                                  (b'{"retry_after":7}', 0)):
+            script = Transcript()
+            rest = gateway._Rest("fake", lambda *_: (200, {}, b"[]"), script.sleep,
+                                 write=lambda *_: (429, {}, limited))
+            with self.assertRaises(gateway.GatewayError):
+                await rest.send(lambda *_: self.fail("an unknown operation got the token"))
+            status, _, delay = await rest.send(gateway.sending.write)
+            self.assertEqual((status, delay), (429, 7))
+            self.assertEqual(await rest.get("/channels/2/messages"), [])
+            self.assertEqual(round(sum(script.waits)), expected)
 
 
 if __name__ == "__main__":

@@ -28,8 +28,8 @@ class Oversized(Exception):
 
 
 def request(token, path, *, connection=http.client.HTTPSConnection):
-    """The only way from the bridge to Discord's commands. It can read and nothing
-    else: no method and no body can be given."""
+    """Read only: no method and no body can be given. The one exception for
+    chosen channels lives separately in sending.write."""
     # http.client performs one request, with neither redirects nor proxy discovery.
     with closing(connection("discord.com", timeout=20)) as client:
         client.request("GET", "/api/v10" + path, headers={

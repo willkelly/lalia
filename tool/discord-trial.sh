@@ -1,6 +1,6 @@
 #!/bin/bash
 # A Discord server, live in Lalia, for its owner alone: step 2 of
-# doc/design/bridge.md. Nothing is sent to Discord.
+# doc/design/bridge.md. It chooses no channel to send to Discord.
 #
 #     tool/discord-trial.sh BUNDLE PROGRAMS [saved FILE|files FOLDER|token|history|compare|lines|forget]
 #
@@ -56,7 +56,8 @@ if [ "$what" = forget ]; then
     exit
 fi
 cat <<END
-A Discord server in Lalia, for you alone. Nothing is sent to Discord.
+A Discord server in Lalia, for you alone. Only channels chosen with
+mirror.py send would go to Discord, and this trial chooses none.
 All of it is in $dir
 The word "forget" after this command deletes that folder.
 
@@ -77,7 +78,7 @@ What the bot needs on Discord, and why:
                             while this was closed. If so, it is said below.
   Manage Threads            Only if you want private threads to which nobody
                             invited the bot. Leave it off otherwise.
-Give it nothing else. The bridge only reads, so it needs neither Send Messages
+Give it nothing else. This trial only reads, so it needs neither Send Messages
 nor Manage Webhooks nor Manage Channels, and never Administrator.
 
 To end:              close the window, or press Ctrl+C here.

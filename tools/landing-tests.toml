@@ -142,7 +142,7 @@ skipped = 0
 [suite.bridge]
 command = "cargo build --offline --locked --release -p lalia-api --bin lalia-bridge && LALIA_BRIDGE=${CARGO_TARGET_DIR:-$PWD/target}/release/lalia-bridge ${PYTHON:-python3} -B -m unittest discover -v -s bridge"
 files = ["bridge/test_*.py"]
-passed = 229
+passed = 239
 skipped = 4
 
 # test_planted.py builds a small crate, so it needs cargo, git and patch. The start program needs a static C library.

@@ -72,10 +72,36 @@ pub enum MirroredState {
         /// Exactly as the writer wrote it.
         text: String,
         origin: Box<Origin>,
-        reply_to: Option<u64>,
+        reply_to: Option<BridgeTarget>,
         /// Old history: shown, and never unread.
         quiet: bool,
     },
+}
+
+#[frb(ignore)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BridgeTarget {
+    Discord(u64),
+    Lalia(MessageRef),
+}
+
+/// Only what can go to Discord. Neither attachment references nor the
+/// answered message's text cross the pipe.
+#[frb(ignore)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct PersonPost {
+    pub channel: u64,
+    pub key: MessageRef,
+    pub place: i64,
+    pub name: String,
+    pub text: String,
+    pub deleted: bool,
+    pub files: usize,
+    pub poll: bool,
+    pub newer: bool,
+    pub reply: Option<BridgeTarget>,
+    pub thread: Option<u64>,
+    pub answering: String,
 }
 
 #[frb(ignore)]
@@ -927,7 +953,10 @@ impl Mirror {
         let post = |text: &str, origin: Origin| ChatCommand::Mirror {
             text: text.to_owned(),
             origin: Box::new(origin),
-            reply_to: reply_to.map(|parent| self.message(chat, parent)),
+            reply_to: reply_to.map(|parent| match parent {
+                BridgeTarget::Discord(id) => self.message(chat, id),
+                BridgeTarget::Lalia(key) => key,
+            }),
             requested_ms: time,
             quiet: *quiet,
         };
@@ -1149,10 +1178,11 @@ impl Mirror {
         }
     }
 
-    /// Each row of a channel, the newest first.
+    /// Each row of a channel after the optional line, the newest first.
     fn walk(
         &self,
         channel: u64,
+        since: Option<i64>,
         mut each: impl FnMut(WindowRow) -> Result<(), String>,
     ) -> Result<(), String> {
         let chat = mirrored(self.rt.network_id, channel);
@@ -1163,12 +1193,109 @@ impl Mirror {
                 .window::<ChatFeature>(chat, before.as_ref(), MAX_WINDOW_PAGE_SIZE)
                 .map_err(|e| e.to_string())?;
             whole(&page.status)?;
-            page.rows.into_iter().rev().try_for_each(&mut each)?;
+            for row in page.rows.into_iter().rev() {
+                if let (Some(line), WindowRow::Item { place, .. }) = (since, &row)
+                    && *place <= line
+                {
+                    return Ok(());
+                }
+                each(row)?;
+            }
             before = page.older_cursor;
             if before.is_none() {
                 return Ok(());
             }
         }
+    }
+
+    pub fn watch_rows(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.rt.node.watch_state()
+    }
+
+    pub fn revision(&self, channel: u64) -> Result<TimelineToken, String> {
+        let chat = mirrored(self.rt.network_id, channel);
+        self.rt.node.timeline_token(chat).map_err(|e| e.to_string())
+    }
+
+    /// An erased post has no row in `people` any more, like one that has not
+    /// come back into a new store. Only this tells them apart.
+    pub fn erased(&self, channel: u64, key: MessageRef) -> Result<bool, String> {
+        let chat = mirrored(self.rt.network_id, channel);
+        self.rt.node.erased(chat, key).map_err(|e| e.to_string())
+    }
+
+    /// Only members of this mirrored channel, oldest first. The line excludes
+    /// the post at that very place. While the store fills again the channel
+    /// itself may be absent. No rows then, and no implied withdrawals.
+    pub fn people(&self, channel: u64, since: i64) -> Result<Vec<PersonPost>, String> {
+        if self.called(channel)?.is_none() {
+            return Ok(Vec::new());
+        }
+        let chat = mirrored(self.rt.network_id, channel);
+        self.row(chat, self.message(chat, 0))?;
+        let node = &self.rt.node;
+        let names = node.directory().map_err(|e| e.to_string())?;
+        let name = |member| names.member_name(member).unwrap_or("Lalia").to_owned();
+        let mut rows = Vec::new();
+        self.walk(channel, Some(since), |row| {
+            let WindowRow::Item {
+                item_key,
+                place,
+                view,
+                author,
+                ..
+            } = row
+            else {
+                return Ok(());
+            };
+            let Some(ChatAuthorId::Member(member)) = author else {
+                return Ok(());
+            };
+            let data: ChatItemData = decode_cbor(&view.data).map_err(|e| e.to_string())?;
+            if data.origin.is_some() || data.author != ChatAuthorId::Member(member) {
+                return Ok(());
+            }
+            let mut post = PersonPost {
+                channel,
+                key: decode_chat_item_key(&item_key).ok_or("bad message key")?,
+                place,
+                name: name(member),
+                text: view.text.unwrap_or_default(),
+                deleted: view.status == ItemStatus::Deleted,
+                files: data.files.len(),
+                poll: data.poll.is_some(),
+                newer: data.newer,
+                reply: None,
+                thread: None,
+                answering: String::new(),
+            };
+            if let Some(key) = view.after {
+                post.reply = Some(BridgeTarget::Lalia(
+                    decode_chat_item_key(&key).ok_or("bad reply key")?,
+                ));
+                // A parent can be much older than the line.
+                let parent = node
+                    .window_with_names::<ChatFeature>(chat, Some(&key), WindowPart::Newest, 1)
+                    .map_err(|e| e.to_string())?;
+                if let Some(WindowRow::Item { view, .. }) = parent.page.rows.into_iter().next()
+                    && view.status == ItemStatus::Shown
+                {
+                    let data: ChatItemData = decode_cbor(&view.data).map_err(|e| e.to_string())?;
+                    if let Some(origin) = data.origin {
+                        let shown = origin.shown();
+                        post.reply = Some(BridgeTarget::Discord(origin.fixed.id));
+                        post.thread = shown.thread;
+                        post.answering = shown.name.unwrap_or_default();
+                    } else if let ChatAuthorId::Member(writer) = data.author {
+                        post.answering = names.member_name(writer).unwrap_or_default().to_owned();
+                    }
+                }
+            }
+            rows.push(post);
+            Ok(())
+        })?;
+        rows.reverse();
+        Ok(rows)
     }
 
     /// The messages of the bridge that Lalia shows in this channel, by Discord's
@@ -1182,7 +1309,7 @@ impl Mirror {
         // Not before all rows are here. No message has the ID 0.
         let chat = mirrored(self.rt.network_id, channel);
         self.row(chat, self.message(chat, 0))?;
-        self.walk(channel, |row| {
+        self.walk(channel, None, |row| {
             // Of a damaged one nobody can say what it was.
             if let WindowRow::Item { view, author, .. } = row
                 && matches!(author, Some(ChatAuthorId::Device(_)))
@@ -1207,7 +1334,7 @@ impl Mirror {
     pub fn rows(&self, channel: u64) -> Result<Vec<MirroredRow>, String> {
         let mut rows = Vec::new();
         let mut places = BTreeMap::new();
-        self.walk(channel, |row| {
+        self.walk(channel, None, |row| {
             let WindowRow::Item {
                 item_key,
                 view,

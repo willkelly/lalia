@@ -1,6 +1,6 @@
 #!/bin/bash
 # The bridge from the Discord server into the real network: bridge/IMPORT.md
-# says it step by step. Nothing is sent to Discord.
+# says it step by step. Only channels chosen with mirror.py send go to Discord.
 #
 #     tool/discord-bridge.sh PROGRAMS [history|saved FILE|files FOLDER|compare|lines|token]
 #     tool/discord-bridge.sh PROGRAMS pack|unpack FILE|take-back|forget|run
@@ -73,8 +73,8 @@ if [ "$what" = lines ]; then
     exit
 fi
 echo "The bridge is in $dir"
-echo "Nothing is sent to Discord. Ctrl+C stops the bridge at any time, and the same"
-echo "command goes on later."
+echo "It writes to Discord only in channels chosen with the word send."
+echo "Ctrl+C stops the bridge at any time, and the same command goes on later."
 if [ ! -e "$dir/server" ]; then
     read -r -p "Discord server ID: " guild
 fi
