@@ -1,8 +1,10 @@
+import 'package:flutter/gestures.dart' show kPrimaryButton, kSecondaryButton;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
+import 'package:lalia/ui/members.dart';
 import 'package:lalia/ui/model.dart';
 
 import 'scale_test.dart' show checkFit;
@@ -152,7 +154,7 @@ void main() {
           await tester.enterText(_query, 'sam');
           await tester.pumpAndSettle();
           expect(find.text('1 match'), findsOneWidget);
-          await click(tester, byId('member:$_sam'));
+          await click(tester, byId('member-details:$_sam'));
           await tester.pumpAndSettle();
           expect(find.text(_phone), findsNothing);
           await click(tester, find.text('Account and device IDs'));
@@ -166,7 +168,7 @@ void main() {
             case 'escape':
               await pressKey(tester, LogicalKeyboardKey.escape);
             case 'message':
-              await click(tester, byId('message-member:$_sam'));
+              await click(tester, byId('member:$_sam'));
           }
           await tester.pumpAndSettle();
           expect(typingIn(tester), [exit == 'message' ? '@$_sam' : '#general']);
@@ -193,14 +195,14 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(_query, 'Sam');
     await tester.pumpAndSettle();
-    final message = byId('message-member:$_sam');
+    final message = byId('member:$_sam');
     await tester.ensureVisible(message);
     await tester.pumpAndSettle();
     expect(message.hitTestable(), findsOneWidget);
     expectButtonName(
       tester,
-      message,
-      'Message ${store.state.memberName(_phone)}',
+      byId('member-details:$_sam'),
+      'Show details of ${store.state.memberName(_phone)}',
     );
     checkFit(tester, 'Friends search at 3×');
     store.dispatch(_snapshot(rev: 2, members: {_local: _own}, direct: true));
@@ -222,6 +224,82 @@ void main() {
     await click(tester, byId('show-chat'));
     await tester.pumpAndSettle();
     expect(store.state.inFriends, isFalse);
+  });
+
+  testWidgets('a click in People writes to that person, and never to me', (
+    tester,
+  ) async {
+    final wire = Wire(ReferenceMachine())..hold = true;
+    final store = await pumpApp(tester, core: wire);
+    void members(Map<String, String> who, int rev) =>
+        store.dispatch(_snapshot(rev: rev, direct: true, members: who));
+    members({_local: _own, _phone: _sam}, 1);
+    store.dispatch(const SelectChat('#general'));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ListenableBuilder(
+          listenable: store,
+          builder: (_, _) => PeopleColumn(
+            state: store.state,
+            dispatch: store.dispatch,
+            fold: const SizedBox(),
+          ),
+        ),
+      ),
+    );
+    final sam = byId('people:$_sam');
+    await tester.tap(sam);
+    expect(store.state.activeChat, '@$_sam');
+    expect(store.state.items.map((i) => i.chat), ['@$_sam']);
+    expect(store.state.dialog, isNull);
+
+    store.dispatch(const SelectChat('#general'));
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.tap(sam);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    expect(store.state.items.map((i) => i.chat), ['#general', '@$_sam']);
+
+    // The same from the keyboard.
+    final place = tester.getRect(sam);
+    final tile = find.byWidgetPredicate(
+      (w) => w is ListTile && tester.getRect(find.byWidget(w)) == place,
+    );
+    final focus = Focus.of(
+      tester.element(
+        find.descendant(of: tile, matching: find.byType(Text)).first,
+      ),
+    );
+    for (final (key, beside) in [
+      (LogicalKeyboardKey.enter, true),
+      (LogicalKeyboardKey.contextMenu, false),
+    ]) {
+      store.dispatch(const SelectChat('#general'));
+      await tester.pump();
+      focus.requestFocus();
+      await tester.pump();
+      if (beside) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      if (beside) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(store.state.dialog, beside ? isNull : isA<MembersDialog>());
+      expect(store.state.activeChat, beside ? '@$_sam' : '#general');
+      store.dispatch(const Escape());
+      await tester.pump();
+    }
+
+    for (final (target, button) in [
+      (sam, kSecondaryButton),
+      (byId('people:$_own'), kPrimaryButton),
+    ]) {
+      store.dispatch(const SelectChat('#general'));
+      await tester.pump();
+      await tester.tap(target, buttons: button);
+      expect(store.state.dialog, isA<MembersDialog>());
+      expect(store.state.activeChat, '#general');
+      store.dispatch(const Escape());
+      await tester.pump();
+    }
+    expect(wire.ops('submit'), isEmpty);
   });
 
   testWidgets('start a message with one account, even with two devices', (

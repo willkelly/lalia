@@ -16,13 +16,14 @@ export const settings = {
 // Discord, and nothing else can be reached. Whatever the service writes to its
 // log must be the one fixed line.
 export function service(folder, discord, { bindings = {}, limit = 1e6 } = {}) {
-  const code = ["first", "worker", "bytes", "discord", "limit", "network", "notices", "rules"].map(name => ({ type: "ESModule", path: `${name}.mjs` }));
+  const code = ["first", "worker", "bytes", "discord", "downloads", "limit", "network", "notices", "rules"].map(name => ({ type: "ESModule", path: `${name}.mjs` }));
   return new Miniflare(convertV4MiniflareOptions({
     compatibilityDate: "2026-09-01", modulesRoot: ".",
     modules: [...code, { type: "CompiledWasm", path: "rules.wasm" }],
     bindings: { ...settings, ...bindings }, resourcePersistencePath: folder,
     durableObjects: Object.fromEntries(["Network", "Registration", "Recovery"]
       .map(className => [className, { className, useSQLite: true }])),
+    r2Buckets: ["RELEASES"],
     ratelimits: { AUTH_BURST: { namespace_id: "1763452881", simple: { limit, period: 10 } } },
     outboundService: discord, handleStructuredLogs: ({ message }) => logged.push(message),
   }));

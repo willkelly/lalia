@@ -423,6 +423,9 @@ fn frame_steps(store: &CoreStore, chat: AudienceId) -> [u64; 3] {
     let (_, page) = order::measured(store, || {
         store.window::<ChatFeature>(chat, None, 50).unwrap()
     });
+    let (newest, seek) = order::measured(store, || store.newest_message(chat).unwrap());
+    assert!(newest.is_some());
+    assert!(seek.total_vm_steps < 200, "{seek:?}");
     let pace = Pace {
         none: 256,
         ..Pace::default()
@@ -435,6 +438,25 @@ fn frame_steps(store: &CoreStore, chat: AudienceId) -> [u64; 3] {
     assert!(hits.is_empty() && matches!(end, End::More), "{end:?}");
     assert_eq!((search.checked, search.unreadable), (256, 0));
     [summary, page, step].map(|work| work.total_vm_steps)
+}
+
+/// Also if many were written in the same millisecond, as by a bridge.
+#[test]
+fn the_newest_message_is_one_seek_among_equals() {
+    let mut store = open(CoreConfig::memory(builtin_features()));
+    let chat = seed_aud(1);
+    let (writers, _shares) = prepare(&mut store, &[chat], true);
+    for n in 1..=300 {
+        let post = Post::new(&writers, chat, n, n, time(1));
+        store.commit_tx_plan(&post.receive(true)).unwrap();
+    }
+    let page = store.window::<ChatFeature>(chat, None, 1).unwrap();
+    let Some(lalia_contract::WindowRow::Item { place, .. }) = page.rows.first() else {
+        panic!("no message: {page:?}");
+    };
+    let (newest, seek) = order::measured(&store, || store.newest_message(chat).unwrap());
+    assert_eq!(newest, Some(*place));
+    assert!(seek.total_vm_steps < 200, "{seek:?}");
 }
 
 #[test]

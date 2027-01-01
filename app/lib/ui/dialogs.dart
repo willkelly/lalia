@@ -615,6 +615,27 @@ class _Settings extends StatelessWidget {
               SetChatFont(s.channelScope, variableWidth: !mono),
             ),
           ),
+          PopupMenuButton<int>(
+            tooltip: '',
+            position: PopupMenuPosition.under,
+            onSelected: (days) =>
+                store.dispatch(SetQuietDays(s.channelScope, days)),
+            itemBuilder: (_) => [
+              for (final MapEntry(key: days, value: name)
+                  in quietChoices.entries)
+                CheckedPopupMenuItem(
+                  value: days,
+                  checked: days == s.channelPrefs.quietDays,
+                  child: Text(name),
+                ),
+            ],
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Fold channels without new messages after'),
+              subtitle: Text(quietLabel(s.channelPrefs.quietDays)),
+              trailing: const Glyph(Icons.expand_more, size: 18),
+            ),
+          ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Load GIFs'),

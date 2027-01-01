@@ -808,6 +808,17 @@ fn check(store: &CoreStore, tape: &Tape, view: Option<&model::View>, runs: &Runs
                     "{phase}: unread count {chat:?}"
                 );
                 assert_eq!(page.rows.len(), bound);
+                let newest = store.newest_message(chat).unwrap();
+                match page.rows.last() {
+                    Some(WindowRow::Item { place, .. }) => {
+                        assert_eq!(newest, Some(*place), "{phase}: newest message {chat:?}");
+                    }
+                    shown => assert_eq!(
+                        newest.is_some(),
+                        shown.is_some(),
+                        "{phase}: newest message {chat:?}"
+                    ),
+                }
                 // This device has received every entry and submitted none.
                 sql::window_rows(chat, FeatureLabel::Chat, &saved.items, page.rows, |_| None);
             }

@@ -1579,6 +1579,7 @@ mod tests {
             [transports::IpConfig::V4 {
                 ip_net: "127.0.0.1/8".parse().unwrap(),
                 port: 0,
+                preferred: None,
                 is_required: true,
                 is_default: true,
             }]

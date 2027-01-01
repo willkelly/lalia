@@ -326,16 +326,15 @@ void main() {
     apply(PickerQuery(sources.last));
     apply(const PickerChoose());
     expect(s.activeChat, sources.last);
-    expect(s.moreExpanded, isTrue);
+    expect(s.shownOrder.map((c) => c.id), contains(s.activeChat));
     directory(2, sources.reversed.toList());
     expect(s.numbers, numbered);
     expect(s.name(s.activeChat!), '#room-120-2');
     apply(SelectChat(sources[101], beside: true));
-    apply(const ToggleMore());
     apply(const OpenOverview());
     apply(OverviewChoose(sources[101]));
     expect(s.activeChat, sources[101]);
-    expect(s.moreExpanded, isTrue);
+    expect(s.shownOrder.map((c) => c.id), contains(s.activeChat));
   });
 
   test('rapid A → B → A keeps the page boundary and foreground error', () {

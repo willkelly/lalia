@@ -22,6 +22,7 @@ class Account {
   secrets = { DISCORD_CLIENT_SECRET: "old one", BETTER_AUTH_SECRET: "old one", RECOVERY_SIGNING_KEY: "old one" };
   classes = ["Registration", "Recovery"];
   bindsDatabase = true;
+  buckets = [];
   database = true;
   others = [];
   // Requests that change something, and those that fail: "METHOD end of path".
@@ -57,7 +58,7 @@ class Account {
   bindings() {
     return [...Object.entries(this.texts).map(([name, text]) => ({ name, type: "plain_text", text })),
       ...Object.keys(this.secrets).map(name => ({ name, type: "secret_text" })),
-      ...this.bindsDatabase ? [{ name: "AUTH_DB", type: "d1", id: uuid(3), database_id: uuid(3) }] : []];
+      ...this.bindsDatabase ? [{ name: "AUTH_DB", type: "d1", id: uuid(3), database_id: uuid(3) }] : [], ...this.buckets];
   }
 
   answer(action, body) {
@@ -86,7 +87,7 @@ class Account {
       case `GET /workers/services/${worker}`:
         return { id: worker, default_environment: { environment: "production", script: { id: worker, tag: "t", last_deployed_from: this.from, tags: [] } } };
       case `GET ${script}/secrets`: return Object.keys(this.secrets).map(name => ({ name, type: "secret_text" }));
-      case `GET ${script}/settings`: return this.from === "dash" ? { bindings: this.bindings() } : {};
+      case `GET ${script}/settings`: return { bindings: this.bindings() };
       case `GET ${script}/versions/${uuid(this.number)}`:
       case `GET /workers/workers/${worker}/versions/${uuid(this.number)}`:
         return { id: uuid(this.number), number: this.number, created_on: "2026-12-18T09:59:00Z", bindings: this.bindings() };
@@ -102,6 +103,7 @@ class Account {
       case `GET /d1/database/${uuid(3)}`: return this.database ? { uuid: uuid(3), name: "lalia-accounts" } : undefined;
       case `DELETE /d1/database/${uuid(3)}`: this.database = false; return {};
       case "GET /pages/projects": return [];
+      case "GET /r2/buckets/lalia-releases": return { name: "lalia-releases" };
       case `PUT ${script}`: return this.upload(JSON.parse(/name="metadata"[^{]*(\{[\s\S]*?\})\r\n--/.exec(body.toString("latin1"))[1]));
       case `POST ${script}/subdomain`: return { enabled: false, previews_enabled: false };
       case `POST ${script}/domains/changeset`: return { added: [], removed: [], updated: [], conflicting: [] };
@@ -122,6 +124,7 @@ class Account {
     of("secret_text").forEach(b => { this.secrets[b.name] = b.text; });
     this.classes = Object.keys(exports).filter(c => exports[c].state !== "deleted");
     this.bindsDatabase = of("d1").length > 0;
+    this.buckets = of("r2_bucket");
     return { id: worker, startup_time_ms: 1 };
   }
 }

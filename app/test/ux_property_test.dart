@@ -326,7 +326,7 @@ Future<String> act(WidgetTester tester, TestCase tc, Store store) async {
       return tapIfThere(f, 'button $name');
     case 12:
       return tc.draw(booleans())
-          ? tapIfThere(byId('more'), 'more channels')
+          ? tapIfThere(byId('quiet'), 'quiet channels')
           : tapIfThere(byHint('Conversations'), 'drawer');
     case 13 || 14:
       // N02: stack, unstack, move within the stack and resize; and

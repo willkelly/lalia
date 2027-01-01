@@ -148,9 +148,9 @@ void main() {
     say(store, '#general', 'm1', 'hello');
     store.dispatch(ToggleReaction('#general', 'm1', emoji));
     await tester.pumpAndSettle();
-    // Conversations, More channels, a reaction and the pane around them.
+    // Conversations, Quiet channels, a reaction and the pane around them.
     expect(byId('chat:#general'), findsOneWidget);
-    expect(byId('more'), findsOneWidget);
+    expect(byId('quiet'), findsOneWidget);
     expect(byId('reaction:#general:m1:$emoji'), findsOneWidget);
     expect(pressedWithoutFocus(tester), isEmpty);
     expect(
@@ -204,7 +204,7 @@ void main() {
 
     await check('the open conversation\'s row', byId('chat:#general'));
     await check('a reaction', byId('reaction:#general:m1:$emoji'));
-    await check('More channels', byId('more'));
+    await check('Quiet channels', byId('quiet'));
     await check('the Simulate bar', byId('sim:two'));
     await check('Send', byId('send:#general'));
     await check('a message', byId('msg:#general:m1'));
@@ -275,7 +275,7 @@ void main() {
     final tabbed = FocusManager.instance.primaryFocus;
     expect(typingGoesTo(tester, '#general'), isFalse);
     // What a browser reports when its own Tab moves the page's focus.
-    final more = tester.getSemantics(byId('more'));
+    final more = tester.getSemantics(byId('quiet'));
     await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);
     more.owner!.performAction(more.id, SemanticsAction.focus);
     await tester.pump();
@@ -286,7 +286,7 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
     await tester.pump();
-    expect(store.state.moreExpanded, isTrue);
+    expect(store.state.quietOpen, isTrue);
     expect(FocusManager.instance.primaryFocus, same(onMore));
     handle.dispose();
   });
@@ -652,13 +652,13 @@ void main() {
   ) async {
     final handle = tester.ensureSemantics();
     final store = await pumpApp(tester);
-    final more = tester.getSemantics(byId('more'));
+    final more = tester.getSemantics(byId('quiet'));
     more.owner!.performAction(more.id, SemanticsAction.focus);
     await tester.pump();
-    await tester.tap(byId('more'));
+    await tester.tap(byId('quiet'));
     // The frame after the click; what gives the keyboard back is queued.
     await tester.pump();
-    expect(store.state.moreExpanded, isTrue);
+    expect(store.state.quietOpen, isTrue);
     final clicked = FocusManager.instance.primaryFocus;
     expect(typingGoesTo(tester, '#general'), isFalse);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.tab);

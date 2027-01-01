@@ -5,7 +5,8 @@ use crate::link_io::{IoFuture, Opener, Socket, Transport};
 use crate::link_timer;
 use ed25519_dalek::Signer;
 use iroh::endpoint::{
-    BindError, BindOpts, Builder, NetReportConfig, QuicTransportConfig, VarInt, presets,
+    BindError, BindOpts, Builder, NetReportConfig, PreferredPorts, QuicTransportConfig, VarInt,
+    presets,
 };
 use iroh::{RelayMap, RelayMode, RelayUrl, SecretKey, TransportAddr};
 #[cfg(feature = "convert")]
@@ -161,6 +162,36 @@ struct Recipe {
 #[error("could not bind the requested UDP port")]
 pub struct PortUnavailable;
 
+const UDP_PORTS: std::ops::RangeInclusive<u16> = 48100..=48399;
+
+fn preferred_ports(public: &[u8; 32]) -> PreferredPorts {
+    let (low, high) = UDP_PORTS.into_inner();
+    let first = low + u16::from_le_bytes([public[0], public[1]]) % (high - low + 1);
+    PreferredPorts::new(UDP_PORTS, first).expect("nonzero ports with first in range")
+}
+
+async fn bind_preferred(
+    builder: Builder,
+    v4: Ipv4Addr,
+    v6: Ipv6Addr,
+    ports: PreferredPorts,
+) -> Result<Endpoint> {
+    // Leave the configured port zero: iroh treats a fixed port as a
+    // possible static mapping on the router. Each family binds separately.
+    let opts = BindOpts::default().set_preferred_ports(ports);
+    let endpoint = builder
+        .clear_ip_transports()
+        .bind_addr_with_opts((v4, 0), opts.clone())?
+        .bind_addr_with_opts((v6, 0), opts.set_is_required(false))?
+        .bind()
+        .await?;
+    let bound = endpoint.bound_sockets();
+    let udp4 = bound.iter().find(|a| a.is_ipv4()).map(|a| a.port());
+    let udp6 = bound.iter().find(|a| a.is_ipv6()).map(|a| a.port());
+    tracing::warn!(udp4, udp6);
+    Ok(endpoint)
+}
+
 async fn bind_port(
     builder: Builder,
     addr: SocketAddrV4,
@@ -194,6 +225,14 @@ impl Opener for Recipe {
             let endpoint = if let Some(addr) = self.port {
                 let ipv6 = self.relays.as_ref().map(|_| Ipv6Addr::UNSPECIFIED);
                 bind_port(builder, addr, ipv6).await?
+            } else if self.relays.is_some() {
+                bind_preferred(
+                    builder,
+                    Ipv4Addr::UNSPECIFIED,
+                    Ipv6Addr::UNSPECIFIED,
+                    preferred_ports(self.key.public().as_bytes()),
+                )
+                .await?
             } else {
                 builder.bind().await?
             };
@@ -698,6 +737,65 @@ mod ports {
     use super::*;
     use std::io::ErrorKind;
     use std::net::{SocketAddr, UdpSocket};
+
+    #[test]
+    fn every_key_visits_every_port_once() {
+        // Only the first two public bytes affect the starting point.
+        let mut public = [0; 32];
+        for prefix in 0..=u16::MAX {
+            public[..2].copy_from_slice(&prefix.to_le_bytes());
+            let first = 48100 + prefix % 300;
+            let expected = (first..=48399).chain(48100..first);
+            assert!(preferred_ports(&public).order(0).eq(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_conflict_on_either_family_keeps_both_families() {
+        let v4 = Ipv4Addr::LOCALHOST;
+        let v6 = Ipv6Addr::LOCALHOST;
+        // Reserve a pair on both families away from the app's range.
+        let (low, four, six) = (20000..30000)
+            .find_map(|p| {
+                let pair = [p, p + 1];
+                let [a, b] = pair.map(|n| UdpSocket::bind((v4, n)));
+                let [c, d] = pair.map(|n| UdpSocket::bind((v6, n)));
+                Some((p, [a.ok()?, b.ok()?], [c.ok()?, d.ok()?]))
+            })
+            .unwrap();
+        let high = low + 1;
+        let ports = PreferredPorts::new(low..=high, high).unwrap();
+        let open = || bind_preferred(endpoint_builder(None), v4, v6, ports);
+        let outside = open().await.unwrap();
+        let bound = outside.bound_sockets();
+        assert_eq!(bound.len(), 2);
+        assert!(bound.iter().all(|a| !(low..=high).contains(&a.port())));
+        let [four_low, four_high] = four;
+        let [six_low, six_high] = six;
+        drop((four_low, six_high));
+        let one = open().await.unwrap();
+        let bound = one.bound_sockets();
+        assert!(bound.contains(&(v4, low).into()), "{bound:?}");
+        assert!(bound.contains(&(v6, high).into()), "{bound:?}");
+        // Reopen while the previous endpoint still owns both sockets.
+        drop((four_high, six_low));
+        let two = open().await.unwrap();
+        let bound = two.bound_sockets();
+        assert!(bound.contains(&(v4, high).into()), "{bound:?}");
+        assert!(bound.contains(&(v6, low).into()), "{bound:?}");
+        for endpoint in [one, two, outside] {
+            endpoint.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fixed_port_in_the_preferred_range_is_still_required() {
+        let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, *UDP_PORTS.start());
+        // If somebody already has it the test needs no socket of its own.
+        let _held = UdpSocket::bind(addr);
+        let result = bind_port(endpoint_builder(None), addr, Some(Ipv6Addr::LOCALHOST)).await;
+        assert!(result.unwrap_err().is::<PortUnavailable>());
+    }
 
     #[tokio::test]
     async fn both_families_take_the_same_port() {

@@ -33,6 +33,7 @@
   pub field lalia_api::api::ChannelViewDto.kind: String
   pub field lalia_api::api::ChannelViewDto.name: String
   pub field lalia_api::api::ChannelViewDto.needs_newer: bool
+  pub field lalia_api::api::ChannelViewDto.newest_message: Option<i64>
   pub field lalia_api::api::ChannelViewDto.own_alert: Option<AlertLevelDto>
   pub field lalia_api::api::ChannelViewDto.person_hex: Option<String>
   pub field lalia_api::api::ChannelViewDto.status: StatusDto

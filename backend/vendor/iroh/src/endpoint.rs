@@ -91,6 +91,8 @@ pub(crate) mod quic;
 
 #[cfg(not(wasm_browser))]
 pub use bind::{BindOpts, InvalidSocketAddr, ToSocketAddr};
+#[cfg(not(wasm_browser))]
+pub use netwatch::PreferredPorts;
 pub use hooks::{AfterHandshakeOutcome, BeforeConnectOutcome, EndpointHooks};
 
 #[cfg(feature = "qlog")]
@@ -474,6 +476,7 @@ impl Builder {
                     config: IpConfig::V4 {
                         ip_net,
                         port: addr.port(),
+                        preferred: opts.preferred,
                         is_required: opts.is_required(),
                         is_default: opts.is_default_route(),
                     },
@@ -496,6 +499,7 @@ impl Builder {
                         ip_net,
                         scope_id: addr.scope_id(),
                         port: addr.port(),
+                        preferred: opts.preferred,
                         is_required: opts.is_required(),
                         is_default: opts.is_default_route(),
                     },

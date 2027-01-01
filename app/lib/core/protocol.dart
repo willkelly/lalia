@@ -84,6 +84,7 @@ class Chat {
     this.alert,
     this.dimmed = false,
     this.needsNewer = false,
+    this.newestMessage,
     this.archived = false,
     this.unread,
   });
@@ -106,6 +107,10 @@ class Chat {
 
   /// It has something that only a later version can show.
   final bool needsNewer;
+
+  /// When the newest message was written, in milliseconds since 1970. Null
+  /// without one, and while the core cannot say.
+  final int? newestMessage;
 
   /// `channel` or `dm`; other values are kept so they survive display.
   final String kind;
@@ -143,6 +148,7 @@ class Chat {
     alert: alertLevelFrom(j['alert']),
     dimmed: j['dimmed'] == true,
     needsNewer: j['needs_newer'] == true,
+    newestMessage: _opt<int>(j, 'newest_message'),
     archived: j['archived'] == true,
   );
 
@@ -154,6 +160,7 @@ class Chat {
     'alert': ?alert?.name,
     if (dimmed) 'dimmed': true,
     if (needsNewer) 'needs_newer': true,
+    'newest_message': ?newestMessage,
     if (archived) 'archived': true,
     'encrypted': ?encrypted,
     'search_key': ?searchKey,

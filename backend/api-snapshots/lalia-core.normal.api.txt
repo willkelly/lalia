@@ -1192,6 +1192,7 @@ pub lalia_core::CoreStore::fn missing_on(self: &Self, disk: &str) -> Result<BTre
 pub lalia_core::CoreStore::fn name_folder_film(self: &mut Self, film: &FileKey, file: &FolderFile) -> Result<()>
 pub lalia_core::CoreStore::fn name_saved_file(self: &mut Self, key: &FileKey, asked: &str, folder: &str, name: &str) -> Result<bool>
 pub lalia_core::CoreStore::fn named_file(self: &Self, key: &FileKey) -> Result<Option<FileRef>>
+pub lalia_core::CoreStore::fn newest_message(self: &Self, chat: AudienceId) -> Result<Option<i64>>
 pub lalia_core::CoreStore::fn next_draft_file(self: &mut Self) -> Result<u32>
 pub lalia_core::CoreStore::fn next_house(self: &mut Self, after: Option<AudienceId>, limit: u64) -> Result<Vec<(AudienceId, Decision)>>
 pub lalia_core::CoreStore::fn next_unreadable(self: &Self, after: i64) -> Result<Option<UnreadableRecord>>
@@ -1424,6 +1425,7 @@ pub lalia_core::store::CoreStore::fn missing_on(self: &Self, disk: &str) -> Resu
 pub lalia_core::store::CoreStore::fn name_folder_film(self: &mut Self, film: &FileKey, file: &FolderFile) -> Result<()>
 pub lalia_core::store::CoreStore::fn name_saved_file(self: &mut Self, key: &FileKey, asked: &str, folder: &str, name: &str) -> Result<bool>
 pub lalia_core::store::CoreStore::fn named_file(self: &Self, key: &FileKey) -> Result<Option<FileRef>>
+pub lalia_core::store::CoreStore::fn newest_message(self: &Self, chat: AudienceId) -> Result<Option<i64>>
 pub lalia_core::store::CoreStore::fn next_draft_file(self: &mut Self) -> Result<u32>
 pub lalia_core::store::CoreStore::fn next_house(self: &mut Self, after: Option<AudienceId>, limit: u64) -> Result<Vec<(AudienceId, Decision)>>
 pub lalia_core::store::CoreStore::fn next_unreadable(self: &Self, after: i64) -> Result<Option<UnreadableRecord>>

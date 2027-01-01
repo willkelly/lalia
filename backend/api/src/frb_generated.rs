@@ -5929,6 +5929,7 @@ impl SseDecode for crate::api::ChannelViewDto {
         let mut var_alert = <Option<crate::api::AlertLevelDto>>::sse_decode(deserializer);
         let mut var_dimmed = <bool>::sse_decode(deserializer);
         let mut var_needsNewer = <bool>::sse_decode(deserializer);
+        let mut var_newestMessage = <Option<i64>>::sse_decode(deserializer);
         let mut var_unconfirmed = <u64>::sse_decode(deserializer);
         let mut var_unconfirmedAtLeave = <Option<u64>>::sse_decode(deserializer);
         return crate::api::ChannelViewDto {
@@ -5943,6 +5944,7 @@ impl SseDecode for crate::api::ChannelViewDto {
             alert: var_alert,
             dimmed: var_dimmed,
             needs_newer: var_needsNewer,
+            newest_message: var_newestMessage,
             unconfirmed: var_unconfirmed,
             unconfirmed_at_leave: var_unconfirmedAtLeave,
         };
@@ -10955,6 +10957,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChannelViewDto {
             self.alert.into_into_dart().into_dart(),
             self.dimmed.into_into_dart().into_dart(),
             self.needs_newer.into_into_dart().into_dart(),
+            self.newest_message.into_into_dart().into_dart(),
             self.unconfirmed.into_into_dart().into_dart(),
             self.unconfirmed_at_leave.into_into_dart().into_dart(),
         ]
@@ -14641,6 +14644,7 @@ impl SseEncode for crate::api::ChannelViewDto {
         <Option<crate::api::AlertLevelDto>>::sse_encode(self.alert, serializer);
         <bool>::sse_encode(self.dimmed, serializer);
         <bool>::sse_encode(self.needs_newer, serializer);
+        <Option<i64>>::sse_encode(self.newest_message, serializer);
         <u64>::sse_encode(self.unconfirmed, serializer);
         <Option<u64>>::sse_encode(self.unconfirmed_at_leave, serializer);
     }

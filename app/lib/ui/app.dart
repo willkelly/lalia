@@ -135,13 +135,9 @@ class StripFit {
     final inset = !solo
         ? 0.0
         : switch (space.column!.width) {
-            ColumnWidth.automatic => max(
-              0.0,
-              (width - 1120 * max(1.0, lineScale(context))) / 2,
-            ),
+            ColumnWidth.automatic || ColumnWidth.full => 0.0,
             ColumnWidth.half => width / 4,
             ColumnWidth.wide => width / 6,
-            ColumnWidth.full => 0.0,
           };
     padding = EdgeInsets.only(
       left: left ? edge : inset,

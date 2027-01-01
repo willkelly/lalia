@@ -48,6 +48,13 @@ export class Network extends DurableObject {
     return new Uint8Array(await crypto.subtle.sign("Ed25519", key, message));
   }
 
+  // Whether the rules would let this person in now. Keeps nothing, so an app
+  // that is just signing in is not disturbed.
+  admits(person) {
+    return this.#alone(async () => this.#call("ask", Uint8Array.of(access.indexOf(person.access)),
+      await this.#member(person.id)).kind !== "refused");
+  }
+
   // Keeps a login that may come in. Otherwise gives the reason.
   login(id, challenge, person) {
     return this.#alone(async () => {

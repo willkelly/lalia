@@ -780,6 +780,25 @@ void main() {
     checkScreen(tester, store.state, 'back from peek');
   }, variant: desktop);
 
+  testWidgets('a lone chat fills the window, also after it is maximized', (
+    tester,
+  ) async {
+    await withDev(tester, size: const Size(1280, 800));
+    final strip = find.byKey(const ValueKey('strip')).last;
+    for (final size in const [Size(1280, 800), Size(2560, 1400)]) {
+      tester.view.physicalSize = size;
+      await tester.pumpAndSettle();
+      expect(shown(tester), ['#dev']);
+      expect(rect(tester, '#dev').left, tester.getRect(strip).left);
+      expect(rect(tester, '#dev').right, tester.getRect(strip).right);
+    }
+    await alt(tester, LogicalKeyboardKey.keyW);
+    expect(
+      rect(tester, '#dev').width,
+      closeTo(tester.getSize(strip).width / 2, 1),
+    );
+  }, variant: desktop);
+
   testWidgets(
     'width presets follow focus, yield to narrow windows and Open beside',
     (tester) async {

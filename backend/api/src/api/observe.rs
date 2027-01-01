@@ -448,6 +448,7 @@ pub fn read_files(id: u64, chat_id_hex: &str) -> Result<Vec<FileDto>, String> {
     let (rt, chat) = session_and_aud(id, "chat_id", chat_id_hex)?;
     let names = rt.node.directory().map_err(|e| e.to_string())?;
     let files = rt.node.files(&[chat]).into_iter();
+    let files = files.filter(|(row, _)| row.key.chat == chat);
     Ok(files.map(|(row, state)| file(row, state, &names)).collect())
 }
 

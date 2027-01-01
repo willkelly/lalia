@@ -4,12 +4,16 @@
 import { env } from "cloudflare:workers";
 import { base64url, digest, hex, same } from "./bytes.mjs";
 import { authorizeURL, visitor } from "./discord.mjs";
+import { file, newest, pass, passed } from "./downloads.mjs";
 import { limited } from "./limit.mjs";
 import notices from "./notices.mjs";
 
 export { Network } from "./network.mjs";
 
-const cookieName = "__Host-lalia-join";
+// The sign-in that this browser began, for the app and for the download page.
+// Each has its own, so that neither ends the other.
+const join = "__Host-lalia-join";
+const visit = "__Host-lalia-visit";
 const callback = "/api/auth/callback/discord";
 const word = /^[\w-]{43}$/;
 // A roster has at most 256 KiB, and travels as base64 inside JSON.
@@ -29,10 +33,20 @@ const page = (status, text, extra) => new Response(`<!doctype html><html lang="e
 <p><small>Free software under the GNU Affero General Public License, version 3 or later. Source: <a href="${source}">${source}</a>\
 ${env.SOURCE_COMMIT ? `, built from ${env.SOURCE_COMMIT}` : ""}. <a href="/notices">Parts by others</a></small></p></html>`,
 { status, headers: { ...security, "Content-Type": "text/html; charset=utf-8", ...extra } });
+// The one page with a style of its own. Its policy names exactly this style.
+const style = `body{max-width:44rem;margin:2rem auto;padding:0 1rem;font:1rem/1.5 system-ui,sans-serif;color-scheme:light dark}
+section{margin:1rem 0;padding:.25rem 1rem;border:1px solid #8888;border-radius:.5rem}h2{font-size:1.2rem}
+pre{white-space:pre-wrap;font:inherit}.get{font-weight:600}.sum{font-size:.75rem;opacity:.7;overflow-wrap:anywhere}`;
+const downloads = async (status, text, extra) => page(status, `<style>${style}</style>${text}`, {
+  "Content-Security-Policy": security["Content-Security-Policy"].replace(";", `; style-src 'sha256-${(await digest(style)).toBase64()}';`),
+  ...extra });
 const redirect = (to, cookie) => new Response(null, { status: 302, headers: { ...security, Location: to, "Set-Cookie": cookie } });
-const setCookie = (value, age) => `${cookieName}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`;
-const cookie = request => request.headers.get("Cookie")?.split("; ")
-  .find(part => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1) ?? "";
+const setCookie = (name, value, age) => `${name}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`;
+// What this browser began under that name, if Discord answers exactly that.
+async function begun(name, request, url) {
+  const value = request.headers.get("Cookie")?.split("; ").find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
+  return value && same(url.searchParams.get("state") ?? "", base64url(await digest(value))) ? value : null;
+}
 const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 const network = (env, ctx) => ctx.exports.Network.getByName(env.NETWORK_ID);
 
@@ -45,20 +59,46 @@ function started([port, state, challenge]) {
 async function begin(url, env) {
   const values = ["port", "state", "challenge"].map(key => url.searchParams.get(key));
   if (!started(values)) return page(400, "Start signing in from Lalia.");
-  const value = [...values, random()].join(".");
+  return toDiscord(env, join, [...values, random()].join("."));
+}
+
+async function toDiscord(env, name, value) {
   const state = base64url(await digest(value));
-  return redirect(authorizeURL(env, env.PUBLIC_ORIGIN + callback, state), setCookie(value, 600));
+  return redirect(authorizeURL(env, env.PUBLIC_ORIGIN + callback, state), setCookie(name, value, 600));
+}
+
+// For the download page only a browser signs in, and no app waits for it.
+async function finishDownload(url, env, ctx) {
+  const answer = (status, text) => downloads(status, text, { "Set-Cookie": setCookie(visit, "", 0) });
+  const again = `<a href="/download/sign-in">Sign in again</a>`;
+  if (url.searchParams.get("error") === "access_denied") return answer(403, `You did not sign in. ${again}`);
+  const person = await visitor(env, env.PUBLIC_ORIGIN + callback, url.searchParams.get("code") ?? "");
+  if (!person) return answer(503, `Discord gave no answer. ${again}`);
+  if (!await network(env, ctx).admits(person)) {
+    return answer(403, "Lalia is only for people with its role on our Discord server. Ask whoever invited you.");
+  }
+  const reply = redirect("/download", setCookie(visit, "", 0));
+  reply.headers.append("Set-Cookie", await pass(env));
+  return reply;
+}
+
+async function download(request, url, env) {
+  if (!await passed(request, env)) {
+    return downloads(url.pathname === "/download" ? 200 : 403,
+      `Lalia is a chat between friends. <a href="/download/sign-in">Sign in with Discord</a> to download it.`);
+  }
+  if (url.pathname === "/download") return downloads(200, await newest(env) ?? "There is no version here yet.");
+  return await file(request, env, url.pathname, security)
+    ?? downloads(404, `This file is not here. <a href="/download">See the newest version</a>`);
 }
 
 async function finish(request, url, env, ctx) {
-  const value = cookie(request);
-  const app = started(value.split("."));
-  if (!app || !same(url.searchParams.get("state") ?? "", base64url(await digest(value)))) {
-    return page(400, "This sign-in has expired. Start it again in Lalia.");
-  }
+  if (await begun(visit, request, url)) return finishDownload(url, env, ctx);
+  const app = started((await begun(join, request, url) ?? "").split("."));
+  if (!app) return page(400, `This sign-in has expired. Start it again in Lalia, or on <a href="/download">the download page</a>.`);
   // Always to this machine, whatever was asked for.
   const back = answer => redirect(`http://127.0.0.1:${app.port}/lalia?${new URLSearchParams({ state: app.state, ...answer })}`,
-    setCookie("", 0));
+    setCookie(join, "", 0));
   if (url.searchParams.get("error") === "access_denied") return back({ error: "cancelled" });
   const person = await visitor(env, env.PUBLIC_ORIGIN + callback, url.searchParams.get("code") ?? "");
   if (!person) return back({ error: "unavailable" });
@@ -127,10 +167,12 @@ async function route(request, env, ctx) {
     return request.method === "GET" ? page(429, "Too many requests. Wait a moment, then start again in Lalia.", wait)
       : json(429, { error: "rate_limited" }, wait);
   }
+  if (/^GET \/download(\/[0-9a-f]{64}\/.*)?$/.test(action)) return download(request, url, env);
   switch (action) {
     case "GET /": return page(200, "Lalia is a chat between friends. Start signing in from the app.");
     case "GET /notices": return new Response(notices, { headers: { ...security, "Content-Type": "text/plain; charset=utf-8" } });
     case "GET /join": return begin(url, env);
+    case "GET /download/sign-in": return toDiscord(env, visit, random());
     case `GET ${callback}`: return finish(request, url, env, ctx);
     case "POST /network/ask":
     case "POST /network/join":

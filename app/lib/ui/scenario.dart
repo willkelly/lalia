@@ -133,7 +133,7 @@ class _ScenarioBarState extends State<ScenarioBar> {
     final unsaved = _latest((r) => !r.history && r.status != 'queued');
     final last = active == null ? null : s.rowsOf(active).lastOrNull;
     final dm = s.dms.firstOrNull;
-    final hidden = s.more.firstOrNull;
+    final hidden = s.quietChannels.firstOrNull;
     // The receipt controls can act on a post in a hidden conversation.
     // Identify the latest text submission independently of the open panes.
     var count = 0;

@@ -7,6 +7,8 @@ doesn't require the [Discord bridge](../bridge/README.md).
 | File | |
 |---|---|
 | `worker.mjs` | the addresses, the sign-in with Discord, the relays' question |
+| `downloads.mjs` | the page with the finished apps, for people with the role |
+| `publish.mjs` | puts a release into the bucket of that page |
 | `network.mjs` | the one object that keeps the roster and the open sign-ins, and signs |
 | `rules.wasm`, `notices.mjs` | the rules, built from `backend/service`, and the licences of the packages in them; not in git |
 | `rules.mjs` | calls the rules, here, in `founder.mjs` and in `deploy.mjs` |

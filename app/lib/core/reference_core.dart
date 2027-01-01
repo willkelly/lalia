@@ -26,11 +26,15 @@ const List<String> _moreChannels = [
   '3d-printing', 'electronics', 'mechanical-keys', 'weekend', 'trading', //
 ];
 
+/// A message of September 2020, so these are quiet channels.
+const longAgo = 1600000000000;
+
 /// The directory in wireframe order, without rooms.
 final List<Chat> wireframeDirectory = List.unmodifiable([
   for (final c in _channels) Chat(id: '#$c', name: '#$c', kind: 'channel'),
   for (final d in _dms) Chat(id: '@$d', name: '@$d', kind: 'dm'),
-  for (final c in _moreChannels) Chat(id: '#$c', name: '#$c', kind: 'channel'),
+  for (final c in _moreChannels)
+    Chat(id: '#$c', name: '#$c', kind: 'channel', newestMessage: longAgo),
 ]);
 
 class _Emoji {

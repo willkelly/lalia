@@ -99,6 +99,7 @@
   pub field lalia_node::sync::app::Channel.audience_id: lalia_proto::ids::AudienceId
   pub field lalia_node::sync::app::Channel.kind: &'static str
   pub field lalia_node::sync::app::Channel.name: String
+  pub field lalia_node::sync::app::Channel.newest_message: Option<i64>
   pub field lalia_node::sync::app::Channel.person: Option<lalia_proto::ids::MemberId>
   pub field lalia_node::sync::app::Channel.status: lalia_contract::ChatStatus
   pub field lalia_node::sync::app::Channel.summary: lalia_core::Summary

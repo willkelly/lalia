@@ -761,6 +761,7 @@ Row? _rowOf(
             alert: alertLevelFrom(c.alert?.name),
             dimmed: c.dimmed,
             needsNewer: c.needsNewer,
+            newestMessage: c.newestMessage,
             archived: c.archived,
             unread: c.unreadCount,
           ),

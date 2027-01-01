@@ -688,7 +688,7 @@ void main() {
           );
           store.dispatch(DraftChanged(chat, long, 0, 0));
         }
-        store.dispatch(const ToggleMore());
+        store.dispatch(const ToggleGroup(archived: false));
         await tester.pump();
         await tester.pump();
         switch (cover) {

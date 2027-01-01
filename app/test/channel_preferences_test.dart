@@ -372,6 +372,47 @@ void main() {
     }
   });
 
+  test('a pin and a move made early go over the saved list', () async {
+    final root = Directory.systemTemp.createTempSync('early-list-');
+    addTearDown(() => root.deleteSync(recursive: true));
+    final local = 'c' * 64, remote = 'a' * 64;
+    File('${root.path}/$local-$remote.json.lock').createSync();
+    Future<void> open(void Function(Store) act, void Function(Store) check) =>
+        () async {
+          final peer = _Peer(root.path, local, remote);
+          final store = Store(peer, clientId: 'early');
+          try {
+            act(store);
+            await store.flushDrafts();
+            await store.flushChannelPreferences();
+            check(store);
+            expect(store.channelError, isNull);
+          } finally {
+            await store.close();
+            await peer.close();
+          }
+        }();
+
+    List<String> ids(Store s) => [for (final c in s.state.channels) c.id];
+    late List<String> saved;
+    await open((_) {}, (s) {
+      final scope = s.state.channelScope;
+      s.dispatch(PinChannel(scope, '#music', on: true));
+      s.dispatch(MoveChannel(scope, '#dev', '#general', after: false));
+      saved = ids(s);
+      expect(saved.take(3), ['#music', '#dev', '#general']);
+    });
+    await open((s) {
+      // The saved list is not here yet.
+      expect(ids(s), isNot(saved));
+      final scope = s.state.channelScope;
+      s.dispatch(PinChannel(scope, '#dev', on: true));
+    }, (s) => expect(ids(s), ['#music', '#dev', ...saved.skip(2)]));
+    await open((_) {}, (s) {
+      expect(ids(s).take(3), ['#music', '#dev', '#general']);
+    });
+  });
+
   property('rapid A/B/A changes merge with the right history before close', (
     tc,
   ) async {

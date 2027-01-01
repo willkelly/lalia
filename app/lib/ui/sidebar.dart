@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'dart:ui' show SemanticsHitTestBehavior;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/scheduler.dart';
@@ -13,7 +14,7 @@ import 'hint.dart';
 import 'room.dart';
 import 'ident.dart';
 import 'model.dart';
-import 'pane.dart' show Glyph, iconScale, lineScale, touchTargets;
+import 'pane.dart' show DragLabel, Glyph, iconScale, lineScale, touchTargets;
 import 'person_row.dart';
 import 'store.dart';
 import 'theme.dart';
@@ -69,6 +70,9 @@ class Sidebar extends StatelessWidget {
         : unread > 99
         ? '99+'
         : '$unread';
+    final channels = s.channels;
+    final quiet = s.quietChannels;
+    final archived = s.archivedChannels;
     final groups = [
       if (s.core.mentionRevision != null && s.coreStopped == null)
         [
@@ -85,7 +89,7 @@ class Sidebar extends StatelessWidget {
             ],
           ),
         ],
-      if (s.primary.isNotEmpty)
+      if (channels.isNotEmpty || quiet.isNotEmpty || archived.isNotEmpty)
         [
           if (s.canCreateChannel)
             m.Row(
@@ -106,12 +110,27 @@ class Sidebar extends StatelessWidget {
             )
           else
             const _Section('CHANNELS'),
-          for (final c in s.primary)
-            ChatRow(key: ValueKey(c.id), store: store, chat: c),
-          if (s.more.isNotEmpty) _MoreRow(store: store),
-          if (s.moreExpanded)
-            for (final c in s.more)
+          for (final c in channels) _Movable(store: store, chat: c),
+          if (quiet.isNotEmpty)
+            _GroupRow(
+              store: store,
+              archived: false,
+              open: s.quietOpen,
+              count: quiet.length,
+            ),
+          if (s.quietOpen)
+            for (final c in quiet)
               ChatRow(key: ValueKey(c.id), store: store, chat: c),
+          if (archived.isNotEmpty)
+            _GroupRow(
+              store: store,
+              archived: true,
+              open: s.archivedOpen,
+              count: archived.length,
+              unread: s.hiddenUnread,
+            ),
+          for (final c in s.shownArchived)
+            ChatRow(key: ValueKey(c.id), store: store, chat: c),
         ],
       if (s.dms.isNotEmpty || s.core.messagesPeople || s.core.damagedChats > 0)
         [
@@ -890,6 +909,32 @@ List<PopupMenuItem<void>> channelOptions(Store store, String chat) {
   ];
 }
 
+/// The place of a channel in this list. The order is saved on this device.
+List<PopupMenuEntry<void>> _placeOptions(Store store, String id) {
+  final s = store.state;
+  PopupMenuItem<void>? move(String label, {required bool above}) =>
+      switch (s.neighbour(id, above: above)) {
+        final target? => PopupMenuItem<void>(
+          onTap: () => store.dispatch(
+            MoveChannel(s.channelScope, id, target, after: !above),
+          ),
+          child: Text(label),
+        ),
+        null => null,
+      };
+  final pinned = s.pinned(id);
+  return [
+    if (!s.archived(id))
+      PopupMenuItem<void>(
+        onTap: () =>
+            store.dispatch(PinChannel(s.channelScope, id, on: !pinned)),
+        child: Text(pinned ? 'Unpin' : 'Pin to the top'),
+      ),
+    ?move('Move up', above: true),
+    ?move('Move down', above: false),
+  ];
+}
+
 void _rowMenu(
   BuildContext context,
   Store store,
@@ -909,6 +954,7 @@ void _rowMenu(
       overlay.size,
     ),
     items: [
+      if (state.canCustomizeChannel(id)) ..._placeOptions(store, id),
       if (state.hasOptions(id)) ...channelOptions(store, id),
       if (!state.isOpen(id))
         PopupMenuItem<void>(
@@ -1006,12 +1052,7 @@ class _ChatRowState extends State<ChatRow> {
                   )
                 : null,
           ),
-          Expanded(
-            child: _Line(
-              chat.archived ? '${chat.name} (archived)' : chat.name,
-              style,
-            ),
-          ),
+          Expanded(child: _Line(chat.name, style)),
         ],
         ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 86),
@@ -1025,52 +1066,117 @@ class _ChatRowState extends State<ChatRow> {
   }
 }
 
-class _MoreRow extends StatelessWidget {
-  const _MoreRow({required this.store});
+/// The line above the quiet or the archived channels, which folds them.
+class _GroupRow extends StatelessWidget {
+  const _GroupRow({
+    required this.store,
+    required this.archived,
+    required this.open,
+    required this.count,
+    this.unread = 0,
+  });
 
   final Store store;
+  final bool archived;
+  final bool open;
+  final int count;
+
+  /// In channels that have no row now.
+  final int unread;
 
   @override
   Widget build(BuildContext context) {
     final look = Look.of(context);
-    final s = store.state;
-    final hidden = s.hiddenUnread;
-    final attention =
-        !s.moreExpanded && s.more.any((chat) => s.flagged(chat.id));
+    final name = archived ? 'Archived' : 'Quiet';
     return _RowBox(
-      identifier: 'more',
+      identifier: name.toLowerCase(),
       label:
-          'More channels, ${s.more.length}'
-          '${attention ? ', send needs attention' : ''}'
-          '${hidden > 0 ? ', ${UiState.unreadLabel(hidden)} unread' : ''}',
+          '${open ? 'Fold' : 'Show'} $count ${name.toLowerCase()} '
+          '${count == 1 ? 'channel' : 'channels'}'
+          '${unread > 0 ? ', ${UiState.unreadLabel(unread)} unread' : ''}',
       selected: false,
-      onTap: () => store.dispatch(const ToggleMore()),
+      onTap: () => store.dispatch(ToggleGroup(archived: archived)),
       children: [
         Glyph(
-          s.moreExpanded ? Icons.expand_more : Icons.chevron_right,
+          open ? Icons.expand_more : Icons.chevron_right,
           size: 16,
           color: look.textDim,
         ),
         const SizedBox(width: 6),
-        Expanded(
-          child: _Line(
-            'More channels ${s.more.length}',
-            _type(14, look.textDim),
-          ),
-        ),
-        if (attention)
-          Padding(
-            padding: EdgeInsets.symmetric(horizontal: 5),
-            child: Text(
-              '!',
-              style: TextStyle(
-                color: look.problem,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        if (hidden > 0) Badge(hidden),
+        Expanded(child: _Line('$name $count', _type(14, look.textDim))),
+        if (unread > 0) Badge(unread),
       ],
     );
+  }
+}
+
+/// Only its type keeps a channel out of the places for columns.
+class _Dragged {
+  const _Dragged(this.chat);
+  final String chat;
+}
+
+/// Starts with the mouse alone. A finger scrolls the list.
+class _MouseDraggable extends Draggable<_Dragged> {
+  const _MouseDraggable({
+    required super.data,
+    required super.feedback,
+    required super.child,
+  });
+
+  @override
+  MultiDragGestureRecognizer createRecognizer(
+    GestureMultiDragStartCallback onStart,
+  ) => ImmediateMultiDragGestureRecognizer(
+    supportedDevices: const {PointerDeviceKind.mouse},
+    allowedButtonsFilter: (buttons) => buttons == kPrimaryButton,
+  )..onStart = onStart;
+}
+
+/// A channel that can be dragged to the place of another one.
+class _Movable extends StatelessWidget {
+  _Movable({required this.store, required this.chat})
+    : super(key: ValueKey(chat.id));
+  final Store store;
+  final Chat chat;
+
+  @override
+  Widget build(BuildContext context) => DragTarget<_Dragged>(
+    onWillAcceptWithDetails: (d) =>
+        d.data.chat != chat.id &&
+        store.state.pinned(d.data.chat) == store.state.pinned(chat.id),
+    onAcceptWithDetails: (d) => store.dispatch(
+      MoveChannel(
+        store.state.channelScope,
+        d.data.chat,
+        chat.id,
+        after: _down(d.data.chat),
+      ),
+    ),
+    builder: (context, over, _) {
+      final line = BorderSide(color: Look.of(context).accent, width: 2);
+      final down = over.isNotEmpty && _down(over.first!.chat);
+      return DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          border: over.isEmpty
+              ? null
+              : down
+              ? Border(bottom: line)
+              : Border(top: line),
+        ),
+        child: _MouseDraggable(
+          data: _Dragged(chat.id),
+          feedback: DragLabel(chat.name),
+          child: ChatRow(store: store, chat: chat),
+        ),
+      );
+    },
+  );
+
+  /// It comes from above, so it goes below this one.
+  bool _down(String dragged) {
+    final ids = [for (final c in store.state.channels) c.id];
+    return ids.indexOf(dragged) < ids.indexOf(chat.id);
   }
 }

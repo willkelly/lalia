@@ -183,6 +183,12 @@ SavedChoices readChoices(String? saved) {
           : null,
       window: window,
       dimmed: ids('dimmed'),
+      order: List.unmodifiable(ids('channelOrder')),
+      pinned: List.unmodifiable(ids('pinnedChannels')),
+      quietDays: switch (json['quietDays']) {
+        final int days when isQuietDays(days) => days,
+        _ => firstQuietDays,
+      },
       lastChat: lastChat is String ? lastChat : null,
       variableWidth: json['variableWidth'] == true,
       lines: {
@@ -242,6 +248,7 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
     'lastChat' || 'filmSound' => value is String?,
     'speechMark' => value is int?,
     // An unknown form stays until this particular choice is made here.
+    'quietDays' => isQuietDays(value) || choices.quietDays != firstQuietDays,
     'straightEdge' || 'hyphens' =>
       value is bool? || choices.lines.keys.any((choice) => choice.name == key),
     'talk' => _talk(value) != null,
@@ -279,6 +286,9 @@ String writeChoices(Map<String, Object?> fields, ChannelPreferences choices) {
       'variableWidth': choices.variableWidth,
     for (final choice in LineChoice.values)
       if (fields.containsKey(choice.name)) choice.name: choices.lines[choice],
+    if (fields.containsKey('channelOrder')) 'channelOrder': choices.order,
+    if (fields.containsKey('pinnedChannels')) 'pinnedChannels': choices.pinned,
+    if (fields.containsKey('quietDays')) 'quietDays': choices.quietDays,
     if (fields.containsKey('externalMedia'))
       'externalMedia': choices.externalMedia,
     if (fields.containsKey('filmVolume')) 'filmVolume': choices.filmVolume,

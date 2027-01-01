@@ -260,6 +260,7 @@ void checkInvariants(UiState s, String why) {
   expect(s.activity, elsewhere, reason: why);
 
   expect(s.numbers.values.toSet().length, s.numbers.length, reason: why);
+  final rows = {for (final c in s.shownOrder) c.id};
   var hidden = 0;
   for (final e in s.convs.entries) {
     final c = e.value;
@@ -271,9 +272,19 @@ void checkInvariants(UiState s, String why) {
     }
     expect(s.readable(e.key), readable(s, e.key), reason: 'readable: $why');
     if (readable(s, e.key)) expect(c.unread, 0, reason: 'read: $why');
-    if (s.isMore(e.key) && !s.quiet(e.key)) hidden += c.unread;
+    if (s.archived(e.key) && !rows.contains(e.key) && !s.quiet(e.key)) {
+      hidden += c.unread;
+    }
   }
-  expect(s.hiddenUnread, s.moreExpanded ? 0 : hidden, reason: why);
+  expect(s.hiddenUnread, hidden, reason: why);
+  final order = [for (final c in s.sidebarOrder) c.id];
+  expect(order.toSet(), {for (final c in s.chats) c.id}, reason: why);
+  expect(order, hasLength(s.chats.length), reason: why);
+  for (final c in s.quietChannels) {
+    expect(s.isOpen(c.id) || s.flagged(c.id), isFalse, reason: why);
+    expect(s.conv(c.id).draft, isEmpty, reason: why);
+    expect(s.loudCount(c.id), 0, reason: why);
+  }
   if (s.dialog != null) expect(s.jump, isNull, reason: why);
   if (s.jump != null) expect(s.jump!.length, lessThan(2), reason: why);
   checkShared(s, why);

@@ -523,6 +523,9 @@ class Store extends ChangeNotifier {
     } else if (event is NoLongerAdminRead &&
         previous.channelPrefs != _state.channelPrefs) {
       _channelHistory?.pendingAdmin = false;
+    } else if (event is ListChoice &&
+        previous.channelPrefs != _state.channelPrefs) {
+      _channelHistory?.pendingList.add((event, previous.channelIds));
     } else if (event is SetMessageAlerts) {
       final history = _channelHistory;
       history?.pendingSound = event.sound ?? history.pendingSound;
@@ -1524,7 +1527,9 @@ class Store extends ChangeNotifier {
       _state,
       event,
       recipients: _commandRecipients(),
-      calendarTime: _state.dialog is CalendarDialog ? calendarTime : null,
+      calendarTime: event is CoreSnapshot || _state.dialog is CalendarDialog
+          ? calendarTime
+          : null,
     );
     _state = result.state;
     _theme.value = _state.visibleTheme;
@@ -1960,6 +1965,7 @@ class _ChannelHistory {
   final ChoiceStore _file;
   final ChannelScope scope;
   final pending = <(String, ChannelOption), bool>{};
+  final pendingList = <(ListChoice, List<String>)>[];
   String? pendingChat;
   bool restoreWindow = true;
   bool replaceWindow = false;
@@ -1982,6 +1988,7 @@ class _ChannelHistory {
   TalkChoice? pendingTalk;
   bool get hasPending =>
       pending.isNotEmpty ||
+      pendingList.isNotEmpty ||
       pendingWindow != null ||
       pendingTheme != null ||
       pendingChat != null ||
@@ -2068,6 +2075,7 @@ class _ChannelHistory {
     pendingTalk = null;
     if (loaded == null) {
       pending.clear();
+      pendingList.clear();
       return ChannelPreferencesReceived(
         scope,
         null,
@@ -2077,6 +2085,7 @@ class _ChannelHistory {
     var choices = loaded;
     var error = _notice;
     if (pending.isNotEmpty ||
+        pendingList.isNotEmpty ||
         window != null ||
         theme != null ||
         chat != null && chat != loaded.lastChat ||
@@ -2116,6 +2125,10 @@ class _ChannelHistory {
         choices = choices.toggle(id, option, target: value);
       }
       pending.clear();
+      for (final (event, channels) in pendingList) {
+        choices = event.over(choices, channels);
+      }
+      pendingList.clear();
       try {
         await _file.write(
           choices,

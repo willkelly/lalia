@@ -7005,8 +7005,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChannelViewDto dco_decode_channel_view_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
     return ChannelViewDto(
       idHex: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -7019,8 +7019,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       alert: dco_decode_opt_box_autoadd_alert_level_dto(arr[8]),
       dimmed: dco_decode_bool(arr[9]),
       needsNewer: dco_decode_bool(arr[10]),
-      unconfirmed: dco_decode_u_64(arr[11]),
-      unconfirmedAtLeave: dco_decode_opt_box_autoadd_u_64(arr[12]),
+      newestMessage: dco_decode_opt_box_autoadd_i_64(arr[11]),
+      unconfirmed: dco_decode_u_64(arr[12]),
+      unconfirmedAtLeave: dco_decode_opt_box_autoadd_u_64(arr[13]),
     );
   }
 
@@ -10751,6 +10752,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_alert = sse_decode_opt_box_autoadd_alert_level_dto(deserializer);
     var var_dimmed = sse_decode_bool(deserializer);
     var var_needsNewer = sse_decode_bool(deserializer);
+    var var_newestMessage = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_unconfirmed = sse_decode_u_64(deserializer);
     var var_unconfirmedAtLeave = sse_decode_opt_box_autoadd_u_64(deserializer);
     return ChannelViewDto(
@@ -10765,6 +10767,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       alert: var_alert,
       dimmed: var_dimmed,
       needsNewer: var_needsNewer,
+      newestMessage: var_newestMessage,
       unconfirmed: var_unconfirmed,
       unconfirmedAtLeave: var_unconfirmedAtLeave,
     );
@@ -15781,6 +15784,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_alert_level_dto(self.alert, serializer);
     sse_encode_bool(self.dimmed, serializer);
     sse_encode_bool(self.needsNewer, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.newestMessage, serializer);
     sse_encode_u_64(self.unconfirmed, serializer);
     sse_encode_opt_box_autoadd_u_64(self.unconfirmedAtLeave, serializer);
   }

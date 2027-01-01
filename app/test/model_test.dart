@@ -598,7 +598,7 @@ UiEvent drawEvent(TestCase tc, Sim sim) {
     case 17:
       return const OpenLink('https://example.org/');
     case 18:
-      return const ToggleMore();
+      return ToggleGroup(archived: tc.draw(booleans()));
     case 19:
       return const JumpStart();
     case 20:
@@ -698,7 +698,7 @@ String layout(UiState s) => jsonEncode({
   'space': s.space,
   'dialog': s.dialog?.toJson(),
   'jump': s.jump,
-  'more': s.moreExpanded,
+  'groups': [s.quietOpen, s.archivedOpen],
   'drawer': s.drawerOpen,
 });
 
@@ -774,7 +774,9 @@ void checkSelect(UiState a, UiState b, String chat, bool beside, String why) {
     expect(focused(b), chat, reason: why);
   }
   expect(names(b), names(a), reason: why);
-  if (b.isMore(chat)) expect(b.moreExpanded, isTrue, reason: why);
+  if (b.chat(chat) != null) {
+    expect(b.shownOrder.map((c) => c.id), contains(chat), reason: why);
+  }
 }
 
 /// The completed result belongs to this opening. A pending write, or
@@ -1641,7 +1643,8 @@ void checkStep(
         expect(b.jump, isNull, reason: why);
         expect(arrangement(b), arrangement(a), reason: why);
         expect(focused(b), focused(a), reason: why);
-        expect(b.moreExpanded, a.moreExpanded, reason: why);
+        expect(b.quietOpen, a.quietOpen, reason: why);
+        expect(b.archivedOpen, a.archivedOpen, reason: why);
       }
     case Navigate(:final nav):
       final here = at(arrangement(a), focused(a));
@@ -3243,15 +3246,13 @@ void main() {
       expect(sim.conv('#dev').draft, 'dev draft');
     });
 
-    test('W09: hidden activity is counted until actually read', () {
+    test('W09: a quiet channel comes back with a message, and stays', () {
+      bool quiet() => sim.s.quietChannels.any((c) => c.id == '#woodworking');
+      expect(quiet(), isTrue);
       sim.receive('#woodworking', 'w1', 'new plane');
       sim.receive('#woodworking', 'w2', 'photos soon');
-      expect(sim.s.hiddenUnread, 2);
-      sim.run(const ToggleMore());
-      expect(sim.s.hiddenUnread, 0);
+      expect(quiet(), isFalse);
       expect(sim.conv('#woodworking').unread, 2);
-      sim.run(const ToggleMore());
-      expect(sim.s.hiddenUnread, 2);
 
       sim.run(const OpenPicker());
       sim.run(const PickerQuery('wood'));
@@ -3259,8 +3260,9 @@ void main() {
       expect(sim.conv('#woodworking').unread, 2);
       sim.run(const PickerChoose());
       expect(sim.s.activeChat, '#woodworking');
-      expect(sim.s.moreExpanded, isTrue);
       expect(sim.conv('#woodworking').unread, 0);
+      sim.run(const SelectChat('#dev'));
+      expect(quiet(), isFalse);
     });
 
     test('W10: a visible but unfocused pane stays unread', () {
@@ -3404,7 +3406,7 @@ void main() {
       sim.run(const JumpDigit(1));
       expect(sim.s.jump, isNull);
       expect(sim.s.activeChat, '#woodworking');
-      expect(sim.s.moreExpanded, isTrue);
+      expect(sim.s.channels.map((c) => c.id), contains('#woodworking'));
       expect(sim.conv('#dev').draft, 'draft');
       expect(sim.conv('#dev').selBase, 2);
       expect(sim.s.numbers['#woodworking'], 11);

@@ -61,7 +61,7 @@ void main() {
     expect(find.text('Sent to a peer'), findsOneWidget);
   });
 
-  testWidgets('collapsed channels distinguish failed delivery from unread', (
+  testWidgets('a failed message brings a quiet channel back, and it stays', (
     tester,
   ) async {
     final store = await pumpApp(tester);
@@ -73,13 +73,14 @@ void main() {
       Inject(Command.timeout(chat: '#woodworking', id: 'hidden', attempt: 1)),
     );
     await tester.pump();
-    expect(textIn('more', '!'), findsOneWidget);
-    expect(badgeIn('more'), findsNothing);
+    expect(textIn('chat:#woodworking', '!'), findsOneWidget);
+    expect(badgeIn('chat:#woodworking'), findsNothing);
     store.dispatch(
       Inject(Command.receipt(chat: '#woodworking', id: 'hidden', kind: 'peer')),
     );
     await tester.pump();
-    expect(textIn('more', '!'), findsNothing);
+    expect(byId('chat:#woodworking'), findsOneWidget);
+    expect(textIn('chat:#woodworking', '!'), findsNothing);
   });
 
   testWidgets('a chat shows "!" for a failed message, else a pencil for text', (

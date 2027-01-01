@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/core.dart'
     show DiskFull, DiskIoFailure, EarlierTrial, ProfileBusy;
@@ -97,8 +98,8 @@ List<_Entry> _directory(UiState state) {
   });
 }
 
-/// The same roster and names as Members. The row opens the native details
-/// and actions, without mounting a second dialog or taking typing focus.
+/// The same roster and names as Members. A click opens the person's direct
+/// messages; the right button or the menu key opens Members at that person.
 class PeopleColumn extends StatelessWidget {
   const PeopleColumn({
     super.key,
@@ -162,27 +163,43 @@ class PeopleColumn extends StatelessWidget {
                   }
                   final entry = people[index - 1];
                   final link = entry.link == Presence.here ? null : entry.link;
+                  final person = entry.account;
+                  void details() => dispatch(OpenMembers(expand: entry.id));
+                  void open({bool beside = false}) =>
+                      person != null && state.canMessage(person)
+                      ? dispatch(
+                          MessageMember(
+                            state.memberScope,
+                            person,
+                            beside: beside,
+                          ),
+                        )
+                      : details();
                   return Semantics(
                     key: ValueKey(entry.id),
                     container: true,
                     identifier: ident('people', entry.identity),
-                    child: ListTile(
-                      dense: true,
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: Lalia.gap,
-                      ),
-                      onTap: () => dispatch(OpenMembers(expand: entry.id)),
-                      title: PersonRow(
-                        entry.name,
-                        presence: link,
-                        maxLines: 2,
-                        style: Lalia.tabular.copyWith(
-                          color: look.nick(entry.identity, local: entry.own),
-                          fontSize: 15,
+                    child: _PersonTile(
+                      open,
+                      details,
+                      child: (onTap) => ListTile(
+                        dense: true,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: Lalia.gap,
                         ),
-                      ),
-                      subtitle: Text(
-                        [if (entry.own) 'You', ?link?.label].join(' · '),
+                        onTap: onTap,
+                        title: PersonRow(
+                          entry.name,
+                          presence: link,
+                          maxLines: 2,
+                          style: Lalia.tabular.copyWith(
+                            color: look.nick(entry.identity, local: entry.own),
+                            fontSize: 15,
+                          ),
+                        ),
+                        subtitle: Text(
+                          [if (entry.own) 'You', ?link?.label].join(' · '),
+                        ),
                       ),
                     ),
                   );
@@ -194,6 +211,35 @@ class PeopleColumn extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The row of a person: [open] with a click or Enter, beside the other chats
+/// with Shift, and the details with the right button or the menu key.
+class _PersonTile extends StatelessWidget {
+  const _PersonTile(this.open, this.show, {required this.child});
+  final void Function({bool beside}) open;
+  final VoidCallback show;
+  final Widget Function(VoidCallback onTap) child;
+
+  @override
+  Widget build(BuildContext context) => CallbackShortcuts(
+    bindings: {
+      for (final enter in const [
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.numpadEnter,
+      ])
+        SingleActivator(enter, shift: true): () => open(beside: true),
+      const SingleActivator(LogicalKeyboardKey.contextMenu): show,
+      const SingleActivator(LogicalKeyboardKey.f10, shift: true): show,
+    },
+    child: GestureDetector(
+      onSecondaryTap: show,
+      onLongPress: show,
+      child: child(
+        () => open(beside: HardwareKeyboard.instance.isShiftPressed),
+      ),
+    ),
+  );
 }
 
 class MemberList extends StatefulWidget {
@@ -844,6 +890,15 @@ class _MemberListState extends State<MemberList> {
             ? '$n known devices'
             : '$n devices',
     ].join(' · ');
+    void expand() => widget.dispatch(ExpandMember(id));
+    final person = entry.account;
+    final messages =
+        profile == null && person != null && state.canMessage(person);
+    void message({bool beside = false}) => messages
+        ? widget.dispatch(
+            MessageMember(directory.scope, person, beside: beside),
+          )
+        : expand();
     return Column(
       key: ValueKey(id),
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -855,59 +910,70 @@ class _MemberListState extends State<MemberList> {
                 identifier: id,
                 container: true,
                 button: true,
-                expanded: open,
-                child: ListTile(
-                  dense: true,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: Lalia.gap,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(Lalia.radius),
-                  ),
-                  onTap: () => widget.dispatch(ExpandMember(id)),
-                  title: PersonRow(
-                    entry.name,
-                    presence: presence,
-                    maxLines: open ? null : 2,
-                    style: Lalia.tabular.copyWith(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: look.nick(entry.identity, local: entry.own),
+                expanded: messages ? null : open,
+                child: _PersonTile(
+                  message,
+                  expand,
+                  child: (onTap) => ListTile(
+                    dense: true,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: Lalia.gap,
                     ),
-                  ),
-                  subtitle: Text(
-                    summary,
-                    style: presence?.connected == true
-                        ? look.detail.copyWith(color: look.online)
-                        : look.detail,
-                  ),
-                  trailing: Glyph(
-                    open ? Icons.expand_less : Icons.expand_more,
-                    size: 18,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(Lalia.radius),
+                    ),
+                    onTap: onTap,
+                    title: PersonRow(
+                      entry.name,
+                      presence: presence,
+                      maxLines: open ? null : 2,
+                      style: Lalia.tabular.copyWith(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: look.nick(entry.identity, local: entry.own),
+                      ),
+                    ),
+                    subtitle: Text(
+                      summary,
+                      style: presence?.connected == true
+                          ? look.detail.copyWith(color: look.online)
+                          : look.detail,
+                    ),
+                    trailing: messages
+                        ? null
+                        : Glyph(
+                            open ? Icons.expand_less : Icons.expand_more,
+                            size: 18,
+                          ),
                   ),
                 ),
               ),
             ),
-            if (entry.account case final account?
+            if (messages)
+              Semantics(
+                container: true,
+                identifier: ident('member-details', person),
+                expanded: open,
+                child: Hint.button(
+                  '${open ? 'Hide' : 'Show'} details of ${entry.name}',
+                  Glyph(open ? Icons.expand_less : Icons.expand_more, size: 20),
+                  expand,
+                ),
+              )
+            else if (entry.account case final account?
                 when state.canMessage(account))
               Semantics(
                 key: ValueKey((profile, account)),
                 container: true,
                 identifier: scoped(ident('message-member', account)),
                 child: Hint.button(
-                  profile == null
-                      ? 'Message ${entry.name}'
-                      : 'Switch network to message ${entry.name}',
+                  'Switch network to message ${entry.name}',
                   const Glyph(Icons.chat_bubble_outline, size: 20),
-                  profile == null
-                      ? () => widget.dispatch(
-                          MessageMember(directory.scope, account),
-                        )
-                      : widget.switchNetwork == null || _loading
+                  widget.switchNetwork == null || _loading
                       ? null
                       : () {
                           if (mounted && _saved[profile]?.state == state) {
-                            widget.switchNetwork?.call(profile, account);
+                            widget.switchNetwork?.call(profile!, account);
                           }
                         },
                 ),

@@ -302,7 +302,6 @@ void main() {
     await tester.tap(find.text('Archive'));
     await until(other, (s) => s.archived(tea));
     await until(mine, (s) => s.dialog == null && !s.canSendText(tea));
-    if (!mine.state.moreExpanded) mine.dispatch(const ToggleMore());
     await tester.pumpAndSettle();
     // What is written stays, and the box says why it cannot go.
     const kept = 'This channel is archived. Your text stays here.';

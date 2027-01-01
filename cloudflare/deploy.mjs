@@ -80,13 +80,14 @@ function replacing(live, settings) {
     if (Object.hasOwn(settings, name)) return type === "plain_text"
       && (name === "SOURCE_COMMIT" || name === "RELAY_TOKEN_SHA256" || text === settings[name]);
     if (name === "AUTH_BURST") return type === "ratelimit";
+    if (name === "RELEASES") return type === "r2_bucket";
     if (type === "secret_text") return live.secrets.includes(name);
     return first && retired[name] === type;
   };
   const expectedSecret = key => {
     if (bindings.has(key)) return bindings.get(key).type === "secret_text";
     // Unused secrets of the old service can outlive their bindings.
-    return !secrets.includes(key) && !Object.hasOwn(settings, key) && key !== "AUTH_BURST";
+    return !secrets.includes(key) && !Object.hasOwn(settings, key) && key !== "AUTH_BURST" && key !== "RELEASES";
   };
   const network = live.classes.includes("Network");
   const complete = first ? !network && !live.texts.SIGNER && !live.texts.FOUNDER_DISCORD_ID

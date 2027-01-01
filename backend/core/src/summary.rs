@@ -104,6 +104,24 @@ impl CoreStore {
         Ok(needs_newer(&self.conn, &self.registry, chat)? || rows.exists([chat.as_bytes()])?)
     }
 
+    /// When the newest message of a prepared chat was written: one seek in
+    /// each list. One that was deleted since counts too.
+    pub fn newest_message(&self, chat: AudienceId) -> Result<Option<i64>> {
+        let Some(short) = names::find(&self.conn, chat.as_bytes())? else {
+            return Ok(None);
+        };
+        let mut newest = self.conn.prepare(
+            "SELECT max(at) FROM (
+                 SELECT (SELECT place FROM items INDEXED BY idx_items_window
+                         WHERE chat=?1 AND feature=?2 ORDER BY place DESC LIMIT 1) AS at
+                 UNION ALL
+                 SELECT (SELECT stamp FROM entries INDEXED BY idx_entries_ordinary
+                         WHERE chat=?1 AND feature=?2 AND item IS NULL AND nr>=1 AND mark=0
+                         ORDER BY stamp DESC LIMIT 1))",
+        )?;
+        Ok(newest.query_row(params![short, FeatureLabel::Chat.to_tag()], |r| r.get(0))?)
+    }
+
     pub fn personal_audience(&self) -> Option<AudienceId> {
         self.wakes.personal
     }

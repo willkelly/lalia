@@ -126,6 +126,7 @@ impl TransportConfig {
             config: ip::Config::V4 {
                 ip_net: Ipv4Net::new(Ipv4Addr::UNSPECIFIED, 0).expect("checked"),
                 port: 0,
+                preferred: None,
                 is_required: true,
                 is_default: false,
             },
@@ -143,6 +144,7 @@ impl TransportConfig {
                 ip_net: Ipv6Net::new(Ipv6Addr::UNSPECIFIED, 0).expect("checked"),
                 scope_id: 0,
                 port: 0,
+                preferred: None,
                 is_required: false,
                 is_default: false,
             },
@@ -1389,6 +1391,7 @@ mod tests {
         let loopback = IpConfig::V4 {
             ip_net: "127.0.0.1/8".parse().unwrap(),
             port: 0,
+            preferred: None,
             is_required: true,
             is_default: true,
         };

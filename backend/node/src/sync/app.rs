@@ -131,6 +131,8 @@ pub struct Channel {
     pub archived: bool,
     pub status: ChatStatus,
     pub summary: lalia_core::Summary,
+    /// When the newest message was written, if the chat is prepared.
+    pub newest_message: Option<i64>,
     /// Absent as long as the count of unread messages is not known.
     pub unread: Option<Unread>,
     pub unconfirmed: u64,
@@ -504,6 +506,10 @@ impl State {
             let (status, summary) = self.worker.chat_summary(&self.store, a)?;
             list.channels.push(Channel {
                 audience_id: a,
+                newest_message: match status {
+                    ChatStatus::Ready { .. } => self.store.newest_message(a)?,
+                    _ => None,
+                },
                 kind: audience_kind_of(a)
                     .chat_screen()
                     .context("invalid listed chat")?,

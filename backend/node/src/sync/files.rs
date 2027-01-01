@@ -773,11 +773,14 @@ impl Node {
         Ok(self.posted_name(key).await?.is_none() && !self.is_in_known_folder(key))
     }
 
-    /// The files of these chats that are kept, wanted or not sent yet.
+    /// The files of these chats that are kept or wanted, and those of every
+    /// chat that are not sent yet.
     pub fn files(&self, chats: &[AudienceId]) -> Vec<(FileRow, FileState)> {
         let exchange = self.files.exchange();
         let view = locked(&self.files.view);
-        let rows = view.rows.iter().filter(|r| chats.contains(&r.key.chat));
+        let waits = |r: &FileRow| r.key.item.is_empty();
+        let rows = view.rows.iter();
+        let rows = rows.filter(|r| waits(r) || chats.contains(&r.key.chat));
         let state = self.files.states(&view, &exchange);
         rows.map(|r| (r.clone(), state(r))).collect()
     }

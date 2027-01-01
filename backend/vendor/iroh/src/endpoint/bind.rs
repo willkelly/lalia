@@ -30,6 +30,7 @@ pub struct BindOpts {
     ///
     /// Defaults to `true`.
     is_required: bool,
+    pub(super) preferred: Option<netwatch::PreferredPorts>,
     /// Whether this socket should be used as default route.
     ///
     /// The default route is used for outgoing datagrams not belonging to an existing
@@ -45,12 +46,19 @@ impl Default for BindOpts {
         Self {
             prefix_len: 0,
             is_required: true,
+            preferred: None,
             is_default_route: None,
         }
     }
 }
 
 impl BindOpts {
+    /// For port zero, try these UDP ports before accepting any free port.
+    pub fn set_preferred_ports(mut self, ports: netwatch::PreferredPorts) -> Self {
+        self.preferred = Some(ports);
+        self
+    }
+
     /// Sets the network prefix length of the subnet this interface is in.
     ///
     ///

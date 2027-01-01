@@ -23,6 +23,7 @@ use super::IpFamily;
 #[derive(Debug)]
 pub struct UdpSocket {
     socket: RwLock<SocketState>,
+    preferred: Option<PreferredPorts>,
     recv_waker: AtomicWaker,
     send_waker: AtomicWaker,
     /// Set to true, when an error occurred, that means we need to rebind the socket.
@@ -95,6 +96,32 @@ impl AsSocket for SocketRef<'_> {
 /// The hook set with [`BindOptions::configure_socket`].
 type Configurator = Arc<dyn Fn(SocketRef<'_>, IpFamily) -> io::Result<()> + Send + Sync>;
 
+/// A nonempty range of nonzero UDP ports and where to start in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreferredPorts {
+    low: u16,
+    high: u16,
+    start: u16,
+}
+
+impl PreferredPorts {
+    /// Returns `None` if the range contains zero or does not contain `start`.
+    pub fn new(range: std::ops::RangeInclusive<u16>, start: u16) -> Option<Self> {
+        let (low, high) = range.into_inner();
+        (low != 0 && low <= start && start <= high).then_some(Self { low, high, start })
+    }
+
+    /// Each preferred port once, beginning with the current port if in range.
+    pub fn order(self, current: u16) -> impl Iterator<Item = u16> {
+        let first = if (self.low..=self.high).contains(&current) {
+            current
+        } else {
+            self.start
+        };
+        (first..=self.high).chain(self.low..first)
+    }
+}
+
 /// Options to bind a [`UdpSocket`] with.
 ///
 /// Used by [`UdpSocket::bind_with`]. The default options match what the other
@@ -103,12 +130,21 @@ type Configurator = Arc<dyn Fn(SocketRef<'_>, IpFamily) -> io::Result<()> + Send
 pub struct BindOptions {
     #[debug(skip)]
     configure: Option<Configurator>,
+    preferred: Option<PreferredPorts>,
 }
 
 impl BindOptions {
     /// Creates the default options.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// For port zero only, try these ports before asking the OS for one.
+    /// Network changes prefer the range again. Socket error recovery tries
+    /// to keep the current port even when outside the range.
+    pub fn preferred_ports(mut self, ports: PreferredPorts) -> Self {
+        self.preferred = Some(ports);
+        self
     }
 
     /// Sets a hook to run on the socket just before it is bound.
@@ -183,10 +219,13 @@ impl UdpSocket {
 
     /// Bind to any provided [`SocketAddr`], using the given [`BindOptions`].
     pub fn bind_with(addr: impl Into<SocketAddr>, opts: BindOptions) -> io::Result<Self> {
-        let socket = SocketState::bind(addr.into(), opts.configure)?;
+        let addr = addr.into();
+        let preferred = opts.preferred.filter(|_| addr.port() == 0);
+        let socket = SocketState::bind(addr, opts.configure, preferred, Rebind::Network)?;
 
         Ok(UdpSocket {
             socket: RwLock::new(socket),
+            preferred,
             recv_waker: AtomicWaker::default(),
             send_waker: AtomicWaker::default(),
             is_broken: AtomicBool::new(false),
@@ -208,7 +247,7 @@ impl UdpSocket {
     pub fn rebind(&self) -> io::Result<()> {
         {
             let mut guard = self.socket.write().unwrap();
-            guard.rebind()?;
+            guard.rebind(self.preferred, Rebind::Network)?;
 
             // Clear errors
             self.is_broken
@@ -410,7 +449,7 @@ impl UdpSocket {
             return Ok(());
         }
 
-        guard.rebind()?;
+        guard.rebind(self.preferred, Rebind::Recovery)?;
         self.is_broken
             .store(false, std::sync::atomic::Ordering::Release);
         drop(guard);
@@ -873,6 +912,11 @@ enum SocketState {
     },
 }
 
+enum Rebind {
+    Network,
+    Recovery,
+}
+
 impl SocketState {
     fn try_get_connected(&self) -> io::Result<(&tokio::net::UdpSocket, &noq_udp::UdpSocketState)> {
         match self {
@@ -889,7 +933,12 @@ impl SocketState {
         }
     }
 
-    fn bind(addr: SocketAddr, configure: Option<Configurator>) -> io::Result<Self> {
+    fn bind(
+        mut addr: SocketAddr,
+        configure: Option<Configurator>,
+        preferred: Option<PreferredPorts>,
+        reason: Rebind,
+    ) -> io::Result<Self> {
         let network = IpFamily::from(addr.ip());
         let socket = socket2::Socket::new(
             network.into(),
@@ -927,7 +976,26 @@ impl SocketState {
 
         // Binding must happen before calling noq, otherwise `local_addr`
         // is not yet available on all OSes.
-        socket.bind(&addr.into())?;
+        if let Some(ports) = preferred {
+            let current = addr.port();
+            let keep =
+                matches!(reason, Rebind::Recovery) && !(ports.low..=ports.high).contains(&current);
+            // Bind the actual socket, never probe and release. Windows can
+            // refuse a reserved port with AccessDenied instead of AddrInUse.
+            let mut candidates = keep
+                .then_some(current)
+                .into_iter()
+                .chain(ports.order(current));
+            if !candidates.any(|port| {
+                addr.set_port(port);
+                socket.bind(&addr.into()).is_ok()
+            }) {
+                addr.set_port(0);
+                socket.bind(&addr.into())?;
+            }
+        } else {
+            socket.bind(&addr.into())?;
+        }
 
         // Ensure nonblocking
         socket.set_nonblocking(true)?;
@@ -957,7 +1025,7 @@ impl SocketState {
         })
     }
 
-    fn rebind(&mut self) -> io::Result<()> {
+    fn rebind(&mut self, preferred: Option<PreferredPorts>, reason: Rebind) -> io::Result<()> {
         let (addr, configure) = match self {
             Self::Connected {
                 addr, configure, ..
@@ -982,8 +1050,14 @@ impl SocketState {
 
         // Lalia: another program may have taken the port meanwhile. Any free
         // one then, because iroh closes its endpoint for good after an error.
-        let any_port = SocketAddr::new(addr.ip(), 0);
-        match Self::bind(addr, configure.clone()).or_else(|_| Self::bind(any_port, configure)) {
+        let result = Self::bind(addr, configure.clone(), preferred, reason);
+        let result = if preferred.is_some() {
+            result
+        } else {
+            let any_port = SocketAddr::new(addr.ip(), 0);
+            result.or_else(|_| Self::bind(any_port, configure, None, Rebind::Network))
+        };
+        match result {
             Ok(new_state) => {
                 *self = new_state;
                 Ok(())
@@ -1370,6 +1444,24 @@ mod tests {
         UdpSocket::bind_with(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)), opts.clone())?;
         UdpSocket::bind_with(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)), opts)?;
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn socket_recovery_keeps_an_outside_port_until_a_network_change() -> TestResult {
+        let held = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let preferred = held.local_addr()?;
+        let p = preferred.port();
+        let opts = BindOptions::new().preferred_ports(PreferredPorts::new(p..=p, p).unwrap());
+        let socket = UdpSocket::bind_with((Ipv4Addr::LOCALHOST, 0), opts)?;
+        let outside = socket.local_addr()?;
+        assert_ne!(outside, preferred);
+        drop(held);
+        socket.mark_broken();
+        socket.maybe_rebind()?;
+        assert_eq!(socket.local_addr()?, outside);
+        socket.rebind()?;
+        assert_eq!(socket.local_addr()?, preferred);
         Ok(())
     }
 

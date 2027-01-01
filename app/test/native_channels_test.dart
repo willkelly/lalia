@@ -378,7 +378,7 @@ void main() {
         expect(title.name, shown[title.chat]!.name, reason: 'the present name');
       }
       for (final c in shown.values.where((c) => c.archived)) {
-        expect(s.primary.map((p) => p.id), isNot(contains(c.id)));
+        expect(s.channels.map((p) => p.id), isNot(contains(c.id)));
         expect(s.canSendText(c.id), isFalse);
       }
       for (final c in shown.values.where((c) => !c.archived)) {
@@ -843,7 +843,7 @@ void main() {
   property('new channels and reordering never displace numbered shortcuts', (
     tc,
   ) {
-    final count = tc.draw(integers(min: primaryChannels + 1, max: 24));
+    final count = tc.draw(integers(min: 1, max: 24));
     final extra = tc.draw(integers(min: 1, max: 10));
     final shift = tc.draw(integers(min: 0, max: count - 1));
     final chats = [
@@ -875,14 +875,14 @@ void main() {
 
     final initial = chats.take(count).toList();
     install(1, initial);
-    final shown = s.primary.map((c) => c.id).toList();
+    final shown = s.channels.map((c) => c.id).toList();
     final numbers = Map.of(s.numbers);
     install(2, [
       ...chats.skip(count),
       ...initial.skip(shift),
       ...initial.take(shift),
     ]);
-    expect(s.primary.map((c) => c.id), shown);
+    expect(s.channels.map((c) => c.id).take(shown.length), shown);
     final shortcuts = s.sidebarOrder.map((c) => s.numbers[c.id]!).toList();
     expect(shortcuts, orderedEquals(shortcuts.toList()..sort()));
     expect(shortcuts.toSet(), hasLength(chats.length + 2));
@@ -892,7 +892,6 @@ void main() {
     final newest = chats.last.id;
     s = step(s, SelectChat(newest)).state;
     expect(s.activeChat, newest);
-    expect(s.moreExpanded, isTrue);
   });
 
   testWidgets(

@@ -693,6 +693,9 @@ fn the_place_warning_belongs_to_the_draft_even_for_the_same_bytes() {
         .unwrap();
     let rows = read_files(two.a, &two.chat).unwrap();
     assert!(rows.iter().all(|row| row.key.part != chosen.number));
+    // The app hears of them also while no pane shows the chat.
+    let waiting = session_node(two.a).unwrap().files(&[]);
+    assert_eq!(waiting.len(), 4, "with the text");
     for draft in [pasted, other, late] {
         let row = rows
             .iter()

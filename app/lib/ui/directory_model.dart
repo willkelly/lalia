@@ -116,10 +116,12 @@ class ExpandMember extends DirectoryEvent {
   final String id;
 }
 
+/// From Members, which closes, or from the column of people.
 class MessageMember extends DirectoryEvent {
-  const MessageMember(this.scope, this.account);
+  const MessageMember(this.scope, this.account, {this.beside = false});
   final MemberScope scope;
   final String account;
+  final bool beside;
 }
 
 /// Opens the private chat with [account], and makes it first where there is
@@ -171,7 +173,12 @@ void _directoryEvent(UiState s, DirectoryEvent event, List<Effect> effects) {
         if (!expanded.remove(id)) expanded.add(id);
         s.dialog = d.update(expanded: Set.unmodifiable(expanded));
       }
-    case MessageMember(:final scope, :final account):
+    case MessageMember(:final scope, :final account, :final beside):
+      if (s.dialog == null && s.memberScope == scope && s.canMessage(account)) {
+        s.drawerOpen = false;
+        _openPerson(s, effects, account, beside: beside);
+        return;
+      }
       if (s.dialog case MembersDialog d
           when d.scope == scope && d.review == null) {
         if (s.memberScope != scope || !s.canMessage(account)) {
@@ -181,7 +188,7 @@ void _directoryEvent(UiState s, DirectoryEvent event, List<Effect> effects) {
           return;
         }
         s.dialog = null;
-        _openPerson(s, effects, account, beside: false);
+        _openPerson(s, effects, account, beside: beside);
       }
   }
 }

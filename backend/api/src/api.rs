@@ -311,6 +311,9 @@ pub struct ChannelViewDto {
     pub dimmed: bool,
     /// It has something that only a later version can show.
     pub needs_newer: bool,
+    /// When the newest message was written, in milliseconds since 1970.
+    /// Absent without one, and while the chat is prepared.
+    pub newest_message: Option<i64>,
     pub unconfirmed: u64,
     pub unconfirmed_at_leave: Option<u64>,
 }

@@ -258,7 +258,7 @@ void main() {
     await tester.pump();
     expect(store.state.activeChat, '#woodworking');
     expect(store.state.conv('#dev').draft, 'draft');
-    expect(byId('chat:#trading'), findsOneWidget);
+    expect(byId('chat:#woodworking'), findsOneWidget);
     checkScreen(tester, store.state, 'jumped');
 
     // The prompt gives up on its own.
@@ -269,17 +269,11 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('the picker finds a hidden channel', (tester) async {
+  testWidgets('the picker finds a channel that is folded away', (tester) async {
     final handle = tester.ensureSemantics();
     final store = await pumpApp(tester);
-    await tester.tap(byId('sim:hidden'));
-    await tester.tap(byId('sim:hidden'));
-    await tester.pump();
-    expect(store.state.hiddenUnread, 2);
-    expect(
-      tester.getSemantics(byId('more')).label,
-      'More channels, 18, 2 unread',
-    );
+    expect(byId('chat:#woodworking'), findsNothing);
+    expect(tester.getSemantics(byId('quiet')).label, 'Show 18 quiet channels');
     await chord(tester, LogicalKeyboardKey.keyK, control: true);
     await tester.pump();
     await tester.enterText(
@@ -295,7 +289,7 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
     expect(store.state.activeChat, '#woodworking');
-    expect(store.state.conv('#woodworking').unread, 0);
+    expect(byId('chat:#woodworking'), findsOneWidget);
     checkScreen(tester, store.state, 'picked');
     handle.dispose();
   });
@@ -412,7 +406,7 @@ void main() {
       store.dispatch(const SelectChat('@mira', beside: true));
       store.dispatch(DraftChanged('@mira', 'a fairly long draft ' * 12, 0, 0));
       store.dispatch(const SelectChat('@mira'));
-      store.dispatch(const ToggleMore());
+      store.dispatch(const ToggleGroup(archived: false));
       await tester.pump();
       await tester.pump();
       checkScreen(tester, store.state, 'long draft');

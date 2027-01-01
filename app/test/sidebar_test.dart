@@ -100,6 +100,7 @@ void main() {
             id: '#c$i',
             name: tc.draw(sampled(channelNames)),
             kind: 'channel',
+            newestMessage: i < 6 ? null : longAgo,
           ),
         for (var i = 0; i < dms; i++)
           Chat(id: '@d$i', name: '@${tc.draw(sampled(people))}', kind: 'dm'),
@@ -144,7 +145,7 @@ void main() {
           }
         }
         final expanded = tc.draw(booleans());
-        if (expanded) store.dispatch(const ToggleMore());
+        if (expanded) store.dispatch(const ToggleGroup(archived: false));
         await tester.pump();
         await tester.pump();
         final why =
@@ -170,7 +171,11 @@ void main() {
         for (final c in chats) {
           final id = 'chat:${c.id}';
           final number = order.indexOf(c.id) + 1;
-          if (number > 6 + dms && !expanded) {
+          final back =
+              flagged.contains(c.id) ||
+              drafts.contains(c.id) ||
+              unread.containsKey(c.id);
+          if (number > 6 + dms && !expanded && !back) {
             expect(byId(id), findsNothing, reason: '$id: $why');
             continue;
           }
@@ -355,7 +360,7 @@ void main() {
       for (final t in ['Search', 'CHANNELS'])
         tester.getTopLeft(inSidebar(t)).dy,
       tester.getTopLeft(byId('chat:#general')).dy,
-      tester.getTopLeft(byId('more')).dy,
+      tester.getTopLeft(byId('quiet')).dy,
       tester.getTopLeft(inSidebar('DIRECT MESSAGES')).dy,
       tester.getTopLeft(byId('chat:@mira')).dy,
     ];
@@ -377,7 +382,8 @@ void main() {
     );
     expect(textIn('sidebar', 'CHANNELS'), findsOneWidget);
     expect(find.text('DIRECT MESSAGES'), findsNothing);
-    expect(byId('more'), findsNothing);
+    expect(byId('quiet'), findsNothing);
+    expect(byId('archived'), findsNothing);
     expect(byId('chat:#dev'), findsOneWidget);
   });
 
@@ -441,7 +447,7 @@ void main() {
     expect(store.state.items, hasLength(2));
     expect(selected(), ['#dev']);
     // The toggle and the picker entries are never the selection.
-    for (final id in ['more', 'find']) {
+    for (final id in ['quiet', 'find']) {
       expect(
         tester.getSemantics(byId(id)).flagsCollection.isSelected,
         isNot(Tristate.isTrue),
@@ -491,36 +497,46 @@ void main() {
     });
   }
 
-  testWidgets('More channels keeps its count and its label when restyled', (
+  testWidgets('archived channels are folded, with what is unread in them', (
     tester,
   ) async {
     final handle = tester.ensureSemantics();
-    final store = await pumpApp(tester);
-    expect(tester.getSemantics(byId('more')).label, 'More channels, 18');
-    expect(textIn('more', 'More channels 18'), findsOneWidget);
-    say(store, '#woodworking', 'w1', 'one');
-    say(store, '#woodworking', 'w2', 'two');
-    say(store, '#music', 'm1', 'not hidden');
+    final store = await pumpApp(
+      tester,
+      chats: const [
+        Chat(id: '#dev', name: '#dev', kind: 'channel'),
+        Chat(id: '#old', name: '#old', kind: 'channel', archived: true),
+        Chat(id: '#older', name: '#older', kind: 'channel', archived: true),
+      ],
+    );
+    final group = byId('archived');
+    expect(tester.getSemantics(group).label, 'Show 2 archived channels');
+    expect(textIn('archived', 'Archived 2'), findsOneWidget);
+    expect(byId('chat:#old'), findsNothing);
+    say(store, '#old', 'o1', 'one');
+    say(store, '#old', 'o2', 'two');
+    say(store, '#dev', 'd1', 'not hidden');
     await tester.pump();
     expect(
-      tester.getSemantics(byId('more')).label,
-      'More channels, 18, 2 unread',
+      tester.getSemantics(group).label,
+      'Show 2 archived channels, 2 unread',
     );
-    final more = tester.getRect(byId('more'));
-    final count = tester.getRect(textIn('more', '2'));
-    expect(more.right - count.right, inInclusiveRange(0, 16));
-    expect(byId('chat:#woodworking'), findsNothing);
-
-    await tester.tap(byId('more'));
+    final row = tester.getRect(group);
+    final count = tester.getRect(textIn('archived', '2'));
+    expect(row.right - count.right, inInclusiveRange(0, 16));
+    await tester.tap(group);
     await tester.pump();
     // The count moves to its own row and stays unread.
-    expect(tester.getSemantics(byId('more')).label, 'More channels, 18');
-    expect(textIn('more', '2'), findsNothing);
-    expect(
-      tester.getSemantics(byId('chat:#woodworking')).label,
-      '#woodworking, 2 unread',
-    );
-    expect(textIn('chat:#woodworking', '2'), findsOneWidget);
+    expect(tester.getSemantics(group).label, 'Fold 2 archived channels');
+    expect(textIn('archived', '2'), findsNothing);
+    expect(tester.getSemantics(byId('chat:#old')).label, contains('2 unread'));
+    // The open one keeps its row when the others are folded away.
+    await tester.tap(byId('chat:#old'));
+    await tester.pump();
+    await tester.tap(group);
+    await tester.pump();
+    expect(byId('chat:#old'), findsOneWidget);
+    expect(byId('chat:#older'), findsNothing);
     handle.dispose();
   });
 
@@ -601,7 +617,7 @@ void main() {
       tester,
     ) async {
       final store = await pumpApp(tester, size: size);
-      store.dispatch(const ToggleMore());
+      store.dispatch(const ToggleGroup(archived: false));
       for (final chat in ['#music', '@mira', '#woodworking']) {
         for (var i = 0; i < 120; i++) {
           say(store, chat, 'm$i', 'line $i');
@@ -622,10 +638,10 @@ void main() {
         expect(row.right, lessThanOrEqualTo(sidebar.right), reason: chat);
         expect(row.right - count.right, inInclusiveRange(0, 16), reason: chat);
       }
-      store.dispatch(const ToggleMore());
+      store.dispatch(const ToggleGroup(archived: false));
       await tester.pump();
       expect(tester.takeException(), isNull);
-      expect(textIn('more', '120'), findsOneWidget);
+      expect(textIn('chat:#woodworking', '120'), findsOneWidget);
       // The same chats with the same marks, wherever they are listed.
       for (final open in const [OpenPicker(), OpenOverview()]) {
         store.dispatch(open);

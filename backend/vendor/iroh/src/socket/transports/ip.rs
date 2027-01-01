@@ -40,6 +40,8 @@ pub(crate) enum Config {
         ip_net: Ipv4Net,
         /// The port to bind on
         port: u16,
+        /// Preferences when the port is zero.
+        preferred: Option<netwatch::PreferredPorts>,
         /// Is binding mandatory?
         is_required: bool,
         /// Is this a default route?
@@ -53,6 +55,8 @@ pub(crate) enum Config {
         scope_id: u32,
         /// The port to bind on
         port: u16,
+        /// Preferences when the port is zero.
+        preferred: Option<netwatch::PreferredPorts>,
         /// Is binding mandatory?
         is_required: bool,
         /// Is this a default route?
@@ -171,7 +175,12 @@ impl IpTransport {
     pub(crate) fn bind(config: Config, metrics: Arc<SocketMetrics>) -> io::Result<Self> {
         let addr: SocketAddr = config.into();
         debug!(?addr, "binding");
-        let socket = netwatch::UdpSocket::bind_full(addr).inspect_err(|err| {
+        let (Config::V4 { preferred, .. } | Config::V6 { preferred, .. }) = config;
+        let mut opts = netwatch::BindOptions::new();
+        if let Some(ports) = preferred {
+            opts = opts.preferred_ports(ports);
+        }
+        let socket = netwatch::UdpSocket::bind_with(addr, opts).inspect_err(|err| {
             debug!(%addr, "failed to bind: {err:#}");
         })?;
         let local_addr = socket.local_addr()?;
@@ -499,24 +508,28 @@ mod tests {
             Config::V4 {
                 ip_net: Ipv4Net::new("127.0.0.1".parse().unwrap(), 8).unwrap(),
                 port: 2222,
+                preferred: None,
                 is_required: true,
                 is_default: false,
             },
             Config::V4 {
                 ip_net: Ipv4Net::new("127.0.0.1".parse().unwrap(), 24).unwrap(),
                 port: 1111,
+                preferred: None,
                 is_required: true,
                 is_default: true,
             },
             Config::V4 {
                 ip_net: Ipv4Net::new("127.0.0.1".parse().unwrap(), 0).unwrap(),
                 port: 9999,
+                preferred: None,
                 is_required: true,
                 is_default: false,
             },
             Config::V6 {
                 ip_net: Ipv6Net::new("::1".parse().unwrap(), 4).unwrap(),
                 port: 2228,
+                preferred: None,
                 scope_id: 0,
                 is_required: has_ipv6,
                 is_default: false,
@@ -524,6 +537,7 @@ mod tests {
             Config::V6 {
                 ip_net: Ipv6Net::new("::1".parse().unwrap(), 2).unwrap(),
                 port: 9998,
+                preferred: None,
                 scope_id: 0,
                 is_required: has_ipv6,
                 is_default: true,
@@ -531,6 +545,7 @@ mod tests {
             Config::V6 {
                 ip_net: Ipv6Net::new("::1".parse().unwrap(), 32).unwrap(),
                 port: 1118,
+                preferred: None,
                 scope_id: 0,
                 is_required: has_ipv6,
                 is_default: false,

@@ -6,6 +6,9 @@ connect directly when they can and use relays when they need to. Each device
 signs the messages it sends. Messages are encrypted between devices, so a
 relay can't read them.
 
+For router QoS, Lalia 0.0.4 prefers local UDP ports 48100–48399 and
+falls back to any free port. No firewall change is needed.
+
 It runs on Linux, Windows and macOS, and is written in Rust (network, storage,
 encryption, with [iroh](https://github.com/n0-computer/iroh)) and Flutter (the
 app).

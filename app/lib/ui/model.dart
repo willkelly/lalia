@@ -57,6 +57,7 @@ part 'shared_layout.dart';
 part 'saved_window.dart';
 part 'courier_model.dart';
 part 'directory_model.dart';
+part 'chat_list_model.dart';
 part 'discord_model.dart';
 part 'download_model.dart';
 part 'extension_model.dart';
@@ -68,9 +69,6 @@ part 'poll_model.dart';
 part 'post_model.dart';
 part 'search_model.dart';
 part 'voice_model.dart';
-
-/// How many channels the sidebar shows before "More channels".
-const int primaryChannels = 6;
 
 const networkTextLimit = 16384;
 const networkTextLimitLabel = '16,384 UTF-8 bytes';
@@ -110,6 +108,9 @@ class ChannelPreferences {
     this.theme,
     this.unknownTheme,
     this.dimmed = const {},
+    this.order = const [],
+    this.pinned = const [],
+    this.quietDays = firstQuietDays,
     this.lastChat,
     this.variableWidth = true,
     this.lines = const {},
@@ -126,6 +127,11 @@ class ChannelPreferences {
     this.talk = initialTalkChoice,
   });
   final Set<String> dimmed;
+
+  /// The channels as the person arranged them. New ones come after these.
+  final List<String> order;
+  final List<String> pinned;
+  final int quietDays;
   final SavedWindow? window;
   final SharedTheme? theme;
   // Preserve an unreadable value verbatim, including on Undo.
@@ -170,6 +176,9 @@ class ChannelPreferences {
     (SavedWindow?,)? window,
     (SharedTheme?, String?)? theme,
     Set<String>? dimmed,
+    List<String>? order,
+    List<String>? pinned,
+    int? quietDays,
     String? lastChat,
     bool? variableWidth,
     Map<LineChoice, bool>? lines,
@@ -189,6 +198,9 @@ class ChannelPreferences {
     theme: theme == null ? this.theme : theme.$1,
     unknownTheme: theme == null ? unknownTheme : theme.$2,
     dimmed: dimmed ?? this.dimmed,
+    order: order ?? this.order,
+    pinned: pinned ?? this.pinned,
+    quietDays: quietDays ?? this.quietDays,
     lastChat: lastChat ?? this.lastChat,
     variableWidth: variableWidth ?? this.variableWidth,
     lines: lines ?? this.lines,
@@ -240,6 +252,9 @@ class ChannelPreferences {
 
   Map<String, Object?> toJson() => {
     'dimmed': dimmed.toList(),
+    if (order.isNotEmpty) 'channelOrder': order,
+    if (pinned.isNotEmpty) 'pinnedChannels': pinned,
+    if (quietDays != firstQuietDays) 'quietDays': quietDays,
     'window': ?window?.json,
     'windowFolds': ?window?.folds,
     if (theme case final kept?) 'theme': base64Encode(kept.file.bytes),
@@ -842,6 +857,7 @@ class UiState {
 
   final Map<String, Conv> convs = {};
   final Map<String, int> numbers = {};
+  List<String> _firstSeen = const [];
   ChannelPreferences channelPrefs = const ChannelPreferences();
   String? channelError;
   ChannelScope get channelScope => core.identity;
@@ -968,7 +984,12 @@ class UiState {
   /// The digits typed since Alt+J, or null outside jump mode.
   String? jump;
   int jumpToken = 0;
-  bool moreExpanded = false;
+  bool quietOpen = false;
+  bool archivedOpen = false;
+
+  /// When the channels were last sorted, and which of them are quiet since.
+  CalendarMoment? _sortedAt;
+  Map<String, bool> _quiet = const {};
   bool windowFocused = true;
   // Window memory only. A draft never restores a command recipient.
   List<CommandRecipient>? _recipients;
@@ -1352,7 +1373,10 @@ class UiState {
       ..folderError = folderError
       ..jump = jump
       ..jumpToken = jumpToken
-      ..moreExpanded = moreExpanded
+      ..quietOpen = quietOpen
+      ..archivedOpen = archivedOpen
+      .._sortedAt = _sortedAt
+      .._quiet = _quiet
       ..windowFocused = windowFocused
       .._recipients = _recipients
       .._atSlash = _atSlash
@@ -1396,6 +1420,7 @@ class UiState {
       n.convs[e.key] = e.value.copy();
     }
     n.numbers.addAll(numbers);
+    n._firstSeen = _firstSeen;
     n.pending.addAll(pending);
     n.reacting.addAll(reacting);
     n.adding.addAll(adding);
@@ -1428,6 +1453,9 @@ class UiState {
     'convs': {for (final e in convs.entries) e.key: e.value.toJson()},
     'numbers': numbers,
     if (channelPrefs.dimmed.isNotEmpty ||
+        channelPrefs.order.isNotEmpty ||
+        channelPrefs.pinned.isNotEmpty ||
+        channelPrefs.quietDays != firstQuietDays ||
         channelPrefs.variableWidth ||
         channelPrefs.lines.isNotEmpty ||
         !channelPrefs.externalMedia ||
@@ -1459,7 +1487,10 @@ class UiState {
     if (catalogDrafts.isNotEmpty) 'catalogDrafts': catalogDrafts.keys.toList(),
     'jump': jump,
     'jumpToken': jumpToken,
-    'moreExpanded': moreExpanded,
+    'quietOpen': quietOpen,
+    'archivedOpen': archivedOpen,
+    if (_sortedAt case final at?) 'sortedAt': at.nowMs,
+    if (_quiet.isNotEmpty) 'quiet': _quiet,
     'windowFocused': windowFocused,
     if (windowHidden) 'windowHidden': true,
     'silent': silent,
@@ -2293,43 +2324,19 @@ class UiState {
 
   List<Chat> get _channels {
     final channels = chats.where((c) => !c.isDm);
-    if (core.networkId == null || numbers.isEmpty) return channels.toList();
-    // The wire directory can reorder on every sync. Keep known shortcuts
-    // in order and append unnumbered entries in their directory order.
-    final numbered = <Chat>[];
-    final rest = <Chat>[];
-    for (final chat in channels) {
-      (numbers.containsKey(chat.id) ? numbered : rest).add(chat);
-    }
-    numbered.sort((a, b) => numbers[a.id]!.compareTo(numbers[b.id]!));
-    return numbered..addAll(rest);
+    if (core.networkId == null) return channels.toList();
+    // The wire directory can reorder on every sync. Keep the order in which
+    // they came first, and new ones after them.
+    return _sorted(channels, _firstSeen);
   }
-
-  Iterable<Chat> get _liveChannels => _channels.where((c) => !c.archived);
-
-  /// The channels always shown in the sidebar.
-  List<Chat> get primary => _liveChannels.take(primaryChannels).toList();
-
-  /// The channels under "More channels", the archived ones last.
-  List<Chat> get more => [
-    ..._liveChannels.skip(primaryChannels),
-    ..._channels.where((c) => c.archived),
-  ];
-
-  List<Chat> get dms => [
-    for (final c in chats)
-      if (c.isDm) c,
-  ];
-
-  /// Every conversation in sidebar order.
-  List<Chat> get sidebarOrder => [...primary, ...dms, ...more];
 
   /// Number new conversations in sidebar order, including local panes
   /// opened before the first message. Known numbers never change.
   void numberChats() {
+    _firstSeen = {..._firstSeen, for (final c in chats) c.id}.toList();
     var next = 1;
     final used = numbers.values.toSet();
-    final firstGroup = [...primary, ...dms];
+    final firstGroup = [...channels, ...dms];
     final reserved = firstGroup.length + roomSlots;
     // Alt+J takes exactly two digits. Further entries use the picker.
     void number(Chat c) {
@@ -2346,17 +2353,11 @@ class UiState {
       number(c);
     }
     next = max(next, reserved + 1);
-    for (final c in more) {
+    for (final c in [...quietChannels, ...archivedChannels]) {
       if (next > 99) break;
       number(c);
     }
   }
-
-  bool isMore(String id) => more.any((c) => c.id == id);
-
-  /// Unread messages in channels hidden under a collapsed "More channels".
-  int get hiddenUnread =>
-      moreExpanded ? 0 : more.fold(0, (sum, c) => sum + loudCount(c.id));
 
   List<Row> rowsOf(String id) => [
     for (final r in core.rows)
@@ -3249,10 +3250,6 @@ class LinkFailed extends UiEvent {
   final String url;
 }
 
-class ToggleMore extends UiEvent {
-  const ToggleMore();
-}
-
 sealed class ChannelInput extends UiEvent {
   const ChannelInput(this.scope);
   final ChannelScope scope;
@@ -3815,7 +3812,10 @@ Step step(
     _apply(s, event, effects);
     return Step(s, effects);
   }
-  if (calendarTime != null) s.agenda?.time = calendarTime;
+  if (calendarTime != null) {
+    s.agenda?.time = calendarTime;
+    if (event is CoreSnapshot) s._sortList(calendarTime);
+  }
   _apply(s, event, effects);
   if (s.dialog is ExtensionDialog &&
       (s.coreStopped != null || s.core.identity != state.core.identity)) {
@@ -3979,6 +3979,7 @@ Step step(
     .._settleSearch(state, effects)
     .._settleMentions(state, effects)
     .._settleFiles(effects);
+  s._findQuiet();
   // W10: every change is followed by a recheck of the active item.
   final id = s.activeChat;
   if (id != null && !s.core.opensWindows && s.readable(id)) {
@@ -4178,7 +4179,6 @@ void _installView(UiState s, Snapshot snap) {
         !snap.rows.any((r) => r.chat == chat && r.id == id),
   );
 
-  s.numberChats();
   for (final c in snap.chats) {
     final conv = s.convs.putIfAbsent(c.id, Conv.new);
     // A number that the core does not know, as while a chat is prepared, is
@@ -4187,6 +4187,9 @@ void _installView(UiState s, Snapshot snap) {
     conv.unread = unread;
     if (snap.networkId != null) s.reconcilePosts(c.id);
   }
+  s
+    .._findQuiet()
+    ..numberChats();
   if (s.activeItem == null && snap.networkId == null) {
     // In a pair the public channel is never the default. A network
     // window waits for its own channel preferences before opening a chat.
@@ -5097,7 +5100,6 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       }
     case OverviewChoose(:final chat):
       if (s.dialog is OverviewDialog && _focus(s, chat)) {
-        if (s.isMore(chat)) s.moreExpanded = true;
         s.drawerOpen = false;
         s.dialog = null;
       }
@@ -5192,8 +5194,14 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       if (uri != null) effects.add(LaunchLink(uri));
     case LinkFailed(:final url):
       s.dialog ??= LinkDialog(url);
-    case ToggleMore():
-      s.moreExpanded = !s.moreExpanded;
+    case ToggleGroup(:final archived):
+      if (archived) {
+        s.archivedOpen = !s.archivedOpen;
+      } else {
+        s.quietOpen = !s.quietOpen;
+      }
+    case ListChoice(:final scope):
+      if (scope == s.channelScope) s._chooseList(event);
     case SetExternalMedia(:final scope, :final enabled):
       if (scope == s.channelScope && enabled != s.channelPrefs.externalMedia) {
         s.channelPrefs = s.channelPrefs.copyWith(externalMedia: enabled);
@@ -5289,8 +5297,8 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
         if (s.channelPrefs.externalMedia != choices.externalMedia) {
           s.previewEpoch++;
         }
-        s.channelPrefs = choices.copyWith(
-          admin: choices.admin || (s.isAdmin ?? false),
+        s._installSaved(
+          choices.copyWith(admin: choices.admin || (s.isAdmin ?? false)),
         );
       }
       s.channelError = error;

@@ -247,7 +247,6 @@ void _restorePanes(UiState s, {String? keepFocus}) {
   s.spaces = [strip];
   s.space = 0;
   _focus(s, focus);
-  if (s.isMore(focus)) s.moreExpanded = true;
   s._restoring = waiting.isEmpty
       ? null
       : (waiting: waiting, keepFocus: keepFocus);
@@ -265,7 +264,6 @@ void _rememberDirect(UiState s, String id) {
 void _select(UiState s, String id, {required bool beside}) {
   _rememberDirect(s, id);
   if (!s.known(id)) return;
-  if (s.isMore(id)) s.moreExpanded = true;
   s.drawerOpen = false;
   // Open anywhere, in any space: go there.  Otherwise it opens here.
   if (_focus(s, id)) return;
@@ -442,7 +440,8 @@ bool _openElsewhere(UiState s, String id) => id != s.activeChat && s.isOpen(id);
 void _navigate(UiState s, Nav nav) {
   final item = s.activeItem;
   if (item == null) return;
-  final order = [for (final c in s.sidebarOrder) c.id];
+  final unread = nav == Nav.nextUnread;
+  final order = [for (final c in unread ? s.sidebarOrder : s.shownOrder) c.id];
   final at = order.indexOf(item.chat);
   switch (nav) {
     case Nav.previousChannel || Nav.nextChannel:
@@ -479,7 +478,6 @@ void _navigate(UiState s, Nav nav) {
         if (id != item.chat && s.known(id) && !_openElsewhere(s, id)) {
           item.last = item.chat;
           item.cursor = j;
-          if (s.isMore(id)) s.moreExpanded = true;
           s.drawerOpen = false;
           return;
         }

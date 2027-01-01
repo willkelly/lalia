@@ -85,9 +85,8 @@ context menu, or Shift+Enter in the switcher adds a column to the right
 without taking focus. Choosing an already open item goes to it instead.
 
 Alt+W or **Cycle column width** in the pane's ⋮ menu changes the focused
-column's width on wide screens. Automatic shares the strip equally and
-centres a lone column at up to 1120 px at normal text size, allowing more
-room for enlarged text. The other stops are half (skipped
+column's width on wide screens. Automatic shares the strip equally, so a
+lone column fills it. The other stops are half (skipped
 if already sharing equally in two slots), two thirds where space permits,
 and full. Each column remembers its setting when focus moves. Opening a
 neighbour beside a full column switches it to half.
@@ -258,7 +257,7 @@ without opening the channel. Use the same menu to undo it.
   headers.
 
 Where nothing is announced, the unread number is grey. It does not count
-in the collapsed **More channels** total, the space activity dot in
+in the total of the folded **Archived** channels, the space activity dot in
 Overview or the other-space buttons in the title bar. Drafts and send
 failures remain visible, and Alt+A visits these chats like all others.
 Dimming alone never suppresses activity.
@@ -1003,7 +1002,7 @@ never share a name, and an id with neither character is spelled as it is.
 | `chat:<chat>` | sidebar row (button, selected when active; label includes send failures, drafts, dimming, and muted status or unread count as applicable) |
 | `channel-options:<chat>` | personal mute and dim menu beside a channel in the picker |
 | `chat-font` | chat typeface menu in the sidebar |
-| `more` | "More channels" toggle (label carries the hidden unread count) |
+| `quiet`, `archived` | the lines that fold the quiet and the archived channels (the label says how many, and the unread count that is hidden) |
 | `space` | the title bar's name for the space on screen, if named |
 | `activity:<chat>` | title-bar button for a conversation with unread messages in another space; goes there (label carries the count and the space) |
 | `pane:<chat>` | an open conversation that is on screen |

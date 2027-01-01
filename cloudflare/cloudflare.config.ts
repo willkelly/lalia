@@ -43,6 +43,7 @@ export default defineConfig({
       ...Object.fromEntries(texts),
       SOURCE_COMMIT: commit && bindings.text(commit),
       AUTH_BURST: bindings.rateLimit({ namespace: "1763452881", simple: { limit: 80, period: 10 } }),
+      RELEASES: bindings.r2({ name: "lalia-releases" }),
       DISCORD_CLIENT_SECRET: bindings.secret(),
       MEMBER_KEY: bindings.secret(),
       ROSTER_SIGNING_KEY: bindings.secret(),

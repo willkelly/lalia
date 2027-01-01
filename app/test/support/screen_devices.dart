@@ -499,8 +499,8 @@ class Windowed extends Device {
   Future<void> expand() async {
     // A dialog can still wait for an answer to what is done already.
     if (covered || byId('dialog').evaluate().isNotEmpty) return;
-    if (store.state.more.isEmpty) return;
-    if (!store.state.moreExpanded) await tap(byId('more'));
+    if (store.state.archivedChannels.isEmpty) return;
+    if (!store.state.archivedOpen) await tap(byId('archived'));
   }
 
   Future<void> tap(Finder what) async {
