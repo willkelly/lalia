@@ -159,15 +159,14 @@ extension ChatList on UiState {
     _findQuiet();
   }
 
-  /// The saved list is read after the first numbers were given.
+  /// The saved list may be read after a chat was opened.
   void _installSaved(ChannelPreferences choices) {
     final before = channelPrefs;
     _install(choices);
     if (before.quietDays != choices.quietDays ||
         !listEquals(before.order, choices.order) ||
         !listEquals(before.pinned, choices.pinned)) {
-      numbers.clear();
-      numberChats();
+      _numbered = false;
     }
   }
 }

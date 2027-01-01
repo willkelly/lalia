@@ -314,6 +314,9 @@ int main() {
   const UINT descriptor = RegisterClipboardFormatW(CFSTR_FILEDESCRIPTORW);
   const bool wine =
       GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version");
+  // Each change wakes the programs that watch the clipboard. While one of
+  // them has it open, Windows refuses everybody else, and Lalia says so.
+  unsigned busy = 0;
   const unsigned draws = 1000;
   for (unsigned draw = 0; draw < draws; ++draw) {
     Source source;
@@ -487,7 +490,14 @@ int main() {
     if (draw % 10 == 0 && trial.Put(owner, source, descriptor)) {
       IDataObject* data = nullptr;
       const HRESULT opened = OleGetClipboard(&data);
-      if (opened != S_OK || !data) {
+      if (opened == CLIPBRD_E_CANT_OPEN) {
+        DWORD holder = 0;
+        GetWindowThreadProcessId(GetOpenClipboardWindow(), &holder);
+        printf("NOT CHECKED: the clipboard is open elsewhere, draw %u, "
+               "seen in process %lu (0 = unknown)\n",
+               draw, holder);
+        ++busy;
+      } else if (opened != S_OK || !data) {
         trial.Failure("OleGetClipboard", GetClipboardSequenceNumber());
         printf("  HRESULT=0x%08lx\n", static_cast<DWORD>(opened));
       } else {
@@ -503,6 +513,7 @@ int main() {
       }
     }
   }
+  Check(busy <= 5, "the clipboard is free in 95 of its 100 draws", draws);
   DestroyWindow(owner);
   OleUninitialize();
   printf("%s: %u draws, %d failures%s\n", failures ? "RED" : "GREEN", draws,

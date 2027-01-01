@@ -502,20 +502,9 @@ jobs:
           cargo fetch --locked --manifest-path experiments/highlights/Cargo.toml \
             --target aarch64-apple-darwin --target x86_64-apple-darwin
           python3 tool/desktop-pack.py --cached-worker
-      - name: Build the installed worker before its library
-        if: steps.kept.outputs.cache-hit != 'true'
-        run: python3 tool/desktop-pack.py --build-worker
-      - name: Build the core and voice engine for both processors
-        if: steps.kept.outputs.cache-hit != 'true'
-        run: |
-          targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
-          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,mac-films,installed-extensions $targets
-          python3 tool/desktop-pack.py --pair-worker
-          cargo build --release --locked -p lalia-voice --lib --features opus,strong $targets
-          lipo -create target/{aarch64,x86_64}-apple-darwin/release/liblalia_voice.a \
-            -output target/liblalia_voice.a
       - name: Stage universal voice libraries, noise model and player SDK
         if: steps.kept.outputs.cache-hit != 'true'
+        # Before the long build: a failed download should cost minutes.
         run: |
           voice=$PWD/target/libs/voice
           arm=$PWD/target/voice-arm64
@@ -528,6 +517,18 @@ jobs:
           done
           tool/noise-model.sh "$PWD/target/libs/noise"
           tool/parts/player-libs.sh "$PWD/target/libs/player"
+      - name: Build the installed worker before its library
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: python3 tool/desktop-pack.py --build-worker
+      - name: Build the core and voice engine for both processors
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
+          cargo build --release --locked -p lalia-api --lib --bins $FEATURES,mac-films,installed-extensions $targets
+          python3 tool/desktop-pack.py --pair-worker
+          cargo build --release --locked -p lalia-voice --lib --features opus,strong $targets
+          lipo -create target/{aarch64,x86_64}-apple-darwin/release/liblalia_voice.a \
+            -output target/liblalia_voice.a
       - name: Keep just the native inputs to the app and its notices
         if: steps.kept.outputs.cache-hit != 'true'
         run: |

@@ -508,7 +508,9 @@ impl State {
                 audience_id: a,
                 newest_message: match status {
                     ChatStatus::Ready { .. } => self.store.newest_message(a)?,
-                    _ => None,
+                    ChatStatus::Preparing { .. }
+                    | ChatStatus::Stalled { .. }
+                    | ChatStatus::Denied => None,
                 },
                 kind: audience_kind_of(a)
                     .chat_screen()

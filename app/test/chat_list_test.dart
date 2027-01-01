@@ -137,9 +137,28 @@ void main() {
       run(CoreSnapshot(_snapshot(++rev, list)));
     }
 
+    // At a start the list comes before the chat that is opened.
+    var numbers = <String, int>{};
+    void number() {
+      if (list.open.isNotEmpty && numbers.isNotEmpty) return;
+      final first = list.channels;
+      final given = [
+        for (final (i, id) in first.indexed) (id, i + 1),
+        for (final (i, id) in [
+          ...list.all.where(list.quiet),
+          ...list.all.where(list.archived.contains),
+        ].indexed)
+          (id, first.length + roomSlots + i + 1),
+      ];
+      final shown = {for (final (id, n) in given) id: n};
+      expect(s.numbers, shown);
+      if (list.open.isNotEmpty) numbers = shown;
+    }
+
     snapshot();
-    list.open = s.activeChat ?? '';
+    expect(s.activeChat, isNull);
     list.settle();
+    number();
     for (var i = 0; i < 20; i++) {
       final id = tc.draw(sampled(list.ids));
       final other = tc.draw(sampled(list.ids));
@@ -161,7 +180,11 @@ void main() {
         case 2:
           run(SelectChat(id));
           list.open = id;
-          list.unread.remove(id);
+          // The messages stay unread until the core answers.
+          if (tc.draw(booleans())) {
+            list.unread.remove(id);
+            snapshot();
+          }
         case 3:
           final text = tc.draw(booleans()) ? 'half' : '';
           run(DraftChanged(id, text, 0, 0));
@@ -205,6 +228,8 @@ void main() {
           snapshot();
       }
       list.settle();
+      number();
+      if (numbers.isNotEmpty) expect(s.numbers, numbers);
       if (list.sorted == before.$2 && list.days == before.$3) {
         // Nothing folds while the person looks at it.
         expect(

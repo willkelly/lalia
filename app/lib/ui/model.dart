@@ -990,6 +990,9 @@ class UiState {
   /// When the channels were last sorted, and which of them are quiet since.
   CalendarMoment? _sortedAt;
   Map<String, bool> _quiet = const {};
+
+  /// Whether the numbers stay with their chats from now on.
+  bool _numbered = false;
   bool windowFocused = true;
   // Window memory only. A draft never restores a command recipient.
   List<CommandRecipient>? _recipients;
@@ -1377,6 +1380,7 @@ class UiState {
       ..archivedOpen = archivedOpen
       .._sortedAt = _sortedAt
       .._quiet = _quiet
+      .._numbered = _numbered
       ..windowFocused = windowFocused
       .._recipients = _recipients
       .._atSlash = _atSlash
@@ -2332,6 +2336,15 @@ class UiState {
 
   /// Number new conversations in sidebar order, including local panes
   /// opened before the first message. Known numbers never change.
+  /// What is open and what has a draft becomes known one after the other at a
+  /// start. So until a chat is open the numbers follow the list.
+  void _giveNumbers() {
+    if (_numbered) return;
+    numbers.clear();
+    numberChats();
+    _numbered = activeItem != null;
+  }
+
   void numberChats() {
     _firstSeen = {..._firstSeen, for (final c in chats) c.id}.toList();
     var next = 1;
@@ -3810,6 +3823,7 @@ Step step(
   // reading. In particular a disk completion cannot send anything.
   if (event is ChannelInput) {
     _apply(s, event, effects);
+    s._giveNumbers();
     return Step(s, effects);
   }
   if (calendarTime != null) {
@@ -3979,7 +3993,9 @@ Step step(
     .._settleSearch(state, effects)
     .._settleMentions(state, effects)
     .._settleFiles(effects);
-  s._findQuiet();
+  s
+    .._findQuiet()
+    .._giveNumbers();
   // W10: every change is followed by a recheck of the active item.
   final id = s.activeChat;
   if (id != null && !s.core.opensWindows && s.readable(id)) {

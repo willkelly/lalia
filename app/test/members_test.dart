@@ -6,6 +6,7 @@ import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/members.dart';
 import 'package:lalia/ui/model.dart';
+import 'package:lalia/ui/person_row.dart';
 
 import 'scale_test.dart' show checkFit;
 import 'support/app.dart';
@@ -300,6 +301,88 @@ void main() {
       await tester.pump();
     }
     expect(wire.ops('submit'), isEmpty);
+  });
+
+  testWidgets('a connected person is one click away from a message', (
+    tester,
+  ) async {
+    final wire = Wire(ReferenceMachine())..hold = true;
+    final store = await pumpApp(tester, core: wire);
+    final chat = '4' * 64;
+    PeerRoute route() =>
+        PeerRoute.fromJson({'status': 'online', 'path': 'direct'});
+    void tell(int rev, Map<String, String>? members) => store.dispatch(
+      CoreSnapshot(
+        Snapshot(
+          rev: rev,
+          online: true,
+          networkId: '0' * 64,
+          localEndpoint: _local,
+          defaultChat: generalChannel.id,
+          chats: [
+            generalChannel,
+            Chat(id: chat, name: 'Sam', kind: 'dm', person: _sam),
+          ],
+          rows: const [],
+          networkMembers: members,
+          routes: {_phone: route(), _unknown: route()},
+          extensions: const {'private_chats': true},
+        ),
+      ),
+    );
+    tell(1, {_local: _own, _phone: _sam});
+    store.dispatch(const SelectChat('#general'));
+    await tester.pumpAndSettle();
+    final sam = byId('connected:$_sam');
+    await tester.tap(sam);
+    await tester.pumpAndSettle();
+    expect(store.state.items.map((i) => i.chat), [chat]);
+
+    final focus = Focus.of(
+      tester.element(
+        find.descendant(of: sam, matching: find.byType(PersonRow)),
+      ),
+    );
+    for (final byKey in [false, true]) {
+      store.dispatch(const SelectChat('#general'));
+      await tester.pumpAndSettle();
+      if (byKey) {
+        store.dispatch(CloseItem(chat));
+        await tester.pumpAndSettle();
+      }
+      expect(store.state.items.map((i) => i.chat), ['#general']);
+      focus.requestFocus();
+      await tester.pump();
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      byKey
+          ? await tester.sendKeyEvent(LogicalKeyboardKey.enter)
+          : await tester.tap(sam);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pumpAndSettle();
+      expect(store.state.items.map((i) => i.chat), ['#general', chat]);
+    }
+
+    // Somebody without a known account cannot be messaged.
+    Future<void> details(Finder who, int button, String id) async {
+      await tester.tap(who, buttons: button);
+      await tester.pumpAndSettle();
+      expect(
+        store.state.dialog,
+        isA<MembersDialog>().having((d) => d.expanded, 'expanded', {id}),
+      );
+      store.dispatch(const Escape());
+      await tester.pumpAndSettle();
+    }
+
+    await details(sam, kSecondaryButton, 'member:$_sam');
+    tell(2, null);
+    await tester.pumpAndSettle();
+    await details(
+      byId('connected:$_unknown'),
+      kPrimaryButton,
+      'member-device:$_unknown',
+    );
+    expect(wire.ops('create_dm'), isEmpty);
   });
 
   testWidgets('start a message with one account, even with two devices', (

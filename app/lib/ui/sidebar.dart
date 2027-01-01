@@ -43,7 +43,8 @@ class Sidebar extends StatelessWidget {
     final width = (MediaQuery.sizeOf(context).width * 0.2).clamp(216.0, 240.0);
     // A live direct link is evidence for that peer alone. Several linked
     // devices can identify the same account, including another one of ours.
-    final connected = <String, ({String name, Presence link})>{};
+    final connected =
+        <String, ({String? account, String name, Presence link})>{};
     if (s.online && s.core.networkId != null && !s.core.directMessages) {
       final local = s.core.localEndpoint;
       final members = s.core.networkMembers;
@@ -60,7 +61,11 @@ class Sidebar extends StatelessWidget {
         final id = account ?? endpoint;
         final prior = connected[id];
         if (prior != null && prior.link.index <= link.index) continue;
-        connected[id] = (name: s.memberName(endpoint), link: link);
+        connected[id] = (
+          account: account,
+          name: s.memberName(endpoint),
+          link: link,
+        );
       }
     }
     // Only the groups the directory has; a heading is never left empty.
@@ -194,18 +199,15 @@ class Sidebar extends StatelessWidget {
       if (connected.isNotEmpty)
         [
           const _Section('CONNECTED'),
-          for (final (:name, :link) in connected.values)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              child: Semantics(
-                label: '$name, ${link.label.toLowerCase()}',
-                excludeSemantics: true,
-                child: PersonRow(
-                  name,
-                  presence: link,
-                  style: _type(15, look.text),
-                ),
-              ),
+          for (final MapEntry(key: id, value: (:account, :name, :link))
+              in connected.entries)
+            _ConnectedRow(
+              key: ValueKey(ident('connected', id)),
+              store: store,
+              id: id,
+              account: account,
+              name: name,
+              link: link,
             ),
         ],
       if (s.core.networkId != null &&
@@ -963,6 +965,69 @@ void _rowMenu(
         ),
     ],
   );
+}
+
+/// A connected person. Clicks do the same as in People.
+class _ConnectedRow extends StatelessWidget {
+  const _ConnectedRow({
+    super.key,
+    required this.store,
+    required this.id,
+    required this.account,
+    required this.name,
+    required this.link,
+  });
+
+  final Store store;
+  final String id;
+  final String? account;
+  final String name;
+  final Presence link;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = store.state;
+    final person = account;
+    void details([Offset? _]) => store.dispatch(
+      OpenMembers(
+        expand: ident(person == null ? 'member-device' : 'member', id),
+      ),
+    );
+    void open() => person != null && s.canMessage(person)
+        ? store.dispatch(
+            MessageMember(
+              s.memberScope,
+              person,
+              beside: HardwareKeyboard.instance.isShiftPressed,
+            ),
+          )
+        : details();
+    return CallbackShortcuts(
+      bindings: {
+        for (final enter in const [
+          LogicalKeyboardKey.enter,
+          LogicalKeyboardKey.numpadEnter,
+        ])
+          SingleActivator(enter, shift: true): open,
+      },
+      child: _RowBox(
+        identifier: ident('connected', id),
+        label: '$name, ${link.label.toLowerCase()}',
+        selected: false,
+        onTap: open,
+        onMenu: details,
+        children: [
+          Expanded(
+            child: PersonRow(
+              name,
+              presence: link,
+              style: _type(15, Look.of(context).text),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class ChatRow extends StatefulWidget {
