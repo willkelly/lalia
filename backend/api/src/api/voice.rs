@@ -152,6 +152,8 @@ pub struct MyShareDto {
     pub picking: bool,
     /// The names of those who get pictures, and the sound.
     pub viewers: Vec<String>,
+    /// A relay limits the frame rate of this encoder.
+    pub relay_limited: bool,
     /// Empty: no sound.
     pub sound: Option<MySoundDto>,
     /// A window awaiting a choice, or the current picker offer.
@@ -464,6 +466,7 @@ fn frame(names: &Directory, me: DeviceId, view: &View) -> VoiceFrameDto {
         },
         share: m.share.as_ref().map(|share| MyShareDto {
             picking: share.picking,
+            relay_limited: share.relay_limited,
             viewers: (share.viewers.iter())
                 .map(|&d| names.device_name(d))
                 .collect(),

@@ -1,5 +1,6 @@
 //! What one Link carries for live sessions: a stream of notes each way, and
 //! voice in datagrams. It runs on the network threads.
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use anyhow::Context;
@@ -13,7 +14,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::observe::Input;
 use super::screen::{self, Opening};
-use crate::link_io::{Route, Socket};
+use crate::link_io::{Route, SEND_WINDOW, Socket};
+use crate::sync::profile::Relays;
 use crate::tasks;
 
 /// About 2.5 s of one voice. The driver is always faster, so a full queue
@@ -25,7 +27,7 @@ pub(super) type Packet = (Handle, Vec<u8>);
 pub(super) enum FromLink {
     /// With `Keeper::run`.
     Up(Handle, u64, Line),
-    Path(Handle, Path),
+    Path(Handle, Route),
     /// The next note is read when the last field is dropped.
     Note(Handle, Message, oneshot::Sender<()>),
     /// One group of pictures, from behind its header.
@@ -44,6 +46,8 @@ pub(super) struct Line {
     pub told: watch::Sender<Option<Told>>,
     pub asks: mpsc::UnboundedSender<Ask>,
     pub pictures: mpsc::UnboundedSender<Opening>,
+    path: Path,
+    window: u64,
 }
 
 #[derive(Clone)]
@@ -60,13 +64,56 @@ impl Drop for Down<'_> {
     }
 }
 
-fn path(route: Route) -> Path {
+fn path(route: Route, relays: Option<&Relays>) -> Path {
     match route {
         Route::Unknown => Path::Unknown,
-        // Voice goes over either. Whose relay it is matters for pictures,
-        // which are still to come.
-        Route::Relay => Path::PublicRelay,
         Route::Direct => Path::Direct,
+        Route::Relay(url) if relays.is_some_and(|r| r.operators.contains(&url)) => Path::OwnRelay,
+        Route::Relay(_) => Path::PublicRelay,
+    }
+}
+
+impl Line {
+    pub fn select(&mut self, route: Route, relays: Option<&Relays>) -> Path {
+        self.path = path(route, relays);
+        self.path
+    }
+}
+
+/// All Links on one relay share a TCP connection, including voice to
+/// people who do not watch. Both relays share our upload. Limit stream
+/// bytes awaiting acknowledgements before handing a viewer to the encoder.
+pub(super) fn windows(
+    links: &mut BTreeMap<Handle, Line>,
+    before: &BTreeSet<Handle>,
+    pictures: &BTreeSet<Handle>,
+) {
+    let relayed = pictures
+        .iter()
+        .filter_map(|link| links.get(link))
+        .filter(|line| line.path == Path::OwnRelay)
+        .count() as u64;
+    for link in before.union(pictures) {
+        let Some(line) = links.get_mut(link) else {
+            continue;
+        };
+        let window = if line.path == Path::OwnRelay && pictures.contains(link) {
+            // One full Light stream over a 120 ms round trip. With several
+            // copies we must leave room for voice even on a slow upload.
+            if relayed == 1 {
+                48 * 1024
+            } else {
+                32 * 1024 / relayed
+            }
+        } else {
+            SEND_WINDOW
+        };
+        if line.window != window
+            && let Some(socket) = line.socket.upgrade()
+        {
+            socket.set_send_window(window);
+            line.window = window;
+        }
     }
 }
 
@@ -107,6 +154,8 @@ impl Lines {
             told: tell,
             asks,
             pictures,
+            path: Path::Unknown,
+            window: SEND_WINDOW,
         };
         self.send(FromLink::Up(link, run, line));
         let _down = Down(self, link);
@@ -114,7 +163,7 @@ impl Lines {
             let mut routes = socket.routes();
             let mut route = Some(socket.route());
             while let Some(now) = route {
-                self.send(FromLink::Path(link, path(now)));
+                self.send(FromLink::Path(link, now));
                 route = routes.next().await;
             }
         };
@@ -196,6 +245,97 @@ mod tests {
     use lalia_screen::Lane;
 
     use super::*;
+
+    #[test]
+    fn viewers_on_either_relay_share_one_upload() {
+        use crate::link_io::{IoFuture, Streams};
+        use crate::voice::common::seed_dev;
+        use lalia_proto::ids::{DeviceId, NetworkId};
+        use lalia_proto::link::Keeper;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct Peer(DeviceId, AtomicU64);
+        impl Socket for Peer {
+            fn remote(&self) -> DeviceId {
+                self.0
+            }
+            fn network_stream(&self, _: bool) -> IoFuture<'_, Streams> {
+                unreachable!()
+            }
+            fn set_send_window(&self, bytes: u64) {
+                self.1.store(bytes, Ordering::Relaxed);
+            }
+            fn close(&self) {}
+        }
+
+        let mut keeper = Keeper::new(seed_dev(1), NetworkId::from_bytes([7; 32]), [0; 16]);
+        let peers = [2, 3, 4].map(|id| Arc::new(Peer(seed_dev(id), AtomicU64::new(SEND_WINDOW))));
+        let mut links = BTreeMap::new();
+        let [a, b, c] = peers.each_ref().map(|peer| {
+            let socket: Arc<dyn Socket> = peer.clone();
+            let link = keeper.admit(peer.remote(), 0).unwrap();
+            links.insert(
+                link,
+                Line {
+                    socket: Arc::downgrade(&socket),
+                    told: watch::channel(None).0,
+                    asks: mpsc::unbounded_channel().0,
+                    pictures: mpsc::unbounded_channel().0,
+                    path: Path::OwnRelay,
+                    window: SEND_WINDOW,
+                },
+            );
+            link
+        });
+        let mut before = BTreeSet::new();
+        let mut check = |viewer, path, pictures, expected| {
+            links.get_mut(&viewer).unwrap().path = path;
+            windows(&mut links, &before, &pictures);
+            assert_eq!(
+                peers.each_ref().map(|p| p.1.load(Ordering::Relaxed)),
+                expected
+            );
+            before = pictures;
+        };
+        let one = 48 * 1024;
+        let half = 16 * 1024;
+        let all = BTreeSet::from([a, b, c]);
+        check(c, Path::OwnRelay, all.clone(), [32 * 1024 / 3; 3]);
+        check(c, Path::Direct, all.clone(), [half, half, SEND_WINDOW]);
+        check(
+            b,
+            Path::Direct,
+            all.clone(),
+            [one, SEND_WINDOW, SEND_WINDOW],
+        );
+        check(c, Path::OwnRelay, all, [half, SEND_WINDOW, half]);
+        check(
+            c,
+            Path::OwnRelay,
+            BTreeSet::from([a]),
+            [one, SEND_WINDOW, SEND_WINDOW],
+        );
+        check(a, Path::OwnRelay, BTreeSet::new(), [SEND_WINDOW; 3]);
+    }
+
+    #[test]
+    fn only_the_two_configured_addresses_are_ours() {
+        let relay = |port: u16| format!("https://relay.invalid:{port}/").parse().unwrap();
+        let relays = Relays::new([relay(1), relay(2)], vec![relay(3)]);
+        for port in [1, 2] {
+            let route = Route::Relay(relay(port));
+            assert_eq!(path(route.clone(), None), Path::PublicRelay);
+            assert_eq!(path(route, Some(&relays)), Path::OwnRelay);
+        }
+        for port in [3, 4] {
+            assert_eq!(
+                path(Route::Relay(relay(port)), Some(&relays)),
+                Path::PublicRelay
+            );
+        }
+        assert_eq!(path(Route::Unknown, Some(&relays)), Path::Unknown);
+        assert_eq!(path(Route::Direct, Some(&relays)), Path::Direct);
+    }
 
     impl Lines {
         /// While the driver ends, nobody reads the queue any more.

@@ -403,13 +403,18 @@ async fn history(tc: TestCase) {
             }
         }
         let lanes = viewers.iter().map(|(id, v)| (*id, v.lane.clone()));
-        share.settle(Some(Quality::Normal), lanes.collect());
+        let quality = [Quality::Normal, Quality::Light][below(2)];
+        share.settle(Some(quality), lanes.collect());
         if hidden {
             continue;
         }
         for viewer in viewers.values_mut() {
             viewer.sees(fit(SIZES[size]), n).await;
         }
+        assert!(
+            !*share.relay_limited().borrow(),
+            "software is already at 30"
+        );
     }
 
     match below(3) {

@@ -515,7 +515,21 @@ class ShellState extends State<Shell> {
     _session = null;
   }
 
+  int _windowMentions = 0;
+
   void _announce() {
+    // The old shell releases the window in deactivate, before a replacement
+    // can publish its count. Focus and notification permission don't affect it.
+    if (!kIsWeb && (usesGtk || _usesSessions)) {
+      final count =
+          _gone || _closing || store.closed || state.coreStopped != null
+          ? 0
+          : state.unreadMentions ?? 0;
+      if (count != _windowMentions) {
+        _windowMentions = count;
+        unawaited(_window('mentions', count));
+      }
+    }
     if (_usesSessions) _notificationSession();
     final now = state.core.alerts;
     if (now == null || !store.alertPreferencesReady) {
@@ -630,11 +644,11 @@ class ShellState extends State<Shell> {
     }
   }
 
-  Future<void> _window(String method) async {
+  Future<void> _window(String method, [int? count]) async {
     try {
       await const OptionalMethodChannel(
         'lalia/window',
-      ).invokeMethod<void>(method);
+      ).invokeMethod<void>(method, count);
     } on PlatformException {
       // Keep the window visible until normal shutdown on an older runner.
     }
@@ -1151,6 +1165,39 @@ class ShellState extends State<Shell> {
     }
   }
 
+  void _mouseDown(PointerDownEvent event) {
+    if (event.kind != PointerDeviceKind.mouse ||
+        event.synthesized ||
+        !_onTop ||
+        _closing ||
+        _gone ||
+        state.drawerOpen ||
+        state.choosingTalk ||
+        state.talking != null) {
+      return;
+    }
+    final forward = event.buttons == kForwardMouseButton;
+    if (!forward && event.buttons != kBackMouseButton) return;
+    final notice = store.historyRecovery;
+    if (notice != null && notice.status != RecoveryStatus.restored) return;
+    // A driver may send the assigned function key as well as the button.
+    if (state.holdsToTalk &&
+        HardwareKeyboard.instance.physicalKeysPressed.contains(
+          talkKey(state.channelPrefs.talk.key),
+        )) {
+      return;
+    }
+    if (state.dialog case FolderDialog(panel: FolderPanel.browse)) {
+      store.dispatch(FolderHistory(forward: forward));
+    } else if (state.dialog == null) {
+      store.dispatch(
+        state.jump != null
+            ? const JumpCancel()
+            : Navigate(forward ? Nav.forward : Nav.back),
+      );
+    }
+  }
+
   KeyEventResult _onKey(KeyEvent event) {
     final notice = store.historyRecovery;
     final (:result, action: e) = eventForKey(
@@ -1206,7 +1253,10 @@ class ShellState extends State<Shell> {
         excluding: _closing,
         child: ExcludeFocus(
           excluding: _closing,
-          child: PendingDrops(drops: _drops, child: _content()),
+          child: Listener(
+            onPointerDown: _mouseDown,
+            child: PendingDrops(drops: _drops, child: _content()),
+          ),
         ),
       ),
       if (_closing)
@@ -2022,9 +2072,14 @@ class ShellState extends State<Shell> {
                 padding: padding,
                 child: MetaData(
                   metaData: (fileChat: chat),
-                  // Beside an active page, every press in it is for its chat.
+                  // A side button belongs to the active pane, even over a
+                  // neighbouring chat's composer.
                   child: Listener(
-                    onPointerDown: (_) => ComposerBar.activate(store, chat),
+                    onPointerDown: (e) {
+                      if (e.buttons & mouseHistoryButtons == 0) {
+                        ComposerBar.activate(store, chat);
+                      }
+                    },
                     child: ConstrainedBox(
                       constraints: BoxConstraints(maxHeight: maxInput),
                       child: ComposerBar(

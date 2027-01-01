@@ -610,6 +610,7 @@
   pub field lalia_api::api::voice::MyFilmDto.waits: Option<FilmWaitsDto>
   pub field lalia_api::api::voice::MyFilmDto.within_us: i64
   pub field lalia_api::api::voice::MyShareDto.picking: bool
+  pub field lalia_api::api::voice::MyShareDto.relay_limited: bool
   pub field lalia_api::api::voice::MyShareDto.sound: Option<MySoundDto>
   pub field lalia_api::api::voice::MyShareDto.viewers: Vec<String>
   pub field lalia_api::api::voice::MyShareDto.window: Option<SharedWindowDto>

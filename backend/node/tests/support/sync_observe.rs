@@ -766,14 +766,12 @@ fn inspect(
             }
         }
         assert_eq!(j.partial, partial);
-        assert_eq!(
-            j.proof.map(|v| (v, j.next)),
-            if let Due::Proof(a) = key {
-                Some(m.proofs[&a])
-            } else {
-                None
-            }
-        );
+        if let Due::Proof(a) = key {
+            assert!(j.proof.is_some());
+            assert_eq!(j.proof.map(|v| (v, j.next)), m.proofs.get(&a).copied());
+        } else {
+            assert!(j.proof.is_none());
+        }
         if j.proof.is_none() {
             assert!(j.next.is_none());
         }

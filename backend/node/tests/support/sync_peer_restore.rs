@@ -264,6 +264,20 @@ impl Restored {
     pub(super) fn begun_again(&self, seed: u8) -> bool {
         self.losses.contains_key(&seed)
     }
+    pub(super) fn signed_again(&self, p: &Peer) -> impl Iterator<Item = Room> {
+        self.gone.iter().filter_map(move |(&(r, hash), old)| {
+            if old.env.domain != trust::DOMAIN_ATTESTATION || old.env.signer != id(p.seed) {
+                return None;
+            }
+            let row = p.node.record(r.a(), hash).unwrap()?;
+            assert_eq!(row.origin, None);
+            assert_eq!(row.signer, old.env.signer);
+            Some(r)
+        })
+    }
+    pub(super) fn attested(&mut self, r: Room, hash: EntryHash) {
+        self.gone.remove(&(r, hash));
+    }
     /// No two records of a device have the same number in a chat, over all the
     /// stores that it had.
     pub(super) fn number(&mut self, d: DeviceId, r: Room, number: u64) {
@@ -373,6 +387,7 @@ impl History {
                     self.count_bridge(i, bridge::OLDER, totals);
                     self.restored.copied.insert(id(copy.model.local));
                     self.put_back(i, copy, t, totals).await;
+                    self.confirm_again().await;
                 }
             }
             Step::Lose(i, _) if i >= self.peers.len() => {}
@@ -497,6 +512,9 @@ impl History {
             .await
             .unwrap();
         p.see_head(&self.head);
+        // Sign-in must save the floor for own numbers before a confirmation
+        // can bring this device a roster and make the offer redundant.
+        self.confirm_again().await;
         if up {
             self.connect().await;
         }
@@ -632,6 +650,7 @@ impl History {
         let installed = &self.peers[i].model.keys;
         let forgotten = own.filter(|key| !installed.contains_key(key));
         self.restored.lost_keys.extend(forgotten);
+        self.reconsider_versions();
         self.check_opened();
         self.features.put_back(&self.peers[i], copy.features);
         self.restored.samples.retain(|e, _| e.1 != id(seed));
@@ -643,8 +662,11 @@ impl History {
         if up {
             self.connect().await;
         }
-        // If only this device knew that the person confirmed the new one, they
-        // have to say it again.
+    }
+
+    // If only this device knew that the person confirmed the new one, they
+    // have to say it again.
+    async fn confirm_again(&mut self) {
         if self.head.kind(bridge::THIRD[0]) == Member(1)
             && let Some(by) = self.confirmed_by.take()
         {
@@ -667,6 +689,26 @@ impl History {
     /// Nobody can open what this key locks, now or later.
     pub(super) fn locked(&self, r: Room, k: Key) -> bool {
         self.peers.iter().all(|p| self.gone_key(p.seed, r, k))
+    }
+
+    // A second loss can take the only key for the higher version.
+    // Both envelopes still exist, but only the other one can be read.
+    fn reconsider_versions(&mut self) {
+        let versions = &self.restored.versions;
+        for (&(r, hash), v) in versions {
+            if self.features.loses(hash) || !self.locked(r, v.key) {
+                continue;
+            }
+            let (&(_, kept), w) = versions
+                .iter()
+                .find(|&(&(_, h), w)| h != hash && w.post == v.post)
+                .unwrap();
+            if !self.locked(r, w.key) {
+                let (written, key) = self.posts.get_mut(&v.post).unwrap();
+                self.features.switch_winner(hash, kept, written);
+                *key = w.key;
+            }
+        }
     }
 
     /// One of two entries with this event is gone. The other one stands for

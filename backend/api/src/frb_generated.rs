@@ -8403,11 +8403,13 @@ impl SseDecode for crate::api::voice::MyShareDto {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_picking = <bool>::sse_decode(deserializer);
         let mut var_viewers = <Vec<String>>::sse_decode(deserializer);
+        let mut var_relayLimited = <bool>::sse_decode(deserializer);
         let mut var_sound = <Option<crate::api::voice::MySoundDto>>::sse_decode(deserializer);
         let mut var_window = <Option<crate::api::voice::SharedWindowDto>>::sse_decode(deserializer);
         return crate::api::voice::MyShareDto {
             picking: var_picking,
             viewers: var_viewers,
+            relay_limited: var_relayLimited,
             sound: var_sound,
             window: var_window,
         };
@@ -13184,6 +13186,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::voice::MyShareDto {
         [
             self.picking.into_into_dart().into_dart(),
             self.viewers.into_into_dart().into_dart(),
+            self.relay_limited.into_into_dart().into_dart(),
             self.sound.into_into_dart().into_dart(),
             self.window.into_into_dart().into_dart(),
         ]
@@ -16559,6 +16562,7 @@ impl SseEncode for crate::api::voice::MyShareDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <bool>::sse_encode(self.picking, serializer);
         <Vec<String>>::sse_encode(self.viewers, serializer);
+        <bool>::sse_encode(self.relay_limited, serializer);
         <Option<crate::api::voice::MySoundDto>>::sse_encode(self.sound, serializer);
         <Option<crate::api::voice::SharedWindowDto>>::sse_encode(self.window, serializer);
     }

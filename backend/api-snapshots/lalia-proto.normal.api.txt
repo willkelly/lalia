@@ -2612,6 +2612,7 @@ pub lalia_proto::files::Exchange::fn access(self: &Self) -> &A
 pub lalia_proto::files::Exchange::fn chats_for(self: &Self, peer: DeviceId, hash: BlobHash) -> Vec<AudienceId>
 pub lalia_proto::files::Exchange::fn disk_waits(self: &Self, peer: DeviceId) -> bool
 pub lalia_proto::files::Exchange::fn fetching(self: &Self, hash: BlobHash) -> bool
+pub lalia_proto::files::Exchange::fn filling(self: &Self, fetch: Fetch) -> bool
 pub lalia_proto::files::Exchange::fn finished(self: &mut Self, peer: DeviceId, outcome: Outcome)
 pub lalia_proto::files::Exchange::fn gives(self: &Self, peer: DeviceId, hash: BlobHash) -> bool
 pub lalia_proto::files::Exchange::fn goes_on(self: &Self, fetch: Fetch, starts: bool) -> bool
@@ -2624,9 +2625,10 @@ pub lalia_proto::files::Exchange::fn link_up(self: &mut Self, peer: DeviceId) ->
 pub lalia_proto::files::Exchange::fn missed(self: &Self) -> Vec<(DeviceId, FileId)>
 pub lalia_proto::files::Exchange::fn moment(self: &Self, file: FileId) -> Moment
 pub lalia_proto::files::Exchange::fn new(local: DeviceId, access: A) -> Self
-pub lalia_proto::files::Exchange::fn next_fetch(self: &mut Self) -> Option<Fetch>
+pub lalia_proto::files::Exchange::fn next_fetch(self: &mut Self, direct: impl Fn(DeviceId) -> bool) -> Option<Fetch>
 pub lalia_proto::files::Exchange::fn note(self: &mut Self, link: LinkId, note: Note) -> bool
 pub lalia_proto::files::Exchange::fn outgoing(self: &mut Self, link: LinkId) -> Option<Note>
+pub lalia_proto::files::Exchange::fn proved(self: &mut Self, fetch: Fetch) -> bool
 pub lalia_proto::files::Exchange::fn rests(self: &Self) -> bool
 pub lalia_proto::files::Exchange::fn retry(self: &mut Self)
 pub lalia_proto::files::Exchange::fn running(self: &Self) -> usize

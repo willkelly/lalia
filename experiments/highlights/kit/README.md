@@ -4,7 +4,7 @@ Linux author CLI and Rust starter templates for writing, signing, and testing
 Lalia extensions.
 
 For setup, commands, project structure, and walkthroughs for shared-record
-panes, directory panes, and shared calendars, see the
+panes, directory panes, slash commands, and shared calendars, see the
 [extension developer guide](../../../doc/extensions.md).
 
 ## Contents
@@ -14,3 +14,4 @@ panes, directory panes, and shared calendars, see the
   `lalia-pane` guest library (`template/guest/`)
 * `directory/` — directory pane starter (`--directory`)
 * `calendar/` — shared calendar starter (`--calendar`)
+* `dice/` — `/roll` command and fixed draws (`--dice`)

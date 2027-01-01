@@ -23,6 +23,7 @@ struct Desktop {
   std::function<void()> foreign;
   HRESULT identity;
   std::function<bool(Problem)> log;
+  std::function<void()> flash;
 };
 
 // One attachment of a chat shell at a time. Only the window thread calls

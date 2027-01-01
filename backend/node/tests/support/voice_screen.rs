@@ -157,7 +157,10 @@ async fn share(
                 out.send(Captured::Ended).await.ok();
                 return;
             }
-            Answer::Asks | Answer::Cancels => unreachable!("picked before"),
+            // The node dropped this share before opening the next picker.
+            // Its demand can close a turn later than the new question.
+            Answer::Asks => return,
+            Answer::Cancels => unreachable!("picked before"),
         };
         if wanted.quality.is_none() {
             continue;

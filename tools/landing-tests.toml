@@ -38,15 +38,17 @@ files = ["experiments/highlights/src/linux.rs", "experiments/highlights/pipe.rs"
          "experiments/highlights/kit/template/src/tests.rs",
          "experiments/highlights/kit/directory/lib.rs",
          "experiments/highlights/kit/directory/tests.rs",
+         "experiments/highlights/kit/dice/lib.rs",
+         "experiments/highlights/kit/dice/tests.rs",
          "experiments/highlights/kit/calendar/lib.rs",
          "experiments/highlights/kit/calendar/tests.rs"]
-passed = 219
+passed = 225
 skipped = 0
 
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 472
+passed = 476
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
@@ -58,7 +60,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 353
+passed = 359
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -127,7 +129,7 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded --file-reporter json:build/landing-tests.json test
 """
 files = ["app/test/*_test.dart"]
-passed = 2027
+passed = 2032
 skipped = 3
 
 # The opt-in extension bridge adapter is outside Flutter's *_test.dart
@@ -149,7 +151,7 @@ skipped = 4
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py tools/test_structure_gate.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py", "tools/test_structure_gate.py"]
-passed = 72
+passed = 73
 skipped = 2
 
 # LALIA_OLD_PROGRAMS holds one folder per kept version (doc/design/two-versions.md).
@@ -161,7 +163,7 @@ cargo build --offline --locked --release -p lalia-screen --bin lalia-share --fea
 python3 -B tool/extension-peers.py "${LALIA_OLD_PROGRAMS:?folder of kept programs}" "${CARGO_TARGET_DIR:-$PWD/target}/release/examples/trial_peer" &&
 python3 -B tool/two-computer-trial.py --kept "${LALIA_OLD_PROGRAMS:?folder of kept programs}" "${CARGO_TARGET_DIR:-$PWD/target}/release" --seed 145
 """
-passed = 176
+passed = 206
 skipped = 6
 
 # After `npm ci` and `../tool/service-rules --test` in cloudflare.
@@ -266,6 +268,7 @@ skipped = 0
 "feature */updates" = "needs the keys file of a release; tests/sign.rs covers the reading without it"
 "feature lalia-screen/capture" = "OPEN: needs PipeWire and Docker, see README.md: tool/screen-trial/run.sh"
 "file backend/vendor/moq-video/*" = "the library's own tests, outside the workspace; most need a graphics card"
+"file backend/vendor/iroh/*" = "the library's own tests, outside the workspace; relay_home.rs exercises our change"
 "file old-sync-tests/*" = "tests of the old sync, outside the workspace, see old-sync-tests/README.md"
 "file app/*/RunnerTests/*" = "the empty tests of the Flutter template"
 "file backend/vendor/netwatch/*" = "the tests of the package need crates and rights that are not here; what we changed is tested in port_taken.rs"

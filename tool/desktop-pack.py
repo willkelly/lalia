@@ -79,6 +79,16 @@ def refuse(reason):
     raise SystemExit(f"FAILED: {reason}")
 
 
+def app_version(pubspec, release=None):
+    versions = re.findall(r"^version: ([0-9]+\.[0-9]+\.[0-9]+)\+([1-9][0-9]*)$", pubspec, re.M)
+    if len(versions) != 1:
+        refuse("app/pubspec.yaml needs one version like 0.3.0+7")
+    version, build = versions[0]
+    if release is not None and list(release) != [build, version]:
+        refuse(f"the release must match app/pubspec.yaml: {build} {version}")
+    return version, build
+
+
 def output(*command):
     # readelf warns thousands of times about debug details that it does not know.
     done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -377,6 +387,9 @@ def oldest_macos(path):
 
 def check_macos(app, *, inspect=output, oldest=oldest_macos, run=subprocess.run):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    if (info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")) != app_version(
+            (ROOT / "app/pubspec.yaml").read_text("utf-8")):
+        refuse("the version in Info.plist differs from app/pubspec.yaml")
     if "LSFileQuarantineEnabled" in info:
         refuse("omit LSFileQuarantineEnabled: Lalia marks its own downloads")
     run(["codesign", "--verify", "--deep", "--strict", app], check=True)
@@ -728,6 +741,8 @@ def unpack(folder, out):
 
 
 if __name__ == "__main__":
+    if release := os.environ.get("LALIA_RELEASE"):
+        app_version((ROOT / "app/pubspec.yaml").read_text("utf-8"), release.split()[:2])
     match sys.argv[1:]:
         case ["--build-worker" | "--cached-worker" as mode]:
             build_worker(mode == "--cached-worker")

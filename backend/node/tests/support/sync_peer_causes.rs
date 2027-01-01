@@ -1500,6 +1500,16 @@ impl World {
     ) {
         let offerer = self.sides[from].id();
         let mark = self.sides[to].mark();
+        // An original already at the sender when they meet is brought
+        // by the walk. Such a write cannot release a failed introduction.
+        // With every introduction refused, none of them can leave a
+        // new chat to compare or an attestation to save.
+        let timer = !relink && after == 0;
+        let after = after % rooms.len();
+        if timer {
+            self.post(from, Channel).await;
+        }
+        let sent = self.sides[from].mark();
         // With audience streams held, only introductions commit.
         let hold = CancellationToken::new();
         harness::commits(&self.sides[to].node, Some(after));
@@ -1542,13 +1552,45 @@ impl World {
         for &(a, request) in &rejected {
             assert_eq!(self.requests(to, mark, a), [request]);
         }
-        // A new contact or any saved commit does.
+        let learner = &self.sides[to];
+        let due = learner.route.time() + 1000;
+        assert_eq!(learner.node.store_due(), Some(due));
         if relink {
             self.cut(0).await;
             self.link(0, 1).await;
-        } else {
+        } else if timer {
             hold.cancel();
-            self.post(from, CHANNELS[0]).await;
+            let sender = &self.sides[from];
+            self.until(|| self.rooms.iter().all(|&r| self.together(from, to, r)))
+                .await;
+            let post = *entries(sender, Channel, offerer).last().unwrap();
+            let originals = sender.since(sent, |fact| match fact {
+                Fact::Original(_, hash) => Some(*hash),
+                _ => None,
+            });
+            assert!(originals.contains(&post));
+            for &(a, request) in &rejected {
+                assert_eq!(self.requests(to, mark, a), [request]);
+            }
+            // No new contact, job or local write. Only the timer can
+            // release the request, on the same list.
+            assert_eq!(learner.node.store_due(), Some(due));
+            learner.route.advance(due);
+        } else {
+            self.post(to, Channel).await;
+        }
+        if !relink {
+            // Observe the retry before stepping any jobs or letting a
+            // later comparison take the place of the learner's command.
+            self.until(|| {
+                rejected
+                    .iter()
+                    .all(|(a, _)| self.requests(to, mark, *a).len() > 1)
+            })
+            .await;
+            let cause = if timer { "timer" } else { "commit" };
+            t.observed("N", "resume", "offer", cause, "runs");
+            hold.cancel();
         }
         self.settle(&[0, 1]).await;
         for &room in rooms {
@@ -1636,8 +1678,7 @@ async fn run_offers(waves: Vec<Wave>, t: &mut Trace) {
         }
         match offer {
             Offer::Reject { after, relink } => {
-                w.reject(ends, &rooms, (after % rooms.len(), relink), t)
-                    .await;
+                w.reject(ends, &rooms, (after, relink), t).await;
             }
             Offer::Ignore {
                 witness,
@@ -1664,6 +1705,8 @@ fn introduction_fails_or_comes_late() {
         &[
             ["wiring", "Lists", "Input", "rejected", ""],
             ["wiring", "Lists", "Result", "reply.Ignored", ""],
+            ["N", "resume", "offer", "timer", "runs"],
+            ["N", "resume", "offer", "commit", "runs"],
         ],
         |tc, t| {
             let coin = || tc.draw(gs::booleans());

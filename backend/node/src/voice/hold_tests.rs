@@ -237,6 +237,7 @@ async fn global_hold_expires_idle_and_before_the_first_packet_even_when_the_alar
         alarm: watch::channel(0).0,
     });
     let setup = Setup {
+        relays: None,
         local,
         clock: Arc::new(crate::SystemClock),
         deadlines: time.clone(),

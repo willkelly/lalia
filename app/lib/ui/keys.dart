@@ -1,9 +1,13 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart'
+    show kBackMouseButton, kForwardMouseButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' show KeyEventResult;
 
 import 'key_fence.dart' show focusedController;
 import 'model.dart';
+
+const mouseHistoryButtons = kBackMouseButton | kForwardMouseButton;
 
 // The two USB function key ranges are contiguous within each range. Use
 // the physical position even if the layout calls F13 "Tools", for example.

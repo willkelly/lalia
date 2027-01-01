@@ -2,7 +2,7 @@
 //! keep saved work back. `History::drain` needs every device on a Link.
 use super::*;
 use lalia_node::LinkClock;
-use lalia_node::sync::Class;
+use lalia_node::sync::{Class, WorkItem};
 use lalia_proto::sync::pair::Reason;
 
 // The scope both devices negotiate, from the model of one of them.
@@ -72,7 +72,10 @@ impl History {
                 }
             }
         }
-        let signed: Vec<_> = needed.into_iter().filter(|r| !needs(r)).collect();
+        // Another chat can arrive during that turn. Its new attestation
+        // can be byte for byte the one lost with the last store.
+        let mut signed: BTreeSet<_> = needed.into_iter().filter(|r| !needs(r)).collect();
+        signed.extend(self.restored.signed_again(p));
         if signed.is_empty() && !failed {
             return self.step(i).await;
         }
@@ -91,6 +94,8 @@ impl History {
         let hash = entry_envelope_hash(&attestation);
         let saved = p.node.record(r.a(), hash).unwrap().unwrap();
         assert_eq!((saved.kind, saved.damage), (Kind::Attestation, None));
+        assert_eq!(saved.raw, attestation.as_bytes());
+        self.restored.attested(r, hash);
         p.model.witnesses.insert((r, p.seed));
         self.originals
             .entry((r, hash))
@@ -639,10 +644,19 @@ impl History {
             all: true,
         };
         let failures = [0, 1].map(|i| self.peers[i].failures());
-        for (p, saved) in self.peers.iter().zip(plan.saved) {
+        let (saved, tries) = match plan {
+            Full::After { saved, tries } => {
+                self.disconnect(t).await;
+                (saved, tries)
+            }
+            Full::LostAcks => {
+                self.cross_posts(t, totals).await;
+                ([0, 0], 2)
+            }
+        };
+        for (p, saved) in self.peers.iter().zip(saved) {
             p.fail(saved, disk::BROKEN);
         }
-        self.disconnect(t).await;
         self.connect().await;
         self.run_out(goal).await;
         // From here on neither disk saves anything.
@@ -660,7 +674,7 @@ impl History {
             self.limit_starts(|_, _| contacts);
             self.connect().await;
             self.run_out(goal).await;
-            for n in 0..plan.tries {
+            for n in 0..tries {
                 let p = &self.peers[n % 2];
                 let (i, route) = (id(p.seed), p.route.clone());
                 if let Some(due) = route.due() {
@@ -715,6 +729,7 @@ impl History {
             stop,
         } = plan;
         eprintln!("peer-outage {plan:?}");
+        let refused: Vec<_> = self.peers.iter().map(|p| p.node.files_refused()).collect();
         // A wait for a peer can have ended just now. Once that try has gone well
         // for the longest wait, the next fault is a new one.
         for p in &self.peers {
@@ -744,10 +759,20 @@ impl History {
                 break; // Nothing had to be saved here.
             }
             for (i, p) in self.peers.iter().enumerate().filter(|(i, _)| *i != peer) {
-                assert!(p.blockers().is_empty());
                 // Its clock stands still from here on, so this is the first wait.
                 let due = p.due_beside_folders();
                 let first = Some(p.route.now() + 1000);
+                // The advance can finish a fetch and hit this device's
+                // armed file fault. The final drain must clear it too.
+                let blocked = p.blockers();
+                if !blocked.is_empty() {
+                    assert_eq!(blocked.len(), 1, "{blocked:?}");
+                    assert_eq!(blocked[0].kind, "file");
+                    let stalled = p.node.stalled_work();
+                    assert_eq!(stalled[&WorkItem::Files], files::NO_ROOM);
+                    assert!(p.node.files_refused() > refused[i]);
+                    assert_eq!(p.node.files_due(), first);
+                }
                 assert!(
                     due == first || (due.is_none() && !p.waits_for_peer()),
                     "peer {i} waits until {due:?}, not {first:?}: {}",
@@ -777,14 +802,32 @@ impl History {
             route.advance(due - 1);
             assert!(!self.run_out(goal).await);
             assert_eq!(self.work_done(), before, "a try before its time");
-            let commits = self.peers[peer].commits();
+            // The timer releases file work together. Each fetch can note
+            // its progress once before that refusal stops it. StoreFault
+            // hides Fetching, but each fetch needs a distinct wanted file
+            // and Exchange runs at most one fetch from each linked device.
+            let p = &self.peers[peer];
+            let rows = p.node.files(&ROOMS.map(Room::a));
+            let wanted: BTreeSet<_> = rows
+                .iter()
+                .filter(|(row, _)| row.bytes == lalia_core::Bytes::Wanted)
+                .map(|(row, _)| (row.key.chat, row.file.hash))
+                .collect();
+            let linked = self
+                .peers
+                .iter()
+                .filter(|q| q.seed != p.seed && p.handle(id(q.seed)).is_some())
+                .count();
+            let other = stopped.iter().filter(|b| b.kind != "file").count();
+            let limit = stopped.len().max(other + wanted.len().min(linked));
+            let commits = p.commits();
             route.advance(due);
             assert!(!self.run_out(goal).await);
             let tries = self.peers[peer].commits() - commits;
             let after = self.peers[peer].blockers();
             assert!(
-                (1..=stopped.len()).contains(&tries),
-                "{tries} tries for {stopped:?}, then {after:?}{}",
+                (1..=limit).contains(&tries),
+                "{tries} tries for {stopped:?}, {linked} linked, wanted {wanted:?}, then {after:?}{}",
                 self.state()
             );
             totals.count("outage tries");
@@ -817,16 +860,12 @@ pub(super) struct OwnFault {
     pub(super) room: Room,
 }
 
-/// First each of the two disks still saves a few commits of a contact. That
-/// can leave a job which only a later commit could finish, and as long as
-/// it stays, the end of a session in its chat has nothing to save. All chats
-/// end in the same order and most of their jobs run after that. So only the
-/// first chats keep a job on the disk that fills up early, and only the last
-/// ones on the other.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Full {
-    pub(super) saved: [usize; 2],
-    pub(super) tries: usize,
+pub(super) enum Full {
+    /// Each disk still saves a few commits of a contact.
+    After { saved: [usize; 2], tries: usize },
+    /// Both disks fill before either can save a proof.
+    LostAcks,
 }
 
 impl Outage {

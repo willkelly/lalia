@@ -136,6 +136,22 @@ impl Page {
     }
 }
 
+fn drawing_retries_do_not_count_as_filter_timeouts(page: &Page, run: &Run) {
+    // Expire the first attempt of eight separate requests in the same run.
+    // Each gets its own retry, even after the eighth replacement worker.
+    for exposure in 3..=10 {
+        lalia_api::EXPIRED.store(1, Ordering::SeqCst);
+        show(page.id, run, exposure, 320);
+        let shown = page.until("notes", On, Some(2));
+        assert_eq!(lalia_api::EXPIRED.load(Ordering::SeqCst), 0);
+        assert_eq!(shown.instance, run.instance);
+        let drawing = shown.drawing.unwrap();
+        assert_eq!(drawing.exposure, exposure);
+        assert_eq!(drawing.rows[1][0].label, "Milk");
+    }
+    println!("Eight separate drawing retries stayed on");
+}
+
 fn main() {
     let commands = std::env::args().nth(1).as_deref() == Some("--commands");
     let profile = std::env::current_dir().unwrap().join("profile");
@@ -391,6 +407,7 @@ fn main() {
     resume_extension(id, 10, vec![key(&list), key(&tasks), key(&notes)]);
     println!("Pending submission, oldest visible first, longest hidden first and receipt passed");
     drop(occupied);
+    drawing_retries_do_not_count_as_filter_timeouts(&page, &restarted);
     for (i, why) in [ExtensionStopDto::TooSlow, ExtensionStopDto::Crashed]
         .into_iter()
         .enumerate()
@@ -407,7 +424,7 @@ fn main() {
         if i == 0 {
             lalia_api::EXPIRED.store(2, Ordering::SeqCst);
         }
-        show(id, &run, 4, if i == 0 { 320 } else { 333 });
+        show(id, &run, 11, if i == 0 { 320 } else { 333 });
         let post = do_send_post(
             id,
             chat.clone(),

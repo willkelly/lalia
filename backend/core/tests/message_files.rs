@@ -7,13 +7,13 @@ mod test_common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use lalia_contract::{AcceptedInput, FileRef};
+use lalia_contract::{AcceptedInput, FileRef, ItemStatus, WindowRow};
 use lalia_core::sync::{Action, JobKind, Opened, Plaintext};
 use lalia_core::{
     AcceptedEntryWrite, Asked, Bytes, Chosen, CoreConfig, CoreStore, FileKey, RebuildWorker,
     StepWorkerOutcome, TxPlan,
 };
-use lalia_features::{builtin_features, chat_item_key};
+use lalia_features::{ChatFeature, builtin_features, chat_item_key};
 use lalia_proto::chat::{AttachmentRef, AuthorId, ChatPayload, MessageRef};
 use lalia_proto::ids::{AudienceId, BlobHash};
 use lalia_proto::roster::{AudienceKind, Role};
@@ -814,6 +814,24 @@ fn a_file_is_followed_when_its_message_changes() {
         let pins = feed.store.house_pins().unwrap();
         let collected = feed.store.collect_files(None, 0, &pins).unwrap();
         assert_eq!(collected.keep, [hash(11)].into());
+        // Only lists name these bytes now. The withdrawn attachment still
+        // counts against the House limit, unlike an ordinary list.
+        let share = [1; 48];
+        let mut stored = Vec::new();
+        for n in [11, 12] {
+            feed.store.offer_list(chat, &share, hash(n), n).unwrap();
+            stored.push((hash(n), Stored::Complete(n)));
+        }
+        let inventory = feed
+            .store
+            .inventory_house(Default::default(), stored, true)
+            .unwrap();
+        assert_eq!(inventory.complete.bytes, 11);
+        assert_eq!(inventory.lists.bytes, 12);
+        for n in [11, 12] {
+            feed.store.withdraw_list(chat, &share, hash(n)).unwrap();
+        }
+        assert_eq!(feed.store.house_pins().unwrap(), pins);
         feed.post(chat, OTHER, 5, 11);
         let repost = key(chat, OTHER, 5);
         assert_eq!(admit(&mut feed, 0), [(chat, Decision::Kept)]);
@@ -1053,6 +1071,10 @@ fn an_update_that_reads_another_file_follows_it() {
     feed.post(chat, OWN, 1, 11);
     let row = |n, bytes| (key(chat, OWN, 1), hash(n), bytes);
     assert_eq!(feed.rows(), [row(11, Bytes::Wanted)]);
+    feed.post(chat, OWN, 2, 13);
+    let second = key(chat, OWN, 2);
+    let file = feed.store.file(&second).unwrap().unwrap();
+    assert_eq!(file.bytes, Bytes::Wanted);
     let now = lalia_test_fixtures::EntryChange {
         payload: Some(encode(&post(1, 12)).unwrap()),
         ..Default::default()
@@ -1062,8 +1084,26 @@ fn an_update_that_reads_another_file_follows_it() {
     let mut feed = Feed::open(&path);
     // The file is here, but no row says so.
     assert!(feed.store.set_stored_files(&[(hash(12), 12)]).unwrap());
+    // The walk has not reached the second post. Its later withdrawal
+    // must survive both in the chat and in the list of wanted files.
+    feed.receive(
+        chat,
+        OWN,
+        3,
+        &ChatPayload::Withdraw {
+            posted_time_ms: 3,
+            target: message(OWN, 2),
+        },
+    );
+    assert!(feed.store.file(&second).unwrap().is_none());
     while !feed.turns(1) {}
     assert_eq!(feed.rows(), [row(12, Bytes::Here)]);
+    let page = feed.store.window::<ChatFeature>(chat, None, 2).unwrap();
+    assert!(page.rows.iter().any(|row| matches!(
+        row,
+        WindowRow::Item { item_key, view, .. }
+            if *item_key == second.item && view.status == ItemStatus::Deleted
+    )));
 }
 
 #[test]

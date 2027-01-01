@@ -114,8 +114,8 @@ const MAX_ASKED: usize = 2 * MAX_OPEN;
 
 #[derive(Clone, Copy, Debug)]
 struct Running {
-    link: LinkId,
-    file: FileId,
+    fetch: Fetch,
+    phase: Phase,
     /// The device has said "yes" since the start, so a refusal is outdated.
     renewed: bool,
     /// The disk of the device has not answered it.
@@ -125,7 +125,18 @@ struct Running {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Filling,
+    Proving,
+    /// Keep the device busy until its task stops, even if the winner
+    /// has already finished or failed in the meantime.
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fetch {
+    /// A late proof cannot win another attempt on the same Link.
+    attempt: u64,
     /// The Link that offered the file. Its end is the end of the fetch: the
     /// device may have started again, and then nobody answers the old one.
     pub link: LinkId,
@@ -391,7 +402,7 @@ impl<A: Access> Exchange<A> {
                 questions,
                 ..
             } = linked;
-            let running = self.fetching.get(&link.peer).map(|r| r.file);
+            let running = self.fetching.get(&link.peer).map(|r| r.fetch.file);
             let running = running.filter(|file| wanted.contains(file));
             let wished = self.wished.iter().filter(|(peer, _)| *peer == link.peer);
             // Displacement of a transfer must not lose its good answer.
@@ -441,11 +452,11 @@ impl<A: Access> Exchange<A> {
         if let Note::Answer(file, true) = note
             && let Some(running) = self.fetching.get_mut(&link.peer)
         {
-            running.renewed |= running.file == file;
+            running.renewed |= running.fetch.file == file;
         }
         if let Note::Disk(file, waits) = note
             && let Some(running) = self.fetching.get_mut(&link.peer)
-            && running.file == file
+            && running.fetch.file == file
         {
             running.waits = waits;
         }
@@ -500,42 +511,90 @@ impl<A: Access> Exchange<A> {
         })
     }
 
-    /// Start one more fetch: one device at a time for a file, and one file
-    /// at a time from a device. One that has not failed comes first. None
-    /// starts that `goes_on` would end at once: they would take turns for ever.
-    pub fn next_fetch(&mut self) -> Option<Fetch> {
-        let fetch = self.wanted.iter().find_map(|&(file, size, _)| {
-            // The same bytes for another chat must not come in between.
-            let hash = file.hash;
-            if self.fetching(hash) {
-                return None;
-            }
-            let ready = |wanted: Source| {
-                let mut links = self.links.iter().filter(|(link, linked)| {
-                    !self.fetching.contains_key(&link.peer)
-                        && linked.sources.get(&file) == Some(&wanted)
-                });
-                links.find_map(|(&link, _)| {
-                    let fetch = Fetch { link, file, size };
-                    self.goes_on(fetch, true).then_some(fetch)
+    /// Start one fetch per file first. A spare device may race to prove the
+    /// size of a small file. No two devices ever fill in the same bytes.
+    pub fn next_fetch(&mut self, direct: impl Fn(DeviceId) -> bool) -> Option<Fetch> {
+        let first = self.wanted.iter().filter(|w| !self.fetching(w.0.hash));
+        let second = self.wanted.iter().filter(|w| {
+            let (file, size, _) = **w;
+            let mut same = self
+                .fetching
+                .values()
+                .filter(|r| r.fetch.file.hash == file.hash);
+            size <= SMALL
+                && same.next().is_some_and(|r| {
+                    r.phase == Phase::Proving && r.fetch.file == file && r.fetch.size == size
                 })
-            };
-            ready(Source::Yes).or_else(|| ready(Source::Failed))
+                && same.next().is_none()
+        });
+        let fetch = first.chain(second).find_map(|&(file, size, _)| {
+            let candidates = self.links.iter().filter_map(|(&link, linked)| {
+                if self.fetching.contains_key(&link.peer) {
+                    return None;
+                }
+                let failed = match linked.sources.get(&file)? {
+                    Source::Yes => false,
+                    Source::Failed => true,
+                    Source::Asked | Source::No | Source::Silent | Source::Wrong => return None,
+                };
+                let fetch = Fetch {
+                    link,
+                    file,
+                    size,
+                    attempt: self.next,
+                };
+                // Starting what would step aside at once can loop forever.
+                self.goes_on(fetch, true).then_some((failed, fetch))
+            });
+            candidates
+                .min_by_key(|(failed, f)| (*failed, !direct(f.link.peer)))
+                .map(|(_, f)| f)
         })?;
         let running = Running {
-            link: fetch.link,
-            file: fetch.file,
+            fetch,
+            phase: if fetch.size > SMALL {
+                Phase::Filling
+            } else {
+                Phase::Proving
+            },
             renewed: false,
             waits: false,
             saves: false,
         };
+        self.next += 1;
         self.fetching.insert(fetch.link.peer, running);
         Some(fetch)
     }
 
+    /// The size proof succeeded. Only its first success may start writing.
+    /// A new connection for more ranges keeps that same right.
+    #[must_use]
+    pub fn proved(&mut self, fetch: Fetch) -> bool {
+        if !self.is_up(fetch.link) || !self.goes_on(fetch, false) {
+            return false;
+        }
+        let Some(running) = self.fetching.get_mut(&fetch.link.peer) else {
+            return false;
+        };
+        running.phase = Phase::Filling;
+        for other in self.fetching.values_mut() {
+            if other.fetch.file == fetch.file && other.fetch != fetch {
+                other.phase = Phase::Cancelled;
+            }
+        }
+        true
+    }
+
+    /// Only this fetch may record progress or save the file.
+    pub fn filling(&self, fetch: Fetch) -> bool {
+        self.fetching
+            .get(&fetch.link.peer)
+            .is_some_and(|r| r.fetch == fetch && r.phase == Phase::Filling)
+    }
+
     /// A fetch still runs over a Link that has ended.
     pub fn has_outlived(&self) -> bool {
-        self.fetching.values().any(|r| !self.is_up(r.link))
+        self.fetching.values().any(|r| !self.is_up(r.fetch.link))
     }
 
     /// The fetch from this device has all its bytes and only saves them.
@@ -550,6 +609,13 @@ impl<A: Access> Exchange<A> {
     /// fetch any more. `starts`: another one may start now.
     pub fn goes_on(&self, fetch: Fetch, starts: bool) -> bool {
         let peer = fetch.link.peer;
+        if self
+            .fetching
+            .get(&peer)
+            .is_some_and(|r| r.phase == Phase::Cancelled || r.fetch != fetch)
+        {
+            return false;
+        }
         if self.has(fetch.file) {
             return self.shares(peer, fetch.file.chat)
                 && self.fetching.get(&peer).is_some_and(|r| r.saves);
@@ -583,12 +649,15 @@ impl<A: Access> Exchange<A> {
 
     /// Includes a transfer still syncing its last bytes or recording progress.
     pub fn fetching(&self, hash: BlobHash) -> bool {
-        self.fetching.values().any(|r| r.file.hash == hash)
+        self.fetching.values().any(|r| r.fetch.file.hash == hash)
     }
 
-    /// How many fetches run.
+    /// How many fetches can still affect the store.
     pub fn running(&self) -> usize {
-        self.fetching.len()
+        self.fetching
+            .values()
+            .filter(|r| r.phase != Phase::Cancelled)
+            .count()
     }
 
     /// No fetch runs, and no answer about a wanted file is on its way.
@@ -601,8 +670,20 @@ impl<A: Access> Exchange<A> {
     }
 
     pub fn finished(&mut self, peer: DeviceId, outcome: Outcome) {
-        let Some(Running { file, renewed, .. }) = self.fetching.remove(&peer) else {
+        let Some(Running {
+            fetch,
+            renewed,
+            phase,
+            ..
+        }) = self.fetching.remove(&peer)
+        else {
             return;
+        };
+        let file = fetch.file;
+        let outcome = if phase == Phase::Cancelled {
+            Outcome::Cancelled
+        } else {
+            outcome
         };
         if outcome == Outcome::Done {
             self.wanted.retain(|w| w.0 != file);
@@ -652,8 +733,13 @@ impl<A: Access> Exchange<A> {
     }
 
     pub fn moment(&self, file: FileId) -> Moment {
-        if let Some((&peer, _)) = self.fetching.iter().find(|(_, r)| r.file == file) {
-            return Moment::Fetching(peer);
+        if let Some(r) = self
+            .fetching
+            .values()
+            .filter(|r| r.fetch.file == file && r.phase != Phase::Cancelled)
+            .min_by_key(|r| r.fetch.attempt)
+        {
+            return Moment::Fetching(r.fetch.link.peer);
         }
         let mut moment = Moment::NobodyOnline;
         for (link, linked) in &self.links {

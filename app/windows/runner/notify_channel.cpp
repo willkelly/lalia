@@ -204,6 +204,7 @@ void Channel::Handle(const flutter::MethodCall<>& call, Result result) {
                                   *fresh && *ring);
   if (sent != Delivery::shown) Retire(*token);
   if (sent == Delivery::failed) return result->Error("delivery");
+  if (*fresh && sent == Delivery::shown) desktop_.flash();
   result->Success(V(sent == Delivery::shown));
 }
 

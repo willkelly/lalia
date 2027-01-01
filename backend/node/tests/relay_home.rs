@@ -10,6 +10,9 @@ mod network_notice;
 mod peers;
 #[path = "support/relay_server.rs"]
 mod relay_server;
+#[path = "support/voice_screen.rs"]
+#[allow(dead_code)]
+mod voice_screen;
 
 use iroh::endpoint::{Builder, ConnectOptions, Connection, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, TransportAddr, Watcher};
@@ -865,6 +868,7 @@ fn both_ends_know_the_relay_a_link_came_through() {
             let mut paths = conn.paths_stream();
             let direct = paths.wait_any(|path| path.is_ip() && path.is_selected());
             direct.await.unwrap();
+            assert_eq!(Socket::route(conn), lalia_node::link_io::Route::Direct);
         };
         // Now and then only one end moves to the direct path.
         tokio::select! {
@@ -887,6 +891,85 @@ fn both_ends_know_the_relay_a_link_came_through() {
             });
         assert_eq!(Socket::relay(&out), None);
         assert_eq!(Socket::relay(&inbound), None);
+    });
+}
+
+#[test]
+fn screens_travel_over_either_operator_but_not_the_public_fallback() {
+    use lalia_node::voice::{Command, Pictures, Tile};
+    use lalia_proto::ids::{AUDIENCE_TAG_CHANNEL, AudienceId};
+    use voice_screen::{Answer, Desktop};
+
+    block_on(async {
+        let mut channel = [1; 32];
+        channel[0] = AUDIENCE_TAG_CHANNEL;
+        let place = AudienceId::from_bytes(channel).into();
+        for relay in 0..3 {
+            let mut modes = [Mode::Down; 3];
+            modes[relay] = Mode::Works;
+            let site = Site::new(modes).await;
+            // Only the sharer dials, so we can also check how much data
+            // the very Link that carries the pictures accepts at once.
+            let open = async |seed, screen| {
+                let relays = site.relays();
+                let endpoint = relay_only(&relays, seed).bind().await.unwrap();
+                let clock = Arc::new(Real(Instant::now()));
+                let (tx, attempts) = watch::channel(Attempts::default());
+                let (go, wait) = watch::channel(if seed == 1 { usize::MAX } else { 0 });
+                let transport = Arc::new(Recorder(endpoint.clone(), tx, wait));
+                let mut setup = peers::setup(seed, endpoint, transport, memory(), clock);
+                setup.screen = screen;
+                let node = Node::open_with_relays(setup, relays).await.unwrap();
+                node.apply_roster(roster(1)).await.unwrap();
+                node.voice().send(Command::Join(place));
+                (node, attempts, go)
+            };
+            let screen = Arc::new(Desktop::default());
+            let (b, _, _hold) = open(2, Arc::new(Desktop::default())).await;
+            let (a, attempts, _go) = open(1, screen.clone()).await;
+            a.voice().send(Command::Share);
+            let mut capture = screen.open.subscribe();
+            capture.wait_for(|s| s.shares == 1).await.unwrap();
+            screen.answer.send_replace(Answer::Shows(42));
+            let mut view = b.voice().view();
+            let offer = |v: &lalia_node::voice::View| v.places.get(&place)?.first()?.shared.clone();
+            let shared = view.wait_for(|v| offer(v).is_some()).await.unwrap();
+            let stream = offer(&shared).unwrap().stream;
+            drop(shared);
+            b.voice().send(Command::Watch((device(1), stream)));
+            let expected = if relay == 2 {
+                Tile::NoPath
+            } else {
+                Tile::Watching(Pictures::Playing)
+            };
+            let answered = view.wait_for(|v| offer(v).is_some_and(|s| s.tile == expected));
+            answered.await.unwrap();
+            assert!(site.0[relay].forwarded() > 0);
+            let conn = attempts.borrow().conns.last().unwrap().clone();
+            let burst = async || {
+                // An unknown kind is ignored by the other end.
+                let mut send = conn.open_uni().await.unwrap();
+                let wrote = send.write(&[255; 65536]).await.unwrap();
+                send.reset(0u32.into()).ok();
+                wrote
+            };
+            if relay != 2 {
+                assert!(burst().await <= 48 * 1024, "a picture could hold up voice");
+                b.voice().send(Command::StopWatching);
+                let mut mine = a.voice().view();
+                mine.wait_for(|v| {
+                    v.mine
+                        .as_ref()
+                        .and_then(|m| m.share.as_ref())
+                        .is_some_and(|s| s.viewers.is_empty())
+                })
+                .await
+                .unwrap();
+            }
+            assert_eq!(burst().await, 65536, "no limit without a viewer");
+            a.shutdown().await.unwrap();
+            b.shutdown().await.unwrap();
+        }
     });
 }
 

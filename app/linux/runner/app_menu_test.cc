@@ -25,7 +25,8 @@ std::string contents(const fs::path& path) {
 
 fs::path download(const fs::path& folder, const char* number) {
   const auto version = folder / "versions" / number;
-  fs::create_directories(version);
+  fs::create_directories(version / "data");
+  put(version / "data/icon-512.png", "");
   put(folder / "lalia", "");
   fs::permissions(folder / "lalia", fs::perms::owner_all);
   put(version / "start.sh", "");
@@ -92,7 +93,16 @@ int main() {
   check(first, Action::add, "installed");
   points_to(file, root / "first/lalia");
   g_assert_true(fs::is_empty(home));
-  const auto created = contents(file);
+  const auto icon = first.parent_path() / "data/icon-512.png";
+  g_assert_true(contents(file).find("\nIcon=" + icon.string() + "\n") !=
+                std::string::npos);
+  const auto updated = download(root / "first", "1");
+  check(updated, Action::refresh, "installed");
+  auto created = contents(file);
+  const auto field =
+      "\nIcon=" + (updated.parent_path() / "data/icon-512.png").string() + "\n";
+  g_assert_true(created.find(field) != std::string::npos);
+  created.erase(created.find(field) + 1, field.size() - 1);
   g_assert_true(created.find("Categories=Network;InstantMessaging;\n") !=
                 std::string::npos);
   const std::string extra =

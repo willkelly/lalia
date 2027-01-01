@@ -37,6 +37,7 @@ type Viewers<K> = (Option<Quality>, BTreeMap<K, Arc<dyn Lane>>);
 /// off what is still on its way.
 pub struct Share<K> {
     viewers: watch::Sender<Viewers<K>>,
+    limited: watch::Receiver<bool>,
     sound: Option<PickedSound>,
     _task: AbortOnDropHandle<()>,
 }
@@ -66,9 +67,11 @@ impl<K: Ord + Clone + Send + Sync + 'static> Share<K> {
         let (out, captured) = mpsc::channel(4);
         let sound = screen.share_with_sound(wanted, out);
         let fan = Fan::new(runtime.clone(), number, stream);
-        let job = run(fan, change, demand, captured, said);
+        let (tell, limited) = watch::channel(false);
+        let job = run(fan, change, demand, captured, tell, said);
         Self {
             viewers,
+            limited,
             sound,
             _task: AbortOnDropHandle::new(runtime.spawn(job)),
         }
@@ -76,6 +79,11 @@ impl<K: Ord + Clone + Send + Sync + 'static> Share<K> {
 
     pub fn picked_sound(&self) -> Option<PickedSound> {
         self.sound.clone()
+    }
+
+    /// True when the relay lowers the frame rate of the active encoder.
+    pub fn relay_limited(&self) -> watch::Receiver<bool> {
+        self.limited.clone()
     }
 
     /// Who gets pictures now. Someone new starts a group for all.
@@ -95,6 +103,7 @@ async fn run<K: Ord + Clone>(
     mut change: watch::Receiver<Viewers<K>>,
     demand: watch::Sender<Demand>,
     mut captured: mpsc::Receiver<Captured>,
+    limited: watch::Sender<bool>,
     said: impl Fn(Said),
 ) {
     loop {
@@ -112,6 +121,7 @@ async fn run<K: Ord + Clone>(
             }
             event = captured.recv() => match event {
                 Some(Captured::Picture(picture)) => fan.send(&picture),
+                Some(Captured::RelayLimited(now)) => { limited.send_replace(now); }
                 Some(Captured::Opened { width, height }) => said(Said::Picked { width, height }),
                 Some(Captured::Window { process }) => said(Said::Window { process }),
                 Some(Captured::Cancelled) => {

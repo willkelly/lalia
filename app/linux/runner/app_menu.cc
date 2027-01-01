@@ -15,6 +15,7 @@ namespace {
 constexpr char kFile[] = APPLICATION_ID ".desktop";
 constexpr char kGroup[] = "Desktop Entry";
 constexpr char kMarker[] = "X-Lalia-Launcher";
+constexpr char kIcon[] = "X-Lalia-Icon";
 
 struct File {
   int fd;
@@ -103,6 +104,20 @@ bool unchanged(int dir, const struct stat& old) {
          now.st_ctim.tv_nsec == old.st_ctim.tv_nsec;
 }
 
+// The starter survives an update, but the icon lives in the new bundle.
+// Follow it only while the person has not chosen an icon of their own.
+bool update_icon(GKeyFile* entry, const std::filesystem::path& program) {
+  const auto icon = program.parent_path() / "data/icon-512.png";
+  g_autofree char* current = g_key_file_get_string(entry, kGroup, "Icon", nullptr);
+  g_autofree char* last = g_key_file_get_string(entry, kGroup, kIcon, nullptr);
+  if (g_strcmp0(current, last) || !g_strcmp0(current, icon.c_str()) ||
+      !regular(icon.c_str()))
+    return false;
+  g_key_file_set_string(entry, kGroup, "Icon", icon.c_str());
+  g_key_file_set_string(entry, kGroup, kIcon, icon.c_str());
+  return true;
+}
+
 const char* publish(int dir, GKeyFile* file, const std::string& launcher,
                     const std::string& exec, const struct stat* old) {
   if (!old) {
@@ -163,7 +178,9 @@ const char* app_menu(const char* program, MenuAction action) {
   g_autoptr(GKeyFile) entry = g_key_file_new();
   if (fstatat(dir.fd, kFile, &info, AT_SYMLINK_NOFOLLOW) != 0) {
     if (errno != ENOENT) return "failed";
-    return add ? publish(dir.fd, entry, launcher, exec, nullptr) : "absent";
+    if (!add) return "absent";
+    update_icon(entry, program);
+    return publish(dir.fd, entry, launcher, exec, nullptr);
   }
   if (!S_ISREG(info.st_mode) || info.st_uid != geteuid() || info.st_nlink != 1 ||
       (info.st_mode & (S_IWGRP | S_IWOTH)) || info.st_size <= 0 ||
@@ -182,6 +199,7 @@ const char* app_menu(const char* program, MenuAction action) {
   if (action == MenuAction::remove)
     return unlinkat(dir.fd, kFile, 0) == 0 ? "absent" : "failed";
   g_autofree char* path = g_key_file_get_string(entry, kGroup, kMarker, nullptr);
-  if (action == MenuAction::status || launcher == path) return "installed";
+  if (action == MenuAction::status) return "installed";
+  if (!update_icon(entry, program) && launcher == path) return "installed";
   return publish(dir.fd, entry, launcher, exec, &info);
 }

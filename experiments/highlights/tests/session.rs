@@ -2,6 +2,9 @@
 use hegel::{TestCase, generators as gs};
 use std::rc::Rc;
 
+#[path = "../../../backend/api/src/api/packages/dialog/runner/timeouts.rs"]
+mod timeouts;
+
 type Ticket = Rc<()>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +66,7 @@ struct Session {
     ended: bool,
     failed: bool,
     cleanup_due: bool,
-    slow: usize,
+    slow: timeouts::Timeouts,
     looking: bool,
     revision: u64,
     rows: Vec<Judgement>,
@@ -78,7 +81,7 @@ impl Session {
             ended: false,
             failed: false,
             cleanup_due: false,
-            slow: 0,
+            slow: timeouts::Timeouts::default(),
             looking: false,
             revision: 0,
             rows: vec![],
@@ -106,7 +109,7 @@ impl Session {
 
     fn ready(&mut self, run: &Ticket) {
         if self.phase == Starting && Rc::ptr_eq(run, &self.run) {
-            self.slow = 0;
+            self.slow = timeouts::Timeouts::default();
             self.failed = false;
             self.phase = On;
             self.revision += 1;
@@ -226,14 +229,14 @@ impl Session {
                 && j.waiting.as_ref().is_some_and(|q| Rc::ptr_eq(q, ticket))
             {
                 j.waiting = None;
-                if now >= deadline {
-                    self.slow += 1;
-                    if self.slow == 3 {
+                let late = now >= deadline;
+                self.slow.record(late);
+                if late {
+                    if self.slow.too_slow() {
                         self.event(Death);
                     }
                     return;
                 }
-                self.slow = 0;
                 j.marked = mark;
                 if j.marked {
                     self.revision += 1;
@@ -541,7 +544,39 @@ fn only_started_checks_can_be_slow() {
     let run = s.run.clone();
     s.joined(&run, true);
     assert_eq!(s.phase, Failed, "three slow replies");
-    assert_eq!(s.slow, 3, "too slow reason");
+    assert!(s.slow.too_slow(), "too slow reason");
+}
+
+#[test]
+fn intermittent_timeouts_expire_after_64_completed_questions() {
+    fn check(last: u64, stop: bool) {
+        let mut s = running();
+        for i in 0..=last {
+            let now = i * 100;
+            let r = row(if i % 2 == 0 { 1 } else { 2 }, "film");
+            s.window(1, &[r], now);
+            let mut q = s.dispatch(now).unwrap();
+            if i == last {
+                // Replacing a disconnected idle worker completes no question.
+                s.disconnected(&q);
+                q = s.dispatch(now).unwrap();
+            }
+            let late = matches!(i, 0 | 1 | 3 | 4 | 6 | 7 | 9) || i == last;
+            s.reply(&q, false, now + if late { 50 } else { 1 });
+            if i != last || !stop {
+                assert_eq!(s.phase, On, "seven in the window at {i}");
+            }
+        }
+        if stop {
+            let run = s.run.clone();
+            s.joined(&run, true);
+            assert_eq!(s.phase, Failed, "eight timeouts in the window");
+        }
+    }
+    check(10, true); // Two timeouts, one timely decline, repeated.
+    check(63, true);
+    check(64, false);
+    check(66, false); // Two expired timeouts cannot return on a timely answer.
 }
 
 // The reference tracks the most recent uninterrupted display of one

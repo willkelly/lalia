@@ -73,19 +73,24 @@ impl OneWay for SendStream {
 }
 
 /// If several Links are live, report the best selected path among them.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Route {
     #[default]
     Unknown,
-    Relay,
+    Relay(RelayUrl),
     Direct,
 }
 
 fn selected(paths: PathList<'_>) -> Route {
-    match paths.iter().find(|path| path.is_selected()) {
-        Some(path) if path.is_ip() => Route::Direct,
-        Some(path) if path.is_relay() => Route::Relay,
-        _ => Route::Unknown,
+    let Some(path) = paths.iter().find(|path| path.is_selected()) else {
+        return Route::Unknown;
+    };
+    if path.is_ip() {
+        Route::Direct
+    } else if let TransportAddr::Relay(url) = path.remote_addr() {
+        Route::Relay(url.clone())
+    } else {
+        Route::Unknown
     }
 }
 
@@ -93,11 +98,15 @@ fn selected(paths: PathList<'_>) -> Route {
 /// give way.
 pub const DATAGRAMS: usize = 4096;
 
+/// noq's normal limit on unacknowledged stream bytes per connection.
+pub(crate) const SEND_WINDOW: u64 = 10_000_000;
+
 pub trait Socket: Send + Sync {
     fn remote(&self) -> DeviceId;
     fn route(&self) -> Route {
         Route::Unknown
     }
+    fn set_send_window(&self, _bytes: u64) {}
     /// The initial snapshot closes the gap between Hello and subscription.
     fn routes(&self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>> {
         Box::pin(n0_future::stream::pending())
@@ -256,6 +265,10 @@ impl Socket for Connection {
 
     fn route(&self) -> Route {
         selected(self.paths())
+    }
+
+    fn set_send_window(&self, bytes: u64) {
+        Connection::set_send_window(self, bytes);
     }
 
     fn routes(&self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>> {

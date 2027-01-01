@@ -2410,6 +2410,15 @@ fn a_new_list_does_not_take_the_folder_that_waits() {
     worker::run(async {
         let device = sharing(&base, profiles.path(), None).await;
         let node = &device.node;
+        assert!(node.choose_folder(seed_aud(1), films.clone()));
+        until(&device, |d| {
+            !matches!(d.node.first_look(), Some(FirstLook::Looking { .. }))
+        })
+        .await;
+        assert!(matches!(
+            node.first_look(),
+            Some(FirstLook::Refused(why)) if why == "You already share this folder."
+        ));
         assert!(node.choose_folder(seed_aud(1), music.clone()));
         until(&device, |d| {
             matches!(d.node.first_look(), Some(FirstLook::Reviewed(_)))

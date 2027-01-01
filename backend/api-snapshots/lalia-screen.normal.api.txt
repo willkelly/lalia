@@ -22,6 +22,7 @@
   variant lalia_screen::Captured::Failed(String)
   variant lalia_screen::Captured::Opened { width: u32, height: u32 }
   variant lalia_screen::Captured::Picture(Picture)
+  variant lalia_screen::Captured::RelayLimited(bool)
   variant lalia_screen::Captured::Window { process: Option<u32> }
   variant lalia_screen::Decoded::Refused
   variant lalia_screen::Decoded::Shown
@@ -99,6 +100,7 @@ pub lalia_screen::PickedSource::fn replace(self: &Self, name: Option<&str>)
 pub lalia_screen::PickedSource::fn wanted(self: &Self) -> Option<u64>
 pub lalia_screen::RawFeed::fn give(feed: Arc<Feed>) -> *const Self
 pub lalia_screen::Share::fn picked_sound(self: &Self) -> Option<PickedSound>
+pub lalia_screen::Share::fn relay_limited(self: &Self) -> watch::Receiver<bool>
 pub lalia_screen::Share::fn settle(self: &Self, quality: Option<Quality>, lanes: BTreeMap<K, Arc<dyn Lane>>)
 pub lalia_screen::Share::fn start(screen: &Arc<dyn Screen>, runtime: &Handle, number: u64, stream: u64, said: impl Fn(Said) + Send + 'static) -> Self
 pub lalia_screen::SoundGate::fn failed(self: &Self) -> bool

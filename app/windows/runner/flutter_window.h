@@ -13,6 +13,7 @@
 #include "close_question.h"
 #include "desktop_files.h"
 #include "pictures.h"
+#include "taskbar.h"
 #include "win32_window.h"
 
 namespace notify {
@@ -46,6 +47,7 @@ class FlutterWindow : public Win32Window {
   // Asks Lalia, which saves and says goodbye before it lets the window go.
   void AskToClose();
   CloseRule close_rule_;
+  Taskbar taskbar_;
 
   // The project to run.
   flutter::DartProject project_;

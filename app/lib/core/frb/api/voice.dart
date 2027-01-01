@@ -377,6 +377,9 @@ class MyShareDto {
   /// The names of those who get pictures, and the sound.
   final List<String> viewers;
 
+  /// A relay limits the frame rate of this encoder.
+  final bool relayLimited;
+
   /// Empty: no sound.
   final MySoundDto? sound;
 
@@ -386,13 +389,18 @@ class MyShareDto {
   const MyShareDto({
     required this.picking,
     required this.viewers,
+    required this.relayLimited,
     this.sound,
     this.window,
   });
 
   @override
   int get hashCode =>
-      picking.hashCode ^ viewers.hashCode ^ sound.hashCode ^ window.hashCode;
+      picking.hashCode ^
+      viewers.hashCode ^
+      relayLimited.hashCode ^
+      sound.hashCode ^
+      window.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -401,6 +409,7 @@ class MyShareDto {
           runtimeType == other.runtimeType &&
           picking == other.picking &&
           viewers == other.viewers &&
+          relayLimited == other.relayLimited &&
           sound == other.sound &&
           window == other.window;
 }

@@ -835,39 +835,32 @@ fn newest_hours_first_after_removal() {
 
 #[test]
 fn proof_pages_credit_only_the_current_sequence_prefix() {
-    let (mut p, mut h) = Pages::new();
+    let (mut p, h) = Pages::new();
     let a = rooms()[0];
     let due = Due::Proof(a);
     let mut posts = (1..=u64::try_from(2 * K + 2).unwrap())
         .map(|n| h.fresh(a, 1, n, n, 1, false))
         .collect::<Vec<_>>();
     posts.sort_by_key(|post| Reverse(post.id()));
-    let mut old = None;
-    for cut in [0, 2 * K + 1] {
-        if cut > 0 {
-            p.posts(&posts[..cut], true);
-        }
-        let cut = i64::try_from(cut).unwrap();
-        assert_eq!(p.store.sync().unwrap().high_water(a).unwrap(), cut);
-        let s = Session {
-            counter: u64::try_from(cut).unwrap() + 1,
-            ..session(a)
-        };
-        h.model.complete(s, cut);
-        p.commit(&action(Action::Complete {
-            session: s,
-            clean_through: None,
+    let done = |counter, cut| {
+        action(Action::Complete {
+            session: Session {
+                counter,
+                ..session(a)
+            },
+            clean_through: Some(0),
             full_cut: Some(cut),
-        }));
-        assert_eq!(p.job(due).unwrap().proof, Some(h.model.proofs[&a].0));
-        if cut == 0 {
-            old = Some(p.stage(due, External::default()));
-            p.page(due, External::default(), None, false);
-            h.model.proofs.remove(&a);
-            p.trace.observed("S", "cursor", "start", "empty", "end");
-        }
-    }
-    p.stale(due, &old.unwrap());
+        })
+    };
+    let high = i64::try_from(posts.len()).unwrap();
+    // The first clean comparison can clear the initial fetch marker.
+    p.commit(&done(1, 0));
+    assert!(p.job(due).is_none(), "proof in an empty chat");
+    p.posts(&posts[..2 * K + 1], true);
+    assert_eq!(p.store.sync().unwrap().high_water(a).unwrap(), high - 1);
+    p.commit(&done(2, high - 1));
+    assert!(p.job(due).is_some(), "missing proof for covered posts");
+    let old = p.stage(due, External::default());
     p.posts(&posts[2 * K + 1..], true);
     for end in [K, 2 * K, 2 * K + 1] {
         if end == 2 * K {
@@ -892,7 +885,19 @@ fn proof_pages_credit_only_the_current_sequence_prefix() {
             assert_eq!(r.delivered, i < end);
         }
     }
-    p.finish("proof-pages", [i64::try_from(posts.len()).unwrap(), 0]);
+    // The only unconfirmed post arrived after the first cut. A later
+    // walk covers it, but an Ack can still empty the page before it runs.
+    assert!(!p.commit(&done(3, high - 1)).wrote, "proof beyond the cut");
+    p.commit(&done(4, high));
+    p.stale(due, &old);
+    p.commit(&action(Action::Credit {
+        session: session(a),
+        ids: vec![posts.last().unwrap().id()],
+    }));
+    p.page(due, External::default(), None, false);
+    p.trace.observed("S", "cursor", "start", "empty", "end");
+    assert!(!p.commit(&done(5, high)).wrote, "proof after credit");
+    p.finish("proof-pages", [high, 0]);
 }
 
 fn total<'a>(envs: impl IntoIterator<Item = &'a SignedEnvelope>) -> Charge {

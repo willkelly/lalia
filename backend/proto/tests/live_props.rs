@@ -1245,11 +1245,26 @@ impl World {
 
     fn path(&mut self, i: usize, link: Handle, path: Path) {
         let d = &self.devices[i];
+        let has_place = |d: &Device| {
+            d.live
+                .mine()
+                .and_then(|m| m.share.as_ref())
+                .is_some_and(|s| s.viewers.contains(&link.peer))
+        };
+        let held = has_place(d);
         let before = d.live.wanted(&d.members);
         self.devices[i].links.insert(link, path);
         self.step(i, Event::Path(link, path));
         let d = &self.devices[i];
         let after = d.live.wanted(&d.members);
+        if d.links
+            .iter()
+            .filter(|(h, _)| h.peer == link.peer)
+            .all(|(_, p)| *p == Path::Unknown)
+        {
+            assert_eq!(has_place(d), held);
+            assert!(!after.pictures.iter().any(|h| h.peer == link.peer));
+        }
         if before.pictures.contains(&link) && path == Path::PublicRelay {
             self.row("path / public relay stops pictures");
         }
@@ -1848,7 +1863,17 @@ impl World {
             .iter()
             .map(|h| h.peer)
             .collect();
-        assert_eq!(got, share.viewers);
+        let paused: BTreeSet<_> = share.viewers.difference(&got).copied().collect();
+        for &peer in &paused {
+            assert!(together.contains(&index(peer)));
+            assert_eq!(
+                self.devices[index(peer)].live.mine().unwrap().watching,
+                Some((dev(i), share.stream))
+            );
+            let paths = d.links.iter().filter(|(h, _)| h.peer == peer);
+            assert_eq!(paths.map(|(_, p)| *p).max(), Some(Path::Unknown));
+        }
+        assert!(got.is_subset(&share.viewers));
         for &j in &got {
             let r = &self.devices[index(j)];
             let sound = share.sound.as_ref().map(|s| (dev(i), s.number));
@@ -1896,8 +1921,9 @@ impl World {
             self.row("sound / heard by a viewer");
         }
         assert!(got.is_subset(&watch));
-        assert_eq!(got.len(), watch.len().min(MAX_VIEWERS));
-        if watch.len() <= MAX_VIEWERS {
+        let available = MAX_VIEWERS - paused.len();
+        assert_eq!(got.len(), watch.len().min(available));
+        if watch.len() <= available || got.is_empty() {
             return;
         }
         // One leaves, and the one who was left out follows.
@@ -1905,7 +1931,7 @@ impl World {
         self.step(gone, Event::StopWatching);
         self.quiet();
         let d = &self.devices[i];
-        assert_eq!(d.live.wanted(&d.members).pictures.len(), MAX_VIEWERS);
+        assert_eq!(d.live.wanted(&d.members).pictures.len(), available);
         self.row("end / a free place was filled");
     }
 }

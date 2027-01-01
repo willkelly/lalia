@@ -1,0 +1,5 @@
+{
+  "name": "dice",
+  "declarations": "answer command:roll",
+  "rights": "argument random post"
+}

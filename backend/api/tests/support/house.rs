@@ -718,10 +718,10 @@ fn recover(trial: &Trial, hash: &str) {
     // before taking its disk away and changing the configuration.
     let tv = dir.join("TV");
     fs::set_permissions(&tv, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(tv.join("sample.bin"), "TV").unwrap();
+    fs::write(tv.join("sample.bin"), attachment(0)).unwrap();
     fs::set_permissions(&tv, fs::Permissions::from_mode(0o555)).unwrap();
     let mut running = trial.start(None);
-    running.until("House: TV: published 0/1 files, 0/2 bytes, mean 0.00 MB/s");
+    running.until("House: TV: published 0/1 files, 0/70001 bytes, mean 0.00 MB/s");
     running.stop("-TERM");
     drop(trial.server.asked());
     fs::rename(dir.join("TV"), dir.join("away")).unwrap();
@@ -797,26 +797,45 @@ fn recover(trial: &Trial, hash: &str) {
             )
             .unwrap();
     };
-    let receipt = |size: i64| {
+    let receipt = |chat: AudienceId, size: i64| {
         assert_eq!(
             database()
                 .execute(
                     "UPDATE file_bytes SET reached=?1 WHERE chat=?2 AND hash=?3",
-                    rusqlite::params![size, second.as_bytes(), bytes.as_bytes()],
+                    rusqlite::params![size, chat.as_bytes(), bytes.as_bytes()],
                 )
                 .unwrap(),
             1
         );
     };
+    // Record the hash as after the stability check. Without a full
+    // receipt only General can name this mount, even with its disk away.
+    assert_eq!(
+        database()
+            .execute(
+                "UPDATE shared_files SET hash=?1 WHERE path='sample.bin'",
+                [bytes.as_bytes()],
+            )
+            .unwrap(),
+        1
+    );
+    receipt(first, 70000);
+    receipt(second, 70000);
+    let both = trial.action("list").output().unwrap();
+    assert!(both.status.success());
+    let lines = String::from_utf8(both.stdout).unwrap();
+    let path = tv.join("sample.bin");
+    assert!(lines.contains(&format!("\twithdrawn\texternal: {path:?}")));
+    assert!(lines.contains("\tlive\tno copy"));
+    receipt(first, 70001);
     remove(first);
-    receipt(70000);
     let one = trial.action("list").output().unwrap();
     assert!(one.status.success());
     let lines = String::from_utf8(one.stdout).unwrap();
     assert_eq!(lines.lines().count(), 1);
     assert!(lines.contains("\tlive\tno copy"));
     assert!(!save("exports").status.success());
-    receipt(70001);
+    receipt(second, 70001);
     // Even a raw alias with a separator and a newline is just one name.
     let name = |name: &str| {
         assert_eq!(

@@ -28,8 +28,8 @@ pub(super) const ROWS: [[&str; 5]; 11] = [
     ["N", "resume", "drafts", "timer", "runs"],
 ];
 
-/// Aim to fail an attestation and release it with a later saved commit.
-/// In the long histories chance alone brings that.
+/// Fill both disks while each writer needs a proof. Then aim to fail
+/// an attestation and release it with a later saved commit.
 pub(super) fn on_purpose(tc: hegel::TestCase, t: &mut Trace, totals: &mut Seen) {
     let below = |n: usize| tc.draw(gs::integers::<usize>().max_value(n - 1));
     // The newcomer saves the first Hello, then usually two introductions
@@ -40,12 +40,17 @@ pub(super) fn on_purpose(tc: hegel::TestCase, t: &mut Trace, totals: &mut Seen) 
         after: 3,
         n: 1,
     };
-    let changes = [
+    let mut changes = Vec::new();
+    if evidence::history() == 0 {
+        // Before a third reader can credit either post.
+        changes.extend([Change::Full(edges::Full::LostAcks), Change::Link]);
+    }
+    changes.extend([
         Change::AddPeer(below(2), 3_600_000),
         Change::Fail(fault),
         Change::Link,
         Change::Drain,
-    ];
+    ]);
     let (first, plan) = (below(2), live::draw(&tc));
     eprintln!("peer-resume first={first} {changes:?}");
     eprintln!("peer-live {plan:?}");

@@ -77,7 +77,13 @@ bool FlutterWindow::OnCreate() {
             [window] {
               return PostMessageW(window, notify::Channel::kChanged, 0, 0) != FALSE;
             },
-            [window] { Raise(window); }, OtherSession, identity_, LogNotification});
+            [window] { Raise(window); }, OtherSession, identity_, LogNotification,
+            [window] {
+              if (GetForegroundWindow() == window || !IsWindowVisible(window))
+                return;
+              FLASHWINFO flash{sizeof(FLASHWINFO), window, FLASHW_TRAY, 2, 0};
+              FlashWindowEx(&flash);
+            }});
   }
 #ifdef LALIA_VOICE
   auto panel = std::make_shared<VoicePanel>();
@@ -101,7 +107,12 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), "lalia/window",
       &flutter::StandardMethodCodec::GetInstance());
   window_channel_->SetMethodCallHandler([this](const auto& call, auto result) {
-    if (call.method_name() == "drain") {
+    if (call.method_name() == "mentions") {
+      const auto* value = std::get_if<int32_t>(call.arguments());
+      if (!value || *value < 0) return result->Error("invalid");
+      taskbar_.Set(GetHandle(), *value);
+      result->Success();
+    } else if (call.method_name() == "drain") {
       if (notifications_) notifications_->Detach();
 #ifdef LALIA_WINDOWS_FILMS
       KeepAwake(false);
@@ -212,6 +223,7 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (taskbar_.Created(hwnd, message)) return 0;
   if (message == notify::Channel::kChanged) {
     if (notifications_) notifications_->Receive();
     return 0;

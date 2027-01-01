@@ -29,6 +29,44 @@ class _MacVoice extends StagedVoice {
 }
 
 void main() {
+  testWidgets('Only explain a relay when it limits the encoder', (
+    tester,
+  ) async {
+    final core = _Core();
+    await pumpApp(tester, core: core);
+    final chat = generalChannel.id;
+    core.out.add(network({chat: 'General'}));
+    for (final limited in [false, true, false]) {
+      core.told.add(
+        viewOf(relayLimited: limited, (
+          mine: (
+            join: 1,
+            place: chat,
+            mic: Mic.off,
+            opening: null,
+            unheard: null,
+            muted: false,
+            sound: Sound.running,
+            share: 'Jo watches',
+            shareSound: null,
+          ),
+          people: const {},
+          volumes: const {},
+          places: const {},
+          notice: null,
+          way: Way.speak,
+          muted: false,
+        )),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Jo watches'), findsOneWidget);
+      expect(
+        find.textContaining('30 pictures a second'),
+        limited ? findsOneWidget : findsNothing,
+      );
+    }
+  });
+
   testWidgets(
     'Mac offers each picked app once and remembers No sound for the share',
     (tester) async {
@@ -801,8 +839,9 @@ void main() {
   );
 
   test('my share says who sees it', () {
-    String words(List<String> viewers) =>
-        shareWords(MyShareDto(picking: false, viewers: viewers));
+    String words(List<String> viewers) => shareWords(
+      MyShareDto(picking: false, viewers: viewers, relayLimited: false),
+    );
     expect(words([]), 'You are sharing · nobody watches');
     expect(words(['Jo']), 'You are sharing · Jo watches');
     expect(words(['Jo', 'Mira']), 'You are sharing · Jo and Mira watch');

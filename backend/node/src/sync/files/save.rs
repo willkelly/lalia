@@ -23,9 +23,8 @@ use quarantine::finish_part;
 mod windows;
 
 impl Files {
-    pub(super) fn start_saves(self: &Arc<Self>, node: &Arc<Node>) {
+    pub(super) fn start_saves(self: &Arc<Self>, node: &Arc<Node>, waits: bool) {
         let mut view = locked(&self.view);
-        let waits = view.faults.waits();
         let rows = view.rows.clone();
         for row in rows.iter() {
             let Save::Asked { folder, name } = &row.save else {

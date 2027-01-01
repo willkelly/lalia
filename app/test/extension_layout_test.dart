@@ -1820,6 +1820,33 @@ Future<void> _pane(
     (page.control, page.text, page.checked, page.records),
     (3, null, null, null),
   );
+  // A saved item name can be whitespace. Keep the pane and the original
+  // control, including its accessible name, usable for every reader.
+  const blank = ' \u00a0\u2003';
+  const fallback = '(no name)';
+  await publish(
+    exposure: current,
+    tree: [
+      [leaf(.text, 0, blank)],
+      [leaf(.checkbox, 11, blank)],
+      [leaf(.button, 12, ' \t')],
+      [leaf(.page, 13, '  ', enabled: false)],
+      [leaf(.field, 14, '\u2003')],
+      [leaf(.button, 15, ' Tea ')],
+      [leaf(.button, 16, '\u0000\u2069\u202e')],
+    ],
+  );
+  expect(find.text(blank), findsOneWidget, reason: 'passive text is verbatim');
+  expect(find.text(' Tea '), findsOneWidget);
+  expect(find.text('���'), findsOneWidget);
+  expect(find.text(fallback), findsNWidgets(4));
+  final unnamed = find.text(fallback).first;
+  expect(tester.getSemantics(unnamed).label, fallback);
+  await tap(unnamed);
+  expect(
+    (bridge.actions.last.control, bridge.actions.last.checked),
+    (11, true),
+  );
   final other = _key.replaceFirst('93b6c2cd', '12345678');
   store.dispatch(ShowPage(other));
   expect(store.state.name(_key), 'list · 93b6c2cd');
@@ -1829,7 +1856,7 @@ Future<void> _pane(
   store.dispatch(const CloseItem(_key));
   await tester.pumpAndSettle();
   await tester.pump();
-  expect(bridge.actions, hasLength(15));
+  expect(bridge.actions, hasLength(16));
 }
 
 Future<void> _check(

@@ -53,6 +53,13 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       binaryMessenger: flutterViewController.engine.binaryMessenger)
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
+      case "mentions":
+        guard let count = call.arguments as? Int, count >= 0 else {
+          result(FlutterError(code: "invalid", message: nil, details: nil))
+          return
+        }
+        NSApp.dockTile.badgeLabel = count == 0 ? nil : (count > 99 ? "99+" : String(count))
+        result(nil)
       #if LALIA_MAC_FILMS
       case "awake":
         guard let on = call.arguments as? Bool else {

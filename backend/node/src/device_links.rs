@@ -140,8 +140,9 @@ impl Links {
             .snapshot(peer, 0)?
             .links
             .keys()
-            .filter_map(|handle| self.tasks.get(handle).map(|task| task.route))
+            .filter_map(|handle| self.tasks.get(handle).map(|task| &task.route))
             .max()
+            .cloned()
     }
 
     pub(crate) fn set_route(&mut self, handle: Handle, route: Route) {

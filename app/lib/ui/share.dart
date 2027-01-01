@@ -466,6 +466,11 @@ class ScreenTiles extends StatelessWidget {
                         style: TextStyle(color: look.accent, fontSize: 14),
                       ),
                     ),
+                  if (share?.relayLimited == true)
+                    Text(
+                      'Someone watches through a relay, so you send up to 30 pictures a second.',
+                      style: TextStyle(color: look.textDim, fontSize: 13),
+                    ),
                   if (share != null &&
                       !share.picking &&
                       appSound != AppCapture.none)
@@ -684,7 +689,7 @@ class _WordsState extends State<_Words> {
         'Cannot show: this computer cannot read the pictures',
       StreamStateDto.full => 'Full: 3 others watch. It starts when one leaves',
       StreamStateDto.noPath =>
-        'Not over this connection. It starts when there is a direct one',
+        'Not over this connection. It starts by itself as soon as there is a better one.',
     }),
   );
 }

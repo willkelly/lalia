@@ -233,7 +233,7 @@ pub(super) fn draw(changes: &mut Vec<Change>, tc: &hegel::TestCase) -> Run {
     if coin() {
         let few = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
         let many = tc.draw(gs::integers::<usize>().min_value(4).max_value(12));
-        changes.push(Change::Full(Full {
+        changes.push(Change::Full(Full::After {
             saved: if coin() { [few, many] } else { [many, few] },
             tries: tc.draw(gs::integers::<usize>().min_value(1).max_value(6)),
         }));

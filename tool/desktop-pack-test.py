@@ -430,7 +430,9 @@ class Names(unittest.TestCase):
             app = Path(folder) / "Lalia.app"
             contents = app / "Contents"
             contents.mkdir(parents=True)
-            (contents / "Info.plist").write_bytes(plistlib.dumps({}))
+            version, build = packing.app_version((ROOT / "app/pubspec.yaml").read_text("utf-8"))
+            info = {"CFBundleShortVersionString": version, "CFBundleVersion": build}
+            (contents / "Info.plist").write_bytes(plistlib.dumps(info))
             runner, core = contents / "Lalia", contents / "liblalia_api.dylib"
             for path in (runner, core):
                 path.write_bytes(b"\xca\xfe\xba\xbe")
@@ -450,9 +452,13 @@ class Names(unittest.TestCase):
                 self.assertTrue(check)
                 self.assertEqual(command, ["codesign", "--verify", "--deep", "--strict", app])
 
-            self.assertEqual(packing.check_macos(app, inspect=inspect, oldest=lambda _: (14, 0), run=verify), {})
+            self.assertEqual(packing.check_macos(app, inspect=inspect, oldest=lambda _: (14, 0), run=verify), info)
             self.assertEqual(checked, [runner, core])
             self.assertCountEqual(slices, ["arm64", "x86_64"])
+            for key in info:
+                (contents / "Info.plist").write_bytes(plistlib.dumps(info | {key: "wrong"}))
+                with self.assertRaisesRegex(SystemExit, "Info.plist"):
+                    packing.check_macos(app, inspect=inspect, oldest=lambda _: (14, 0), run=verify)
 
     def test_the_rust_library_shows_only_names_that_may_be_shown(self):
         source = ROOT / "backend/api/src"
@@ -666,6 +672,16 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    def test_the_release_matches_both_parts_of_the_app_version(self):
+        pubspec = "name: lalia\nversion: 0.3.0+7\n"
+        self.assertEqual(packing.app_version(pubspec, ["7", "0.3.0"]), ("0.3.0", "7"))
+        for other in [["8", "0.3.0"], ["7", "0.3.1"]]:
+            with self.assertRaisesRegex(SystemExit, "pubspec.yaml"):
+                packing.app_version(pubspec, other)
+        for bad in [pubspec * 2, "version: ../other+7", "version: 0.3.0"]:
+            with self.assertRaisesRegex(SystemExit, "pubspec.yaml"):
+                packing.app_version(bad)
+
     def test_windows_worker_runs_without_the_apps_dlls(self):
         with tempfile.TemporaryDirectory() as folder:
             app = Path(folder)
@@ -980,6 +996,16 @@ class Archive(unittest.TestCase):
     @unittest.skipUnless((ROOT / "tool/private-linux.py").is_file(), "only in the private checkout")
     def test_late_failure_keeps_the_archive_unchecked(self):
         private = importlib.import_module("private-linux")
+        for release in [False, True]:
+            default = "lalia-linux.tar.gz" if release else "lalia-linux-trial.tar.gz"
+            for version, name in [(None, default), ("0.3.0", "lalia-linux-0.3.0.tar.gz")]:
+                with tempfile.TemporaryDirectory() as folder:
+                    unchecked = Path(folder) / "not-checked.tar.gz"
+                    unchecked.write_bytes(b"sample")
+                    checksum = packing.digest(unchecked)
+                    archive = private.finish_archive(packing, unchecked, release, None, version)
+                    self.assertEqual(archive.name, name)
+                    self.assertEqual((Path(folder) / (name + ".sha256")).read_text(), f"{checksum}  {name}\n")
         for failed in [None, *sorted(private.BESIDE)]:
             script = ["set -eo pipefail", "exec 3>&1 >&2"]
             for name in sorted(private.BESIDE):

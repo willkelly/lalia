@@ -85,7 +85,7 @@ impl SessionRuntime {
                 status: "online".to_owned(),
                 path: match path {
                     Route::Direct => "direct",
-                    Route::Relay => "relay",
+                    Route::Relay(_) => "relay",
                     Route::Unknown => "unknown",
                 }
                 .to_owned(),

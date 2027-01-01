@@ -196,6 +196,22 @@ extension Removals on FolderSubscription {
       removed?.where((file) => file.available).skip(1).isNotEmpty ?? false;
 }
 
+/// A breadcrumb remembers which page opened the next directory. It never
+/// keeps the listing, or the browser history that led to this place.
+class FolderPlace {
+  const FolderPlace({this.directory, this.offset = 0, this.parent});
+  final FolderEntry? directory;
+  final int offset;
+  final FolderPlace? parent;
+  String get prefix => directory?.path ?? '';
+}
+
+class FolderTrail {
+  const FolderTrail(this.place, this.rest);
+  final FolderPlace place;
+  final FolderTrail? rest;
+}
+
 class FolderDialog extends Dialog {
   FolderDialog(
     this.panel, {
@@ -205,9 +221,9 @@ class FolderDialog extends Dialog {
     this.rebind,
     this.replacementEmpty,
     this.autoPublish = false,
-    this.directory,
-    this.offset = 0,
-    this.parent,
+    this.place = const FolderPlace(),
+    this.back,
+    this.forward,
     this.removedOffsets = const {},
   });
   @override
@@ -226,9 +242,10 @@ class FolderDialog extends Dialog {
   final FolderRebind? rebind;
   final bool? replacementEmpty;
   final bool autoPublish;
-  final FolderEntry? directory;
-  String get prefix => directory?.path ?? '';
-  final int offset;
+  final FolderPlace place;
+  final FolderTrail? back, forward;
+  String get prefix => place.prefix;
+  int get offset => place.offset;
   final Map<(String, String, String), int> removedOffsets;
 
   int removedOffset(FolderSubscription follow) {
@@ -247,16 +264,25 @@ class FolderDialog extends Dialog {
         .take(removedPageSize - removedFolderPage(follow).length);
   }
 
-  /// Remember the page on which each directory was opened.
-  final FolderDialog? parent;
-
-  FolderDialog _withShare(FolderShare share) => FolderDialog(
+  FolderDialog _visit(FolderPlace next) => FolderDialog(
     FolderPanel.browse,
-    target: share,
-    directory: directory,
-    offset: offset,
-    parent: parent?._withShare(share),
+    target: target,
+    place: next,
+    back: next.prefix == prefix ? back : FolderTrail(place, back),
+    forward: next.prefix == prefix ? forward : null,
   );
+
+  FolderDialog? _step(bool ahead) {
+    final trail = ahead ? forward : back;
+    if (trail == null) return null;
+    return FolderDialog(
+      FolderPanel.browse,
+      target: target,
+      place: trail.place,
+      back: ahead ? FolderTrail(place, back) : trail.rest,
+      forward: ahead ? trail.rest : FolderTrail(place, forward),
+    );
+  }
 
   FolderPage? pageIn(FolderView view) {
     final page = view.page;
@@ -266,7 +292,7 @@ class FolderDialog extends Dialog {
             page.revision == target!.revision &&
             page.prefix == prefix &&
             page.offset == offset &&
-            page.total <= (directory?.count ?? target!.count)
+            page.total <= (place.directory?.count ?? target!.count)
         ? page
         : null;
   }
@@ -301,6 +327,11 @@ class FolderNavigate extends FolderEvent {
   const FolderNavigate(this.dialog, this.panel);
   final FolderDialog dialog;
   final FolderPanel panel;
+}
+
+class FolderHistory extends FolderEvent {
+  const FolderHistory({required this.forward});
+  final bool forward;
 }
 
 class FolderReviewChoice extends FolderEvent {
@@ -492,26 +523,21 @@ FolderDialog? _browseTarget(
   final page = dialog.pageIn(view);
   if (page == null || dialog.target != share) return null;
   if (prefix == page.prefix && _validOffset(offset, page.total)) {
-    return FolderDialog(
-      FolderPanel.browse,
-      target: share,
-      directory: dialog.directory,
-      offset: offset,
-      parent: dialog.parent,
+    return dialog._visit(
+      FolderPlace(
+        directory: dialog.place.directory,
+        offset: offset,
+        parent: dialog.place.parent,
+      ),
     );
   }
   for (final entry in page.entries) {
     if (offset == 0 && entry.directory && entry.path == prefix) {
-      return FolderDialog(
-        FolderPanel.browse,
-        target: share,
-        directory: entry,
-        parent: dialog,
-      );
+      return dialog._visit(FolderPlace(directory: entry, parent: dialog.place));
     }
   }
-  for (var up = dialog.parent; up != null; up = up.parent) {
-    if (up.prefix == prefix && up.offset == offset) return up;
+  for (var up = dialog.place.parent; up != null; up = up.parent) {
+    if (up.prefix == prefix && up.offset == offset) return dialog._visit(up);
   }
   return null;
 }
@@ -565,6 +591,7 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
       return;
     }
     if (event is! ShowFolders &&
+        event is! FolderHistory &&
         !(event is FolderNavigate && event.panel == FolderPanel.home) &&
         !(event is FolderAct && event.action is FolderBrowse)) {
       return;
@@ -619,6 +646,25 @@ void _folderEvent(UiState s, FolderEvent event, List<Effect> effects) {
       return;
     case CancelSelection():
       return;
+    case FolderHistory(:final forward):
+      final share = d.target;
+      if (share == null ||
+          !view.supportsSync ||
+          d.pageIn(view) == null ||
+          s.liveFolder(share.sender) != share) {
+        return;
+      }
+      final next = d._step(forward);
+      if (next == null) return;
+      final browse = FolderBrowse(
+        share.sender,
+        share.revision,
+        next.offset,
+        prefix: next.prefix,
+      );
+      s.dialog = next;
+      s.folderSeq = s.nextSeq;
+      _send(s, effects, Command.folder(chat, browse));
     case DownloadSelection(:final dialog, view: final seen, :final files):
       final page = d.pageIn(view);
       if (dialog != d ||
@@ -1051,7 +1097,15 @@ void _settleFolders(UiState before, UiState s) {
           share.online == target.online &&
           (view.supportsSync || d.prefix.isEmpty) &&
           (waiting || d.pageIn(view) != null)) {
-        if (share != target) s.dialog = d._withShare(share);
+        if (share != target) {
+          s.dialog = FolderDialog(
+            FolderPanel.browse,
+            target: share,
+            place: d.place,
+            back: d.back,
+            forward: d.forward,
+          );
+        }
         return;
       }
     case FolderPanel.destination || FolderPanel.save:

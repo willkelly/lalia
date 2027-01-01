@@ -91,7 +91,9 @@ enum Shares {
   stalled('No new picture for N s'),
   undecodable('Cannot show: this computer cannot read the pictures'),
   full('Full: 3 others watch. It starts when one leaves'),
-  noPath('Not over this connection. It starts when there is a direct one');
+  noPath(
+    'Not over this connection. It starts by itself as soon as there is a better one.',
+  );
 
   const Shares(this.words);
   final String? words;

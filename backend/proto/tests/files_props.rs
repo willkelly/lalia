@@ -348,13 +348,13 @@ fn a_question_reopened_before_its_close_was_sent_gets_another_answer() {
     state.set_wanted(vec![]);
     assert!(state.note(link, giver.outgoing(back).unwrap()));
     state.set_wanted(play());
-    assert_eq!(state.next_fetch(), None);
+    assert_eq!(state.next_fetch(|_| false), None);
     let again = state.outgoing(link).unwrap();
     assert_eq!(again, Note::Want(film));
     assert!(giver.note(back, again));
     assert_eq!(state.outgoing(link), None);
     assert!(state.note(link, giver.outgoing(back).unwrap()));
-    assert_eq!(state.next_fetch().unwrap().file, film);
+    assert_eq!(state.next_fetch(|_| false).unwrap().file, film);
     state.finished(link.peer, Outcome::Cancelled);
 
     // This time the second Want never goes out. The first still needs
@@ -458,7 +458,7 @@ fn many_wanted_files_stay_within_the_limit() {
     // Each one that arrives makes room for the next question.
     let mut wanted = all;
     while !wanted.is_empty() {
-        let fetch = world.devices[0].state.next_fetch().unwrap();
+        let fetch = world.devices[0].state.next_fetch(|_| false).unwrap();
         let state = &mut world.devices[0].state;
         state.finished(fetch.link.peer, Outcome::Done);
         wanted.retain(|w| w.0 != fetch.file);
@@ -474,7 +474,7 @@ fn a_player_can_ask_even_when_every_question_is_taken() {
     let (mut world, first) = pair();
     let link = world.links[&(0, 1)].0;
     let state = &mut world.devices[0].state;
-    let running = state.next_fetch().unwrap();
+    let running = state.next_fetch(|_| false).unwrap();
     let mut wanted = vec![(first, 1, Turn::Followed)];
     for n in 1..MAX_OPEN {
         let hash = BlobHash::from_bytes(*blake3::hash(&n.to_be_bytes()).as_bytes());
@@ -502,7 +502,7 @@ fn a_player_can_ask_even_when_every_question_is_taken() {
     assert!(state.note(link, Note::Answer(film, true)));
     assert!(!state.goes_on(running, true));
     state.finished(link.peer, Outcome::Cancelled);
-    assert_eq!(state.next_fetch().unwrap().file, film);
+    assert_eq!(state.next_fetch(|_| false).unwrap().file, film);
     state.finished(link.peer, Outcome::Wrong);
     assert_eq!(state.outgoing(link), Some(Note::Enough(film)));
     state.set_wanted(wanted);
@@ -510,7 +510,7 @@ fn a_player_can_ask_even_when_every_question_is_taken() {
     assert_eq!(state.outgoing(link), None);
     assert!(state.note(link, Note::Answer(film, true)));
     assert_eq!(state.moment(film), Moment::Mismatch);
-    assert_eq!(state.next_fetch().unwrap().file, first);
+    assert_eq!(state.next_fetch(|_| false).unwrap().file, first);
 }
 
 const DEVICES: usize = 3;
@@ -528,6 +528,152 @@ impl Access for Rights {
     fn devices(&self) -> Vec<DeviceId> {
         self.0.iter().map(|r| r.0).collect()
     }
+}
+
+#[test]
+fn races_have_one_writer_per_hash_and_one_fetch_per_device() {
+    hegel::Hegel::new(|tc: TestCase| {
+        let rights = Rights(
+            (0..=4)
+                .flat_map(|n| [chat(0), chat(1)].map(|c| (device(n), c)))
+                .collect(),
+        );
+        let mut state = Exchange::new(device(0), rights);
+        let files = [file(0, 1), file(1, 1), file(0, 2), file(0, 0)];
+        state.set_wanted(files.map(|f| (f, size(f), Turn::First)).to_vec());
+        let links = [1, 2, 2, 3, 4].map(|n| state.link_up(device(n)));
+        let mut dials = Vec::<Fetch>::new();
+        let mut writers = BTreeMap::new();
+        let mut cancelled = Vec::new();
+        for _ in 0..60 {
+            let link = links[below(&tc, links.len())];
+            let f = files[below(&tc, files.len())];
+            assert!(state.note(link, Note::Answer(f, true)));
+            while let Some(dial) = state.next_fetch(|peer| peer == link.peer) {
+                assert!(dials.iter().all(|d| d.link.peer != dial.link.peer));
+                assert!(!writers.contains_key(&dial.file.hash));
+                let mut same = dials.iter().filter(|d| d.file.hash == dial.file.hash);
+                if let Some(other) = same.next() {
+                    assert_eq!(other.file, dial.file);
+                    assert!(dial.size <= SMALL && same.next().is_none());
+                }
+                if dial.size > SMALL {
+                    writers.insert(dial.file.hash, dial);
+                }
+                dials.push(dial);
+            }
+            if dials.is_empty() {
+                continue;
+            }
+            let at = below(&tc, dials.len());
+            let dial = dials[at];
+            let hash = dial.file.hash;
+            if below(&tc, 2) == 0 {
+                let wins = !cancelled.contains(&dial);
+                assert_eq!(state.proved(dial), wins);
+                if wins {
+                    assert_eq!(*writers.entry(hash).or_insert(dial), dial);
+                    cancelled.extend(
+                        dials
+                            .iter()
+                            .copied()
+                            .filter(|d| d.file.hash == hash && *d != dial),
+                    );
+                }
+            } else {
+                state.finished(dial.link.peer, Outcome::Lost { progress: false });
+                if writers.get(&hash) == Some(&dial) {
+                    writers.remove(&hash);
+                }
+                dials.swap_remove(at);
+            }
+            for &d in &dials {
+                assert_eq!(state.filling(d), writers.get(&d.file.hash) == Some(&d));
+                if cancelled.contains(&d) {
+                    assert!(!state.goes_on(d, false));
+                }
+            }
+        }
+    })
+    .run();
+}
+
+#[test]
+fn only_the_first_proof_can_fill_a_small_file() {
+    let f = file(0, 0);
+    let rights = Rights((0..=3).map(|n| (device(n), f.chat)).collect());
+    for size in [0, 30_000, SMALL, SMALL + 1] {
+        for winner in 0..2 {
+            for saved in [false, true] {
+                let mut state = Exchange::new(device(0), rights.clone());
+                state.set_wanted(vec![(f, size, Turn::First)]);
+                for n in [1, 2, 2, 3] {
+                    let link = state.link_up(device(n));
+                    assert!(state.note(link, Note::Answer(f, true)));
+                }
+                let mut next = || state.next_fetch(|peer| peer == device(2));
+                let first = next().unwrap();
+                assert_eq!(first.link.peer, device(2));
+                if size > SMALL {
+                    assert_eq!(next(), None);
+                    assert!(state.filling(first));
+                    continue;
+                }
+                let pair = [first, next().unwrap()];
+                assert_eq!(pair[1].link.peer, device(1));
+                assert_eq!(next(), None);
+                assert_eq!(state.moment(f), Moment::Fetching(first.link.peer));
+                let (a, b) = (pair[winner], pair[1 - winner]);
+                assert!(state.proved(a));
+                assert!(!state.proved(b));
+                assert!(!state.goes_on(b, true));
+                assert_eq!(state.running(), 1);
+                assert_eq!(state.moment(f), Moment::Fetching(a.link.peer));
+                if saved {
+                    state.saves(a.link.peer);
+                    state.set_here([f].into());
+                    state.finished(a.link.peer, Outcome::Done);
+                }
+                assert!(!state.filling(b));
+                assert!(!state.proved(b));
+                state.finished(b.link.peer, Outcome::Cancelled);
+                assert_eq!(state.next_fetch(|_| false), None);
+                assert_eq!(state.filling(a), !saved);
+                if !saved {
+                    state.finished(a.link.peer, Outcome::Lost { progress: false });
+                    // Even a direct path does not put Failed before a fresh Yes.
+                    let again = state.next_fetch(|peer| peer == a.link.peer).unwrap();
+                    assert_eq!(again.link.peer, b.link.peer);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_yes_can_help_but_another_chat_cannot() {
+    let (f, alias, g) = (file(0, 0), file(1, 0), file(0, 1));
+    let rights = Rights(
+        (0..=3)
+            .flat_map(|n| [f.chat, alias.chat].map(|c| (device(n), c)))
+            .collect(),
+    );
+    let mut state = Exchange::new(device(0), rights);
+    state.set_wanted([f, alias, g].map(|f| (f, 30_000, Turn::First)).to_vec());
+    let [a, b, c] = [1, 2, 3].map(|n| state.link_up(device(n)));
+    assert!(state.note(a, Note::Answer(f, true)));
+    let first = state.next_fetch(|_| false).unwrap();
+    assert!(state.note(b, Note::Answer(alias, true)));
+    assert_eq!(state.next_fetch(|_| false), None);
+    assert!(state.note(b, Note::Answer(f, true)));
+    assert!(state.note(b, Note::Answer(g, true)));
+    assert_eq!(state.next_fetch(|_| false).unwrap().file, g);
+    assert!(state.note(c, Note::Answer(f, true)));
+    let second = state.next_fetch(|_| false).unwrap();
+    assert_eq!(second.link, c);
+    state.finished(first.link.peer, Outcome::Wrong);
+    assert!(state.proved(second));
+    assert_eq!(state.moment(f), Moment::Fetching(c.peer));
 }
 
 struct Device {
@@ -676,7 +822,7 @@ impl World {
         if self.devices[at].running.is_some() {
             return false;
         }
-        let fetch = self.devices[at].state.next_fetch();
+        let fetch = self.devices[at].state.next_fetch(|_| false);
         self.devices[at].running = fetch;
         if let Some(fetch) = fetch {
             let mut wanted = self.devices[at].wanted.iter();
@@ -1008,7 +1154,7 @@ fn a_fetch_ends_when_its_file_came_another_way() {
     world.devices[0].state.set_wanted(both.clone());
     while world.carry(0, 1) | world.carry(1, 0) {}
     let state = &mut world.devices[0].state;
-    let fetch = state.next_fetch().unwrap();
+    let fetch = state.next_fetch(|_| false).unwrap();
     state.saves(fetch.link.peer);
     state.set_here([first].into());
     assert!(state.goes_on(fetch, true), "it is just ending");
@@ -1016,14 +1162,14 @@ fn a_fetch_ends_when_its_file_came_another_way() {
 
     state.set_here(BTreeSet::new());
     state.set_wanted(both.clone());
-    let again = state.next_fetch().unwrap();
+    let again = state.next_fetch(|_| false).unwrap();
     assert_eq!(again.file, first);
     assert!(state.goes_on(again, true));
     state.set_here([first].into());
     state.set_wanted(both[1..].to_vec());
     assert!(!state.goes_on(again, true), "it is here without this fetch");
     state.finished(again.link.peer, Outcome::Cancelled);
-    assert_eq!(state.next_fetch().unwrap().file, second);
+    assert_eq!(state.next_fetch(|_| false).unwrap().file, second);
 }
 
 /// The rows and the store can disagree for a moment, or by a mistake. A fetch
@@ -1043,12 +1189,12 @@ fn what_is_here_is_never_fetched_and_holds_up_nothing() {
     while world.carry(0, 1) | world.carry(1, 0) {}
     let state = &mut world.devices[0].state;
     state.set_here([picture].into());
-    let fetch = state.next_fetch().unwrap();
+    let fetch = state.next_fetch(|_| false).unwrap();
     assert_eq!(fetch.file, film, "fetches what is here");
     assert!(state.goes_on(fetch, true), "waits for what is here");
     state.finished(fetch.link.peer, Outcome::Cancelled);
     state.set_here([film, picture].into());
-    assert_eq!(state.next_fetch(), None, "fetches what is here");
+    assert_eq!(state.next_fetch(|_| false), None, "fetches what is here");
 }
 
 #[test]
@@ -1070,7 +1216,7 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
         .push((film, size(film), Turn::First));
     world.publish(0);
     carry(&mut world);
-    let running = world.devices[0].state.next_fetch().unwrap();
+    let running = world.devices[0].state.next_fetch(|_| false).unwrap();
     assert_eq!(running.file, film);
 
     // Nobody can give the picture yet, so the film goes on.
@@ -1090,9 +1236,9 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
     );
     assert!(!state.goes_on(running, true));
     state.finished(running.link.peer, Outcome::Cancelled);
-    let next = state.next_fetch().unwrap();
+    let next = state.next_fetch(|_| false).unwrap();
     assert_eq!(next.file, picture);
-    assert_eq!(state.next_fetch(), None);
+    assert_eq!(state.next_fetch(|_| false), None);
     world.devices[0]
         .wanted
         .push((second, size(second), Turn::First));
@@ -1106,10 +1252,10 @@ fn a_film_steps_aside_for_a_picture_and_goes_on_after_it() {
     world.devices[0].here.insert(picture);
     let state = &mut world.devices[0].state;
     state.finished(next.link.peer, Outcome::Done);
-    let next = state.next_fetch().unwrap();
+    let next = state.next_fetch(|_| false).unwrap();
     assert_eq!(next.file, second);
     state.finished(next.link.peer, Outcome::Done);
-    assert_eq!(state.next_fetch().unwrap().file, film);
+    assert_eq!(state.next_fetch(|_| false).unwrap().file, film);
 }
 
 #[test]
@@ -1128,19 +1274,23 @@ fn only_a_newer_wait_interrupts_a_waiting_player() {
     };
     set(state, Turn::Watched, Turn::Watched);
     assert!(state.note(link, Note::Answer(picture, true)));
-    let small = state.next_fetch().unwrap();
+    let small = state.next_fetch(|_| false).unwrap();
     assert_eq!(small.file, picture);
     set(state, waiting(1), waiting(2));
     assert!(!state.goes_on(small, true));
     state.finished(link.peer, Outcome::Cancelled);
-    let a = state.next_fetch().unwrap();
+    let a = state.next_fetch(|_| false).unwrap();
     assert_eq!(a.file, older, "no source yet for the newer film");
     assert!(state.note(link, Note::Answer(newer, true)));
     assert!(state.goes_on(a, false));
     assert!(!state.goes_on(a, true));
-    assert_eq!(state.next_fetch(), None, "still saving the first transfer");
+    assert_eq!(
+        state.next_fetch(|_| false),
+        None,
+        "still saving the first transfer"
+    );
     state.finished(link.peer, Outcome::Cancelled);
-    let b = state.next_fetch().unwrap();
+    let b = state.next_fetch(|_| false).unwrap();
     assert_eq!(b.file, newer);
     set(state, Turn::Watched, waiting(2));
     set(state, waiting(1), waiting(2));
@@ -1148,12 +1298,12 @@ fn only_a_newer_wait_interrupts_a_waiting_player() {
     set(state, waiting(1), Turn::Watched);
     assert!(!state.goes_on(b, true));
     state.finished(link.peer, Outcome::Cancelled);
-    let again = state.next_fetch().unwrap();
+    let again = state.next_fetch(|_| false).unwrap();
     assert_eq!(again.file, older);
     set(state, Turn::Watched, Turn::Watched);
     assert!(!state.goes_on(again, true));
     state.finished(link.peer, Outcome::Cancelled);
-    assert_eq!(state.next_fetch().unwrap().file, picture);
+    assert_eq!(state.next_fetch(|_| false).unwrap().file, picture);
 }
 
 #[test]
@@ -1164,7 +1314,7 @@ fn a_wait_only_interrupts_a_giver_that_can_help() {
     rights.0.extend((0..3).map(|n| (device(n), newer.chat)));
     let link = world.links[&(0, 1)].0;
     let state = &mut world.devices[0].state;
-    let a = state.next_fetch().unwrap();
+    let a = state.next_fetch(|_| false).unwrap();
     let other = state.link_up(device(2));
     state.set_access(rights.clone());
     state.set_wanted(vec![
@@ -1175,17 +1325,20 @@ fn a_wait_only_interrupts_a_giver_that_can_help() {
     assert!(state.note(link, Note::Answer(newer, false)));
     assert!(state.goes_on(a, true));
     assert!(state.note(other, Note::Answer(newer, true)));
-    let b = state.next_fetch().unwrap();
+    let b = state.next_fetch(|_| false).unwrap();
     assert_eq!((b.link, b.file), (other, newer));
     assert!(state.note(link, Note::Answer(newer, true)));
     assert!(state.note(link, Note::Answer(alias, true)));
     assert!(state.goes_on(a, true), "the other giver is feeding B");
     state.finished(link.peer, Outcome::Cancelled);
+    let next = state.next_fetch(|_| false).unwrap();
     assert_eq!(
-        state.next_fetch(),
-        Some(a),
+        (next.link, next.file),
+        (a.link, a.file),
         "only one writer for both chats"
     );
+    assert!(!state.proved(a), "the old dial cannot win a new attempt");
+    let a = next;
     rights.0.remove(&(link.peer, newer.chat));
     state.set_access(rights.clone());
     state.finished(other.peer, Outcome::Cancelled);
@@ -1195,7 +1348,9 @@ fn a_wait_only_interrupts_a_giver_that_can_help() {
     assert!(state.goes_on(a, true), "a late answer after losing access");
     state.set_access(rights);
     assert!(state.note(other, Note::Answer(newer, true)));
-    assert_eq!(state.next_fetch(), Some(b));
+    let next = state.next_fetch(|_| false).unwrap();
+    assert_eq!((next.link, next.file), (b.link, b.file));
+    let b = next;
     state.set_access(world.rights.clone());
     assert!(!state.goes_on(b, false), "access lost during the wait");
 }
@@ -1227,7 +1382,7 @@ fn what_nobody_clicked_on_waits_for_everything_else() {
     let device = &mut world.devices[0];
     let state = &mut device.state;
     for expected in [picture, watched, film, chosen, large, small, followed] {
-        let fetch = state.next_fetch().unwrap();
+        let fetch = state.next_fetch(|_| false).unwrap();
         assert_eq!(fetch.file, expected);
         assert!(state.goes_on(fetch, true), "nothing goes before it");
         state.finished(fetch.link.peer, Outcome::Done);
@@ -1258,7 +1413,7 @@ fn pair() -> (World, FileId) {
 #[test]
 fn a_wrong_source_is_left_until_its_next_link() {
     let (mut world, f) = pair();
-    let fetch = world.devices[0].state.next_fetch().unwrap();
+    let fetch = world.devices[0].state.next_fetch(|_| false).unwrap();
     assert_eq!(
         world.devices[0].state.moment(f),
         Moment::Fetching(device(1))
@@ -1270,11 +1425,11 @@ fn a_wrong_source_is_left_until_its_next_link() {
     let link = world.links[&(0, 1)].0;
     for yes in [false, true] {
         assert!(world.devices[0].state.note(link, Note::Answer(f, yes)));
-        assert_eq!(world.devices[0].state.next_fetch(), None);
+        assert_eq!(world.devices[0].state.next_fetch(|_| false), None);
     }
     world.connect(0, 1);
     while world.carry(0, 1) | world.carry(1, 0) {}
-    assert!(world.devices[0].state.next_fetch().is_some());
+    assert!(world.devices[0].state.next_fetch(|_| false).is_some());
 }
 
 #[test]
@@ -1298,7 +1453,7 @@ fn a_silent_source_is_dialled_twice_and_then_left_until_news() {
             world.publish(0);
             while world.carry(0, 1) | world.carry(1, 0) {}
             let state = &mut world.devices[0].state;
-            assert_eq!(state.next_fetch().unwrap().file, g);
+            assert_eq!(state.next_fetch(|_| false).unwrap().file, g);
             state.finished(device(1), Outcome::Done);
             assert_eq!(state.moment(f), Moment::Waiting);
         },
@@ -1307,13 +1462,16 @@ fn a_silent_source_is_dialled_twice_and_then_left_until_news() {
         let (mut world, f) = pair();
         for _ in 0..2 {
             let state = &mut world.devices[0].state;
-            assert_eq!(state.next_fetch().unwrap().file, f);
+            assert_eq!(state.next_fetch(|_| false).unwrap().file, f);
             state.finished(device(1), Outcome::Lost { progress: false });
         }
-        assert_eq!(world.devices[0].state.next_fetch(), None);
+        assert_eq!(world.devices[0].state.next_fetch(|_| false), None);
         assert_eq!(world.devices[0].state.moment(f), Moment::Waiting);
         happens(&mut world, f);
-        assert_eq!(world.devices[0].state.next_fetch().unwrap().file, f);
+        assert_eq!(
+            world.devices[0].state.next_fetch(|_| false).unwrap().file,
+            f
+        );
     }
 }
 
@@ -1322,7 +1480,7 @@ fn a_fault_of_this_device_blames_nobody() {
     let (mut world, f) = pair();
     let state = &mut world.devices[0].state;
     for _ in 0..3 {
-        assert_eq!(state.next_fetch().unwrap().file, f);
+        assert_eq!(state.next_fetch(|_| false).unwrap().file, f);
         state.finished(device(1), Outcome::OwnFault);
     }
 }

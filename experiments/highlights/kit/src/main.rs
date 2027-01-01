@@ -1,11 +1,23 @@
 //! Linux author tools. Only the pinned worker executes package bytes.
 mod calendar;
+mod command;
+#[path = "../../../../backend/api/src/api/packages/dialog/runner/command.rs"]
+mod command_wire;
 #[path = "../../../../backend/api/src/api/extensions/drawing/dated.rs"]
 mod dated;
 mod directory;
 mod exercise;
 #[path = "../../../../backend/api/src/api/extensions/drawing/wire.rs"]
 mod wire;
+
+// Give the installed command reader its usual path to the shared drawing reader.
+mod api {
+    pub(crate) mod extensions {
+        pub(crate) mod drawing {
+            pub(crate) use crate::wire;
+        }
+    }
+}
 
 use anyhow::{Context, Result, bail, ensure};
 use lalia_highlight_desktop::{Installed, Running};
@@ -69,6 +81,11 @@ impl Pane {
         ensure!(package::valid_name(&pane.name), "invalid package name");
         let request = pane.request()?;
         let kinds = &pane.operations;
+        if request.answer {
+            command::validate(&request)?;
+            ensure!(kinds.is_empty(), "commands have no record operations");
+            return Ok(pane);
+        }
         ensure!(
             request.pane.as_deref() == Some("home"),
             "expected pane:home"
@@ -105,7 +122,9 @@ impl Pane {
 
     fn example(&self) -> Result<Example> {
         let r = self.request()?.rights;
-        if r.local_date {
+        if r.argument {
+            Ok(Example::Command)
+        } else if r.local_date {
             Ok(Example::Calendar)
         } else if r.people || r.channels {
             Ok(Example::Directory)
@@ -123,6 +142,7 @@ enum Example {
     Records,
     Directory,
     Calendar,
+    Command,
 }
 
 fn new(name: &str, example: Example) -> Result<()> {
@@ -163,6 +183,17 @@ fn new(name: &str, example: Example) -> Result<()> {
         }};
     }
     let manifest = match example {
+        Example::Command => {
+            fs::write(
+                project.join("src/dice.rs"),
+                include_bytes!("../dice/dice.rs"),
+            )?;
+            fs::write(
+                project.join("cases.json"),
+                include_bytes!("../dice/cases.json"),
+            )?;
+            example!("dice", "\"dice\"")
+        }
         Example::Directory => example!("directory", "\"directory\""),
         Example::Calendar => {
             fs::write(
@@ -250,6 +281,7 @@ fn build(key: &Path) -> Result<()> {
     );
     let bytes = component()?;
     match project.example()? {
+        Example::Command => worker(&bytes, command::probe)?,
         Example::Records => worker(&bytes, |guest| exercise::empty(guest, &project))?,
         Example::Directory => directory::check(&bytes, None)?,
         Example::Calendar => {
@@ -294,12 +326,14 @@ fn main() -> Result<()> {
         [cmd, name] if cmd == "new" => new(name, Example::Records),
         [cmd, name, flag] if cmd == "new" && flag == "--directory" => new(name, Example::Directory),
         [cmd, name, flag] if cmd == "new" && flag == "--calendar" => new(name, Example::Calendar),
+        [cmd, name, flag] if cmd == "new" && flag == "--dice" => new(name, Example::Command),
         [cmd, flag, key] if cmd == "build" && flag == "--key" => build(Path::new(key)),
         [cmd, path] if cmd == "test" => {
             let project = Pane::read()?;
             let file = read(Path::new(path), package::MAX_LEN)?;
             let package = verify(&file, &project)?;
             match project.example()? {
+                Example::Command => command::test(&package),
                 Example::Records => exercise::test(package, &project, Path::new(path)),
                 Example::Calendar => {
                     let rules = calendar::check(package.component, true)?;
@@ -324,7 +358,7 @@ fn main() -> Result<()> {
             exercise::replay(&package, Path::new(case))
         }
         _ => bail!(
-            "lalia-kit new NAME [--directory|--calendar] | build --key PATH | test FILE.lalia | replay FILE.lalia CASE.json"
+            "lalia-kit new NAME [--directory|--calendar|--dice] | build --key PATH | test FILE.lalia | replay FILE.lalia CASE.json"
         ),
     }
 }

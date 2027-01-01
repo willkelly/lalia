@@ -7,10 +7,13 @@ import 'package:flutter/material.dart'
         FontWeight,
         InkWell,
         Scrollable,
+        SizedBox,
         Text,
         TextField;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart'
+    show booleans, lists, sampled;
 import 'package:lalia/core/devices.dart' show NetworkDevice;
 import 'package:lalia/core/outside.dart';
 import 'package:lalia/core/protocol.dart';
@@ -21,6 +24,7 @@ import 'package:lalia/ui/theme.dart' show Look;
 
 import 'support/app.dart';
 import 'support/fonts.dart';
+import 'support/hegel.dart';
 import 'support/player.dart' show Staged;
 import 'shared_layout_test.dart' show current, layout;
 
@@ -314,6 +318,52 @@ Future<void> _discord(
 }
 
 void main() {
+  testWidgets(
+    'the window follows Mentions across focus and profile changes',
+    (tester) async {
+      const window = MethodChannel('lalia/window');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final marks = <Object?>[];
+      messenger.setMockMethodCallHandler(window, (call) async {
+        if (call.method == 'mentions') marks.add(call.arguments);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(window, null));
+      await checkProperty((tc) async {
+        var core = _Core();
+        var store = await pumpApp(tester, core: core, key: core);
+        final counts = tc.draw(
+          lists(sampled([0, 1, 9, 10, 100]), minSize: 2, maxSize: 8),
+        );
+        var network = '9';
+        var mark = 0;
+        marks.clear();
+        for (final (i, count) in counts.indexed) {
+          final change = tc.draw(booleans());
+          if (change) {
+            network = network == '9' ? '8' : '9';
+            core = _Core();
+            store = await pumpApp(tester, core: core, key: core);
+          }
+          store.dispatch(WindowFocusChanged(tc.draw(booleans())));
+          core.frame(i + 1, marks: i, network: network);
+          await tester.pump();
+          expect(marks, [if (change && mark != 0) 0]);
+          if (change) mark = 0;
+          marks.clear();
+          core.counts[i + 1]!.complete(count);
+          await tester.pump();
+          expect(marks, [if (mark != count) count]);
+          marks.clear();
+          mark = count;
+        }
+        await tester.pumpWidget(const SizedBox());
+        expect(marks, [if (mark != 0) 0]);
+      }, testCases: 12);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.linux),
+  );
+
   testWidgets('Files scrolls to a loaded post and drops a stale press', (
     tester,
   ) async {

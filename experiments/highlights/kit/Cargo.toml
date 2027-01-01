@@ -29,5 +29,6 @@ wit-parser = "0.264"
 debug = 0
 
 [patch.crates-io]
+iroh = { path = "../../../backend/vendor/iroh" }
 netwatch = { path = "../../../backend/vendor/netwatch" }
 noq-proto = { path = "../../../backend/vendor/noq-proto" }

@@ -25,6 +25,7 @@ pub(super) mod directory;
 mod editor;
 mod records;
 mod schedule;
+mod timeouts;
 use records::{Pane, Shared};
 use std::collections::BTreeMap;
 use std::io;
@@ -989,7 +990,7 @@ impl Runner {
             page.calendar.rules = rules;
             page.pane.initial(initial);
         }
-        let mut slow = 0;
+        let mut slow = timeouts::Timeouts::default();
         loop {
             let Some((ticket, question, retried)) = self.take() else {
                 return worker.shutdown().map(|()| Reason::Unavailable);
@@ -1012,8 +1013,8 @@ impl Runner {
             {
                 return worker.shutdown().map(|()| Reason::Crashed);
             }
-            if !disconnected && !late_drawing {
-                slow = if timed_out { slow + 1 } else { 0 };
+            if self.copy.request.beside && !disconnected {
+                slow.record(timed_out);
             }
             {
                 let mut page = self.page.lock().unwrap();
@@ -1021,7 +1022,7 @@ impl Runner {
                     drop(page);
                     return worker.shutdown().map(|()| Reason::Unavailable);
                 }
-                if slow == 3 {
+                if slow.too_slow() {
                     drop(page);
                     return worker.shutdown().map(|()| Reason::TooSlow);
                 }

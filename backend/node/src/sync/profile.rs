@@ -104,6 +104,7 @@ pub fn endpoint_builder(relays: Option<&Relays>) -> Builder {
         // that carries files has the same limits for itself.
         .max_concurrent_uni_streams(VarInt::from_u32(16))
         .receive_window(VarInt::from_u32(8 << 20))
+        .send_window(crate::link_io::SEND_WINDOW)
         // Under a second of one voice. More would only come too late.
         .datagram_send_buffer_size(crate::link_io::DATAGRAMS)
         .build();

@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:math' show max;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show SemanticsProperties;
@@ -1791,6 +1792,37 @@ void _expectFramed(WidgetTester tester, Finder pane, Spot spot, String why) {
 }
 
 void main() {
+  testWidgets('mouse buttons revisit folders and the chat that opened them', (
+    tester,
+  ) async {
+    final core = _Core()
+      ..shares.add(StagedFolder('s0', files: [StagedFile('A/B/f.pdf')]));
+    final store = await pumpApp(tester, core: core);
+    const root = 'files:s0', child = '$root/A', deep = '$child/B';
+    store.dispatch(const SelectChat(FilesModel.chat));
+    store.dispatch(const OpenFiles(root));
+    store.dispatch(const OpenFiles(child, from: root));
+    store.dispatch(const OpenFiles(deep, from: child));
+    await tester.pumpAndSettle();
+    for (final (buttons, pane) in [
+      (kBackMouseButton, child),
+      (kBackMouseButton, root),
+      (kBackMouseButton, FilesModel.chat),
+      (kForwardMouseButton, root),
+      (kForwardMouseButton, child),
+      (kForwardMouseButton, deep),
+      (kForwardMouseButton, deep),
+    ]) {
+      await tester.tapAt(
+        const Offset(500, 350),
+        kind: PointerDeviceKind.mouse,
+        buttons: buttons,
+      );
+      await tester.pumpAndSettle();
+      expect(store.state.activeChat, pane);
+    }
+  });
+
   testWidgets(
     'Ctrl+K and End show the whole file above the wrapped selection bar',
     (tester) async {

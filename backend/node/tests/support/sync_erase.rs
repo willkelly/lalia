@@ -1258,13 +1258,19 @@ fn only_the_outer_event_erases_a_page_and_each_child_gets_its_surviving_winner()
     use lalia_proto::page::{Message, pack};
     let dir = tempfile::tempdir().unwrap();
     let a = seed_aud(1);
-    let d = seed_dev(2);
-    for upgrade in [false, true] {
-        let path = dir.path().join(format!("pages-{upgrade}.sqlite"));
+    for (upgrade, own) in [(false, false), (true, false), (true, true)] {
+        let d = seed_dev(if own { 1 } else { 2 });
+        let path = dir.path().join(format!("pages-{upgrade}-{own}.sqlite"));
         let core = CoreConfig::persistent(&path, builtin_features());
         let mut store = open(core.clone());
         let (writers, _) = prepare(&mut store, &[a], true);
-        let post = |event, sequence| Post::new(&writers, a, event, sequence, 100);
+        let post = |event, sequence| {
+            if own {
+                sibling(&writers, a, 1, event, sequence)
+            } else {
+                Post::new(&writers, a, event, sequence, 100)
+            }
+        };
         let page = |outer, contents: &[(u64, u64)]| {
             let mut page = post(outer, outer);
             let messages = contents
@@ -1291,6 +1297,11 @@ fn only_the_outer_event_erases_a_page_and_each_child_gets_its_surviving_winner()
         store
             .commit_tx_plan(&batch(&[&single, &prior, &newer], true))
             .unwrap();
+        // An undelivered local page is kept whole. Damage it before
+        // the upgrade can inspect its signed fields.
+        if own {
+            store.commit_tx_plan(&newer.damage()).unwrap();
+        }
         drop(store);
         if upgrade {
             lalia_test_fixtures::before_erasure(&path).unwrap();
@@ -1307,6 +1318,15 @@ fn only_the_outer_event_erases_a_page_and_each_child_gets_its_surviving_winner()
         }
         let outer = erase(&writers, post(9, 9), &[(d, seed_event(7))]);
         store.commit_tx_plan(&outer.receive(true)).unwrap();
+        if own {
+            // Only repair can tell whether the old page itself erases
+            // anything. Until then keep the page but hide its children.
+            let saved = store.sync().unwrap().record(a, newer.id()).unwrap();
+            assert!(saved.unwrap().damage.is_some());
+            assert_eq!(winner(&store, 1), Some(single.id()));
+            assert_eq!(winner(&store, 2), Some(prior.id()));
+            assert_eq!(winner(&store, 6), None);
+        }
         drop(store);
         let mut store = open(core);
         store.commit_tx_plan(&newer.receive(true)).unwrap();
@@ -1323,6 +1343,9 @@ fn only_the_outer_event_erases_a_page_and_each_child_gets_its_surviving_winner()
         );
         assert_eq!(small_snapshot(&store).entry_count, 4);
         assert!(store.store_damage_rows().unwrap().is_empty());
+        if own {
+            continue;
+        }
 
         // A later name in the same batch also removes the best single.
         // The lower protected version must win in either arrival order.

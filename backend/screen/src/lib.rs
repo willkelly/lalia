@@ -114,6 +114,8 @@ pub enum Captured {
     Window {
         process: Option<u32>,
     },
+    /// The encoder would offer a higher frame rate on a direct path.
+    RelayLimited(bool),
     Cancelled,
     /// The window was closed, or the desktop stopped it.
     Ended,

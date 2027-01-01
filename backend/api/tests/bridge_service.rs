@@ -250,6 +250,9 @@ fn serve(stream: TcpStream, here: &Mutex<Here>) {
             )
         }
     };
+    // This server hangs up after each answer. Unsaid, the next question could
+    // take the same connection and get lost with it.
+    let said = said.replacen("\r\n", "\r\nConnection: close\r\n", 1);
     // Whoever has read too much of it hangs up.
     (&stream).write_all(said.as_bytes()).ok();
 }

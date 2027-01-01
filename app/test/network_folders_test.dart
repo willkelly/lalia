@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show SemanticsAction;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -235,6 +236,93 @@ Future<void> _openFolders(WidgetTester tester, Store store) async {
 }
 
 void main() {
+  property(
+    'folder history follows visits, including breadcrumbs and forks',
+    (tc) {
+      final core = _Network();
+      final store = Store(core, clientId: 't');
+      final share = {..._share, 'count': 2, 'bytes': 256};
+      final visits = [''];
+      var index = 0;
+      void answer() {
+        final path = visits[index];
+        expect(core.actions.last, {
+          'op': 'browse',
+          'chat': _chat,
+          ..._address,
+          'prefix': path,
+          'offset': 0,
+        });
+        final page = path.isEmpty
+            ? _tree('', [_directory('A'), _directory('B')])
+            : _tree(path, [
+                {
+                  'path': '$path/f',
+                  'size': 128,
+                  'id': _file,
+                  'digest': _digest,
+                },
+              ]);
+        core.push(seq: core.receipt, shares: [share], folders: {'page': page});
+        expect(_dialog(store).prefix, path);
+        expect(_dialog(store).panel, FolderPanel.browse);
+      }
+
+      void visit(String path) => store.dispatch(
+        _act(store, FolderBrowse(_peer, _revision, 0, prefix: path)),
+      );
+      try {
+        core.push(shares: [share]);
+        store.dispatch(const SelectChat(_chat));
+        store.dispatch(const ShowFolders());
+        visit('');
+        answer();
+        for (final move in tc.draw(
+          lists(
+            sampled(['A', 'B', 'back', 'forward']),
+            minSize: 6,
+            maxSize: 30,
+          ),
+        )) {
+          final sent = core.actions.length;
+          if (move == 'back' || move == 'forward') {
+            final forward = move == 'forward';
+            final next = index + (forward ? 1 : -1);
+            store.dispatch(FolderHistory(forward: forward));
+            if (next < 0 || next >= visits.length) {
+              expect(core.actions, hasLength(sent));
+              expect(_dialog(store).panel, FolderPanel.browse);
+              expect(_dialog(store).prefix, visits[index]);
+              continue;
+            }
+            index = next;
+          } else {
+            final path = visits[index].isEmpty ? move : '';
+            visit(path);
+            visits.removeRange(++index, visits.length);
+            visits.add(path);
+          }
+          // A second press before the reply cannot skip a folder.
+          store.dispatch(const FolderHistory(forward: false));
+          expect(core.actions, hasLength(sent + 1));
+          answer();
+        }
+        store.dispatch(FolderNavigate(_dialog(store), FolderPanel.home));
+        visit('');
+        visits[index] = '';
+        answer();
+        final sent = core.actions.length;
+        store.dispatch(const FolderHistory(forward: false));
+        store.dispatch(const FolderHistory(forward: true));
+        expect(core.actions, hasLength(sent));
+        expect(_dialog(store).panel, FolderPanel.browse);
+      } finally {
+        store.dispose();
+      }
+    },
+    testCases: 40,
+  );
+
   property('only the current review and its chosen policy can be shared', (tc) {
     final core = _Network();
     final store = Store(core, clientId: 't');
@@ -1769,6 +1857,23 @@ void main() {
       await answer(deep);
       await _press(tester, '\u2068Photos\u2069');
       await answer(root);
+      Future<void> mouse(int buttons) => tester.tapAt(
+        const Offset(150, 210),
+        kind: PointerDeviceKind.mouse,
+        buttons: buttons,
+      );
+      await mouse(kBackMouseButton);
+      await answer(deep);
+      await mouse(kBackMouseButton);
+      await answer(second);
+      await mouse(kForwardMouseButton);
+      await answer(deep);
+      await mouse(kForwardMouseButton);
+      await answer(root);
+      final sent = core.actions.length;
+      await mouse(kForwardMouseButton);
+      expect(core.actions, hasLength(sent));
+      expect(_dialog(store).panel, FolderPanel.browse);
       expect(find.text('Back'), findsNothing);
     },
   );

@@ -705,9 +705,9 @@ trait Commands: Feature {
     fn write<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, Saved>;
     /// Ask for a drawn change of a Slot that the device must still refuse.
     fn early<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, ()>;
-    /// Give one command that the device must refuse, if there is any now, and
-    /// name the reason.
-    fn refused<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, Option<String>>;
+    /// Try a command that would be refused now. Count the refusal, or
+    /// return the write if the command became valid before the commit.
+    fn refused<'a>(&'a self, pick: Pick, place: Place<'a>) -> Later<'a, Option<Saved>>;
     /// The reasons that this feature must have met.
     fn reasons(&self) -> Vec<&'static str>;
     /// `other` is a device that writes after this one.
@@ -931,7 +931,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Of<F> {
     }
 
     // Commands that the device must refuse now, by the reason, with their
-    // chats. Nothing that arrives before the commit can make one right.
+    // chats. An arrival can bring a future base within reach.
     fn wrong(
         pick: Pick,
         tape: &Inputs,
@@ -1333,7 +1333,7 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Commands for Of<F> {
             assert!(saved.is_err(), "{}: wrote in an unread chat", self.name);
         })
     }
-    fn refused<'a>(&'a self, mut pick: Pick, place: Place<'a>) -> Later<'a, Option<String>> {
+    fn refused<'a>(&'a self, mut pick: Pick, place: Place<'a>) -> Later<'a, Option<Saved>> {
         Box::pin(async move {
             let mut before = Device::read(place.node, place.version, place.kit, None);
             let wrong = Self::wrong(pick, &before.tape, place);
@@ -1345,19 +1345,28 @@ impl<F: Exchange<Command: Send, Refuse: Send>> Commands for Of<F> {
                 None => pick.of(&wrong.into_iter().collect::<Vec<_>>())?,
             };
             let command = F::command(&F::request(&req).command);
-            let saved = self.send(req, &mut before, Place { a, ..place }).await;
-            let Err(said) = saved else {
-                panic!("{}: wrote in spite of {cell}", self.name)
+            let said = match self.send(req, &mut before, Place { a, ..place }).await {
+                // An unrelated entry can leave the note unchanged at that
+                // base. `send` checked the write at the actual commit.
+                Ok(saved) if F::LABEL == FeatureLabel::Notes && cell == "Future" => {
+                    return Some(saved);
+                }
+                Ok(_) => panic!("{}: wrote in spite of {cell}", self.name),
+                Err(said) => said,
             };
             // What came meanwhile can give another reason.
             let why = said?;
-            if matches!(why, model::Refusal::NotCreator | model::Refusal::Deleted)
+            let reason = if matches!(why, model::Refusal::NotCreator | model::Refusal::Deleted)
                 && !(why == model::Refusal::NotCreator && cell == SAME_EVENT)
             {
-                return Some(refusal(why, command));
-            }
-            let said = format!("{why:?}");
-            Some(if cell.starts_with(&said) { cell } else { said })
+                refusal(why, command)
+            } else {
+                let said = format!("{why:?}");
+                if cell.starts_with(&said) { cell } else { said }
+            };
+            let name = self.name;
+            place.kit.seen.count(format!("{name} refused {reason}"));
+            None
         })
     }
     fn reasons(&self) -> Vec<&'static str> {
@@ -2559,7 +2568,6 @@ impl Kit {
             key: (made || matches!(ask, Ask::Again(..))).then_some(&key),
         };
         let of = |label| able.iter().find(|f| f.ops().label == label);
-        let mut refused = None;
         let (written, given) = match ask {
             Ask::Any | Ask::Naming => {
                 let only = self.only.filter(|_| !home);
@@ -2583,11 +2591,12 @@ impl Kit {
                 let feature = pick.of(&naming).or(stale);
                 let feature = feature.unwrap_or_else(|| able[pick.next(able.len())]);
                 // What was held back belongs to the write.
-                if self.held.borrow().is_none() {
-                    let why = feature.refused(pick, place).await;
-                    refused = why.map(|why| format!("{} refused {why}", feature.name()));
+                let held = self.held.borrow().is_some();
+                if !held && let Some(saved) = feature.refused(pick, place).await {
+                    saved
+                } else {
+                    feature.write(pick, place).await
                 }
-                feature.write(pick, place).await
             }
             Ask::Again(fact, changed) => {
                 // Only the later version could repeat its own operation.
@@ -2608,9 +2617,6 @@ impl Kit {
             }
             Ask::Later(..) | Ask::App(_) | Ask::Click(_) => unreachable!("written above"),
         };
-        if let Some(cell) = refused {
-            self.seen.count(cell);
-        }
         self.seen.many("early", usize::from(written.early));
         self.seen.many("overtaken", usize::from(written.overtaken));
         for &case in &written.cases {
@@ -2762,6 +2768,12 @@ impl Kit {
         self.facts.insert(w.fact.id, w.fact.clone());
         assert!(self.losers.insert(loser.0, loser.1).is_none());
         self.contests.push(w.fact.id);
+    }
+
+    pub fn switch_winner(&mut self, locked: EntryHash, kept: EntryHash, written: &mut Written) {
+        let winner = self.uncontest(locked, kept).unwrap();
+        let old = std::mem::replace(written, winner);
+        assert!(self.losers.insert(locked, old).is_none());
     }
 
     /// Only `kept` is left of two entries with one event. If it had lost, it

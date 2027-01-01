@@ -130,7 +130,7 @@ void CheckNotifyChannel() {
   bool available = false, awake = false;
   int revoked = 0, raised = 0, foreign = 0;
   std::vector<Problem> reports;
-  int checks = 0;
+  int checks = 0, flashes = 0;
   Desktop desktop{
       [&](Action action, Problem& problem) {
         ++checks;
@@ -151,7 +151,8 @@ void CheckNotifyChannel() {
       [&](Problem problem) {
         reports.push_back(problem);
         return true;
-      }};
+      },
+      [&] { ++flashes; }};
   {
     auto failed = desktop;
     failed.identity = E_ACCESSDENIED;
@@ -194,6 +195,7 @@ void CheckNotifyChannel() {
     dart.Status(a, "ready", true, true);
     dart.Call("show", Show(a, first, true), V(true));
     dart.Call("show", Show(a, first, false), V(true));
+    Check(flashes == 1, "only the fresh notification asks for a flash");
     // The queue cannot wake. Only a click for this session can fail COM.
     Check(com({b, first, From::activator}) && foreign == 1 &&
               !com({a, first, From::activator}),

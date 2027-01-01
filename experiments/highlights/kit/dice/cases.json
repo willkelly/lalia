@@ -1,0 +1,19 @@
+[
+  {
+    "argument": "4d6kh3 + 2",
+    "random": "0500010004000300",
+    "title": "Dice",
+    "answer": "Dice 1: 4d6kh3 + 2 → 6 (2) 5 4 → 17"
+  },
+  {
+    "argument": "2d20kl1 - d6 fire",
+    "random": "ffff06000600fcff0300",
+    "title": "Dice",
+    "answer": "Dice 1: 2d20kl1 - 1d6 fire → 7 (7); 4 → 3"
+  },
+  {
+    "argument": "199d6kh1 + 2d4",
+    "title": "Dice",
+    "answer": "Roll 1 to 200 dice in all, counting discarded dice."
+  }
+]

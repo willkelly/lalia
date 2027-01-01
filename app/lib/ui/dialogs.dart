@@ -673,6 +673,7 @@ class _Settings extends StatelessWidget {
           if (s.channelError case final error?)
             Text(error, style: TextStyle(color: look.amber)),
           const Divider(),
+          const Center(child: AppVersion()),
           const LicensesButton(),
         ],
       ),

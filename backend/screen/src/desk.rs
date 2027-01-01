@@ -175,6 +175,7 @@ async fn share(
     let mut present = None;
     let mut new = None;
     let mut encoder: Option<(Quality, Encoder, Setting)> = None;
+    let mut limited = false;
     let mut groups = 0;
     let mut pace = Pace(Duration::ZERO);
     loop {
@@ -227,6 +228,13 @@ async fn share(
         if encoder.as_ref().is_none_or(|(of, _, _)| *of != quality) {
             let (new, setting) = Encoder::best(quality, codec, &image).map_err(failed)?;
             tracing::info!(encoder = new.name(), ?setting, "sharing");
+            let by_relay = quality == Quality::Light && !new.software();
+            if limited != by_relay {
+                limited = by_relay;
+                if out.send(Captured::RelayLimited(limited)).await.is_err() {
+                    return Ok(());
+                }
+            }
             encoder = Some((quality, new, setting));
         }
         let Some((_, encoding, setting)) = &mut encoder else {

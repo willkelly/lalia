@@ -104,8 +104,9 @@ pub struct Mine {
 pub struct MyShare {
     /// The picker is still open, and nobody was told.
     pub picking: bool,
-    /// Those who get pictures, and the sound.
+    /// Those with a place, even during a path change.
     pub viewers: Vec<DeviceId>,
+    pub relay_limited: bool,
     pub sound: Option<MySound>,
     pub offer: SoundOffer,
     /// The current picker owner, also after a choice. `program` is the
@@ -285,6 +286,7 @@ pub struct Voice {
 
 pub(crate) struct Setup {
     pub local: DeviceId,
+    pub relays: Option<Arc<crate::sync::profile::Relays>>,
     pub clock: Arc<dyn Clock>,
     pub deadlines: Arc<dyn LinkClock>,
     pub trust: watch::Receiver<Arc<Trust>>,
@@ -357,10 +359,11 @@ impl Voice {
         let deadlines = setup.deadlines.clone();
         let probe = Probe::default();
         let driver = Driver {
+            relays: setup.relays,
             probe: probe.clone(),
             live: Live::new(
                 setup.local,
-                Relayed::Never,
+                Relayed::Light,
                 setup.deadlines.slept(),
                 setup.choices.way,
                 setup.choices.muted,
@@ -518,6 +521,7 @@ fn accepts_choice(picker: Option<&PickedSound>, app: Option<&App>, key: Option<&
 }
 
 struct Driver {
+    relays: Option<Arc<crate::sync::profile::Relays>>,
     probe: Probe,
     live: Live,
     clock: Arc<dyn Clock>,
@@ -749,7 +753,12 @@ impl Driver {
                 self.step(Event::LinkDown(link));
             }
             FromLink::Offline => self.step(Event::Offline),
-            FromLink::Path(link, path) => self.step(Event::Path(link, path)),
+            FromLink::Path(link, route) => {
+                if let Some(line) = self.links.get_mut(&link) {
+                    let path = line.select(route, self.relays.as_deref());
+                    self.step(Event::Path(link, path));
+                }
+            }
             FromLink::Note(link, message, seen) => {
                 match message {
                     Message::State(told) => self.step(Event::Heard(link, told)),
@@ -1000,6 +1009,7 @@ impl Driver {
         let picked = picker.as_ref().and_then(picked_app);
         self.settle_recording(picker.as_ref());
         let wanted = self.live.wanted(&*self.trust);
+        line::windows(&mut self.links, &self.viewers, &wanted.pictures);
         self.screens.settle(&self.live, &wanted, |link| {
             Some(screen::Path(self.links.get(&link)?.pictures.clone()))
         });
@@ -1154,6 +1164,11 @@ impl Driver {
                 share: m.share.as_ref().map(|share| MyShare {
                     picking: share.size.is_none(),
                     viewers: share.viewers.iter().copied().collect(),
+                    relay_limited: self.screens.relay_limited()
+                        && share
+                            .viewers
+                            .iter()
+                            .any(|&d| self.live.path(d) == Some(Path::OwnRelay)),
                     sound: share.sound.as_ref().map(|sound| MySound {
                         number: sound.number,
                         app: sound.app.clone(),

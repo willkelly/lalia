@@ -31,6 +31,7 @@
   lalia_node::link_io::Socket::fn routes(self: &Self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>>
   lalia_node::link_io::Socket::fn send_datagram(self: &Self, _raw: Vec<u8>) -> bool
   lalia_node::link_io::Socket::fn send_datagram_behind(self: &Self, _raw: Vec<u8>, _waiting: usize)
+  lalia_node::link_io::Socket::fn set_send_window(self: &Self, _bytes: u64)
   lalia_node::link_io::Transport::fn check(self: &Self, _relay: RelayUrl) -> IoFuture<'_, ()>
   lalia_node::link_io::Transport::fn closed(self: &Self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>
   lalia_node::link_io::Transport::fn dial(self: &Self, handle: Handle, addrs: Vec<TransportAddr>) -> IoFuture<'_, Arc<dyn Socket>>
@@ -306,6 +307,7 @@
   pub field lalia_node::voice::MyShare.offer: SoundOffer
   pub field lalia_node::voice::MyShare.picked: Option<App>
   pub field lalia_node::voice::MyShare.picking: bool
+  pub field lalia_node::voice::MyShare.relay_limited: bool
   pub field lalia_node::voice::MyShare.sound: Option<MySound>
   pub field lalia_node::voice::MyShare.viewers: Vec<lalia_proto::ids::DeviceId>
   pub field lalia_node::voice::MySound.app: App
@@ -362,7 +364,7 @@
   variant lalia_node::film::subtitles::Text::Lines(Vec<crate::film::matroska::Line>)
   variant lalia_node::film::subtitles::Text::Script(String)
   variant lalia_node::link_io::Route::Direct
-  variant lalia_node::link_io::Route::Relay
+  variant lalia_node::link_io::Route::Relay(iroh::RelayUrl)
   variant lalia_node::link_io::Route::Unknown
   variant lalia_node::service_client::AskError::Here(crate::sync::profile::Refusal)
   variant lalia_node::service_client::AskError::Unanswered(Unanswered)
@@ -603,7 +605,6 @@ impl Clone for lalia_node::voice::Source
 impl Clone for lalia_node::voice::View
 impl Copy for lalia_node::film::subtitles::Format
 impl Copy for lalia_node::film::subtitles::Place
-impl Copy for lalia_node::link_io::Route
 impl Copy for lalia_node::sync::Class
 impl Copy for lalia_node::sync::Ended
 impl Copy for lalia_node::sync::WorkItem

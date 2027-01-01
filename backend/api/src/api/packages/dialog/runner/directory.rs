@@ -647,12 +647,12 @@ mod tests {
         for route in [
             None,
             Some(Route::Direct),
-            Some(Route::Relay),
+            Some(Route::Relay("https://relay.invalid/".parse().unwrap())),
             Some(Route::Unknown),
         ] {
             let mut frame = channels();
             frame.routes.clear();
-            if let Some(path) = route {
+            if let Some(path) = route.clone() {
                 frame.routes.insert(remote, path);
             }
             let projected = targets(&frame, presence);

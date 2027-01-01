@@ -27,6 +27,7 @@ STOP = Path("tests/stopping.rs")
 PROFILE = Path("profile.rs")
 DESCRIPTORS = Path("policy.rs")
 SESSION = Path("tests/session.rs")
+TIMEOUTS = Path("tests/timeouts.rs")
 REVIEW = Path("review.rs")
 DESCRIPTION = Path("description.rs")
 CONSENT = Path("consent.rs")
@@ -159,9 +160,12 @@ SESSIONS = [
     ("oldest-first", SESSION, "let next = self.rows.iter_mut().find", "let next = self.rows.iter_mut().rev().find", "newest first"),
     ("two-outstanding", SESSION, "if busy || !self.looking", "if !self.looking", "two outstanding"),
     ("dispatch-hidden", SESSION, "if busy || !self.looking", "if busy", "queued behind dialog"),
-    ("early-slow-stop", SESSION, "self.slow == 3", "self.slow == 2", "not consecutive"),
-    ("late-slow-stop", SESSION, "self.slow == 3", "self.slow == 4", "three slow replies"),
-    ("count-old-timeouts", SESSION, "self.slow = 0;\n                j.marked", "j.marked", "not consecutive"),
+    ("early-slow-stop", TIMEOUTS, "trailing_ones() >= 3", "trailing_ones() >= 2", "not consecutive"),
+    ("late-slow-stop", TIMEOUTS, "trailing_ones() >= 3", "trailing_ones() >= 4", "three slow replies"),
+    ("count-old-timeouts", SESSION, "self.slow.record(late);", "if late { self.slow.record(true); }", "not consecutive"),
+    ("early-window-stop", TIMEOUTS, "count_ones() >= 8", "count_ones() >= 7", "seven in the window"),
+    ("late-window-stop", TIMEOUTS, "count_ones() >= 8", "count_ones() >= 9", "eight timeouts in the window"),
+    ("never-expire-timeouts", TIMEOUTS, "self.0 << 1", "self.0.rotate_left(1)", "seven in the window"),
     ("lose-identity", SESSION, "Rc::ptr_eq(q, ticket)", "true", "edit back"),
     ("handle-twice", SESSION, "j.waiting = None;", "", "duplicate reply"),
     ("renew-on-reaction", SESSION, "position(|j| j.row == row)", "position(|j| false)", "lost pending question"),
@@ -461,7 +465,9 @@ def marks():
 
 def session():
     _, libraries = artifacts("--manifest-path", HERE / "Cargo.toml", "--test", "session")
-    files = {SESSION: (HERE / SESSION).read_text()}
+    source = ROOT / "backend/api/src/api/packages/dialog/runner/timeouts.rs"
+    files = {SESSION: (HERE / SESSION).read_text().replace(
+        "../../../" + str(source.relative_to(ROOT)), TIMEOUTS.name), TIMEOUTS: source.read_text()}
     controls = {SESSION: ("control", "mod tests { mod session; }", files)}
     exercise(SESSIONS, controls, libraries, ["hegel"])
 

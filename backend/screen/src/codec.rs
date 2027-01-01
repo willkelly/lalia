@@ -163,7 +163,7 @@ impl Encoder {
         let [normal, light] = [Setting::NORMAL, Setting::LIGHT].map(|s| s.fit(width, height));
         if quality == Quality::Normal && !first.software_only {
             let encoder = Self::new(normal, codec, first)?;
-            if encoder.name() != "openh264" {
+            if !encoder.software() {
                 return Ok((encoder, normal));
             }
         }
@@ -172,6 +172,10 @@ impl Encoder {
 
     pub fn name(&self) -> &str {
         self.0.name()
+    }
+
+    pub(crate) fn software(&self) -> bool {
+        self.name() == "openh264"
     }
 
     /// The next picture starts a group, for a viewer who has just come.

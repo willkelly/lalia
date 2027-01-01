@@ -54,6 +54,7 @@ opt-level = 3
 
 # Until their owners release the repairs, see LALIA.md in each folder.
 [patch.crates-io]
+iroh = { path = "backend/vendor/iroh" }
 moq-video = { path = "backend/vendor/moq-video" }
 netwatch = { path = "backend/vendor/netwatch" }
 noq-proto = { path = "backend/vendor/noq-proto" }

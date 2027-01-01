@@ -222,13 +222,16 @@ async fn order(star: &mut Star, plan: Order, t: &mut Trace) {
                 while star.peers[0].reader(peer, star.room) != Some(*start) {
                     progress.changed().await;
                 }
-                let (generation, active, next) = saved(star).unwrap();
+                let covered = rows.iter().any(|&(_, s)| credited < s && s <= start.cut);
                 match before {
+                    None if !covered => assert_eq!(saved(star), None),
                     None => {
+                        let (_, active, next) = saved(star).unwrap();
                         assert_eq!((active.session, active.cut), (start.binding.id, start.cut));
                         assert_eq!(next, None);
                     }
                     Some((old, first, waiting)) => {
+                        let (generation, active, next) = saved(star).unwrap();
                         assert_eq!((generation, active), (old, first));
                         if start.cut > waiting.unwrap_or(first).cut {
                             let next = next.unwrap();

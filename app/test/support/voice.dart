@@ -21,6 +21,7 @@ VoiceView viewOf(
   Told told, {
   VoiceNoticeDto? notice,
   SharedWindowDto? window,
+  bool relayLimited = false,
   bool hasWorker = true,
   VoiceOutgoingDto outgoing = VoiceOutgoingDto.quiet,
 }) => (
@@ -50,9 +51,10 @@ VoiceView viewOf(
       },
       share: switch (mine.share) {
         null => null,
-        '' => const MyShareDto(picking: true, viewers: []),
+        '' => const MyShareDto(picking: true, viewers: [], relayLimited: false),
         final words => MyShareDto(
           picking: false,
+          relayLimited: relayLimited,
           viewers: words == 'nobody watches' ? [] : [words.split(' ').first],
           sound: switch (mine.shareSound) {
             null => null,

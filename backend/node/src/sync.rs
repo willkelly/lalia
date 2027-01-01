@@ -333,6 +333,7 @@ impl Node {
                 &tasks,
                 voice::Setup {
                     local,
+                    relays: relays.clone(),
                     clock: setup.clock.clone(),
                     deadlines: driver.clock.clone(),
                     trust: state.trust.subscribe(),

@@ -89,7 +89,15 @@ impl Batch<'_, '_> {
                     params![encode(&proof)?, job.position.generation],
                 )?;
             }
-        } else {
+        } else if self
+            .tx
+            .prepare(
+                "SELECT 1 FROM sync_records WHERE a=(SELECT short FROM names WHERE id=?)
+                 AND own=1 AND delivered=0 AND seq<=? LIMIT 1",
+            )?
+            .exists(params![a.as_bytes(), cut])?
+        {
+            // Later inclusions, even repairs, get a sequence above this cut.
             self.begin_proof(proof)?;
         }
         Ok(())

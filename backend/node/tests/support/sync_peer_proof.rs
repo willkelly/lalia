@@ -198,7 +198,7 @@ impl History {
         }
         self.drain(first).await;
         match act {
-            Act::LostAck(e) => self.lost_ack(e, t, totals).await,
+            Act::LostAck(e) => self.lose_acks([e], t, totals).await,
             Act::Duplicate(e) => self.duplicate(e, totals).await,
             Act::Rollback(e) => self.rollback(e, t, totals).await,
             Act::Large(e, sizes) => self.large(e, sizes, totals).await,
@@ -229,17 +229,39 @@ impl History {
         }
     }
 
-    // The ledger names the row while it takes the Link down.
-    async fn lost_ack(&mut self, e: Edge, t: &mut Trace, totals: &mut Seen) {
-        let start = self.session(e);
-        let delay = e.delay_ack(self);
-        self.post(e.writer, e.room, totals).await;
-        let (hash, _, _) = self.last_post(e.writer, e.room);
-        self.arrived(&delay, e, start).await;
-        assert!(e.row(self, e.reader, hash).is_some());
-        assert!(!e.row(self, e.writer, hash).unwrap().delivered);
+    // Each writer needs a proof in a different chat on the next contact.
+    pub(super) async fn cross_posts(&mut self, t: &mut Trace, totals: &mut Seen) {
+        let edges = [0, 1].map(|writer| Edge {
+            writer,
+            reader: 1 - writer,
+            room: CHANNELS[writer],
+            position: 0,
+        });
+        self.lose_acks(edges, t, totals).await;
+    }
+
+    // The ledger names the rows while it takes the Link down.
+    async fn lose_acks(
+        &mut self,
+        edges: impl IntoIterator<Item = Edge>,
+        t: &mut Trace,
+        totals: &mut Seen,
+    ) {
+        let mut pending = Vec::new();
+        for e in edges {
+            let start = self.session(e);
+            let delay = e.delay_ack(self);
+            self.post(e.writer, e.room, totals).await;
+            let (hash, _, _) = self.last_post(e.writer, e.room);
+            self.arrived(&delay, e, start).await;
+            assert!(e.row(self, e.reader, hash).is_some());
+            assert!(!e.row(self, e.writer, hash).unwrap().delivered);
+            pending.push((e, hash));
+        }
         self.disconnect(t).await;
-        assert!(!e.row(self, e.writer, hash).unwrap().delivered);
+        for (e, hash) in pending {
+            assert!(!e.row(self, e.writer, hash).unwrap().delivered);
+        }
     }
 
     async fn duplicate(&mut self, e: Edge, totals: &mut Seen) {

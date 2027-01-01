@@ -61,9 +61,44 @@ static FilmWindow* film_window(GtkWidget* window) {
 }
 #endif
 
+static void show_mentions(GtkWindow* window, gint64 count) {
+  g_autofree char* title =
+      count > 99 ? g_strdup("(99+) Lalia")
+                 : g_strdup_printf("(%" G_GINT64_FORMAT ") Lalia", count);
+  gtk_window_set_title(window, count ? title : "Lalia");
+  auto* bar = gtk_window_get_titlebar(window);
+  if (GTK_IS_HEADER_BAR(bar))
+    gtk_header_bar_set_title(GTK_HEADER_BAR(bar), count ? title : "Lalia");
+
+  auto* app = gtk_window_get_application(window);
+  if (!app) return;
+  auto* bus = g_application_get_dbus_connection(G_APPLICATION(app));
+  if (!bus) return;
+  GVariantBuilder fields;
+  g_variant_builder_init(&fields, G_VARIANT_TYPE_VARDICT);
+  g_variant_builder_add(&fields, "{sv}", "count", g_variant_new_int64(count));
+  g_variant_builder_add(&fields, "{sv}", "count-visible",
+                        g_variant_new_boolean(count > 0));
+  g_dbus_connection_emit_signal(
+      bus, nullptr, "/org/lalia/lalia", "com.canonical.Unity.LauncherEntry",
+      "Update", g_variant_new("(sa{sv})", "application://" APPLICATION_ID
+                              ".desktop", &fields), nullptr);
+}
+
 static void window_action(FlMethodChannel*, FlMethodCall* call, gpointer data) {
   auto* method = fl_method_call_get_name(call);
   auto* window = gtk_widget_get_toplevel(GTK_WIDGET(data));
+  if (g_str_equal(method, "mentions") && GTK_IS_WINDOW(window)) {
+    auto* count = fl_method_call_get_args(call);
+    if (fl_value_get_type(count) != FL_VALUE_TYPE_INT ||
+        fl_value_get_int(count) < 0) {
+      fl_method_call_respond_error(call, "invalid", nullptr, nullptr, nullptr);
+      return;
+    }
+    show_mentions(GTK_WINDOW(window), fl_value_get_int(count));
+    fl_method_call_respond_success(call, nullptr, nullptr);
+    return;
+  }
   if (g_str_equal(method, "drain") && GTK_IS_WINDOW(window)) {
 #ifdef LALIA_MEDIA
     close_talk_portal(FL_VIEW(data));
@@ -547,6 +582,18 @@ static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  g_autofree char* program = g_file_read_link("/proc/self/exe", nullptr);
+  if (program) {
+    g_autofree char* folder = g_path_get_dirname(program);
+    GList* icons = nullptr;
+    for (auto name : {"icon-32.png", "icon-512.png"}) {
+      g_autofree char* path = g_build_filename(folder, "data", name, nullptr);
+      if (auto* icon = gdk_pixbuf_new_from_file(path, nullptr))
+        icons = g_list_prepend(icons, icon);
+    }
+    gtk_window_set_icon_list(window, icons);
+    g_list_free_full(icons, g_object_unref);
+  }
 #ifdef GDK_WINDOWING_WAYLAND
   // Select once, before FlView creates its first input context. Use GTK's
   // module cache and fallback without changing the child environment.

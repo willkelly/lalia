@@ -13,6 +13,7 @@ import 'calendar_time.dart';
 import 'hint.dart';
 import 'ident.dart';
 import 'key_fence.dart';
+import 'keys.dart' show mouseHistoryButtons;
 import 'model.dart';
 import 'pane.dart' show listRowHeight;
 import 'person_row.dart';
@@ -135,7 +136,9 @@ class ExtensionPane extends StatefulWidget {
     }
 
     return Listener(
-      onPointerDown: (_) => activate(),
+      onPointerDown: (e) {
+        if (e.buttons & mouseHistoryButtons == 0) activate();
+      },
       child: Focus(
         focusNode: focus,
         onFocusChange: (focused) {
@@ -736,8 +739,10 @@ class _DrawingState extends _PaneState with _Directory, _Calendar {
         (leaf.role == .page || widget.run.choices.writes) &&
         leaf.enabled &&
         drawing.error == null;
-    final label = leaf.label.replaceAll(labelControls, '�');
     final key = leaf.key;
+    final label = key != 0 && leaf.label.trim().isEmpty
+        ? '(no name)'
+        : leaf.label.replaceAll(labelControls, '�');
     switch (leaf.role) {
       case ExtensionRoleDto.text:
         return Text(label);

@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show KeyData, KeyEventType;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kBackMouseButton;
 import 'package:flutter/material.dart' hide Row;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -2140,9 +2141,19 @@ void main() {
     final core = StagedVoice();
     final app = await pumpApp(tester, core: core);
     core.out.add(network(_chats));
+    app.dispatch(SelectChat(_general));
+    app.dispatch(SelectChat(_dm));
     app.dispatch(_audio(1, Mic.off));
     await tester.pumpAndSettle();
     await tester.sendKeyDownEvent(_talkKey);
+    Future<void> back() => tester.tapAt(
+      const Offset(5, 5),
+      kind: PointerDeviceKind.mouse,
+      buttons: kBackMouseButton,
+    );
+    await back();
+    expect(app.state.activeChat, _dm);
+    expect(app.state.talking, isNotNull);
     app.dispatch(const OpenSettings());
     await tester.pumpAndSettle();
     expect(app.state.dialog, isNotNull);
@@ -2159,6 +2170,9 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     expect(app.state.dialog, isNull, reason: 'then it closes');
     await tester.sendKeyUpEvent(_talkKey);
+    await tester.pumpAndSettle();
+    await back();
+    expect(app.state.activeChat, _general);
     await tester.pumpAndSettle();
   }, variant: onLinux);
 

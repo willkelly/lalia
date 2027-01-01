@@ -788,7 +788,12 @@ impl Model {
             if cut > next.unwrap_or(*active).cut {
                 *next = Some(p);
             }
-        } else {
+        } else if self.saved.values().any(|r| {
+            r.slot().0 == a
+                && r.slot().1 == seed_dev(1)
+                && !r.delivered
+                && r.inclusion.is_some_and(|(seq, _)| seq <= cut)
+        }) {
             self.proofs.insert(a, (p, None));
         }
     }

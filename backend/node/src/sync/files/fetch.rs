@@ -1,4 +1,4 @@
-//! Fetching one file from one device.
+//! Up to two devices prove the size. Only the first success supplies bytes.
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::get::GetError;
 use iroh_blobs::get::fsm::DecodeError;
@@ -145,23 +145,8 @@ impl Files {
                     Outcome::OwnFault
                 }
             };
-            let reached = files.reached(fetch);
-            if outcome == Outcome::Done {
-                {
-                    let mut view = locked(&files.view);
-                    view.parts.remove(&fetch.file);
-                    view.faults.store = None;
-                }
-                if let Some(node) = weak.upgrade() {
-                    node.folder_worked(1).await;
-                }
-            } else if !database_failed && reached > 0 {
-                let noted = files.remember(&weak, fetch, reached).await;
-                if let Err(error) = noted.map_err(Fault::error)
-                    && is_failure(&error)
-                {
-                    tracing::error!(?error, "note the pieces of a file");
-                }
+            if !database_failed {
+                files.note_end(&weak, fetch, outcome).await;
             }
             // Whoever sees that it has ended also sees that the driver has to
             // look.
@@ -169,6 +154,33 @@ impl Files {
             exchange.finished(fetch.link.peer, outcome);
             files.exchange_changed();
         });
+    }
+
+    async fn note_end(&self, node: &Weak<Node>, fetch: Fetch, outcome: Outcome) {
+        if !self.exchange().filling(fetch) {
+            return;
+        }
+        if outcome == Outcome::Done {
+            {
+                let mut view = locked(&self.view);
+                view.parts.remove(&fetch.file);
+                view.faults.store = None;
+            }
+            if let Some(node) = node.upgrade() {
+                node.folder_worked(1).await;
+            }
+        } else {
+            let reached = self.reached(fetch);
+            if reached > 0
+                && let Err(error) = self
+                    .remember(node, fetch, reached)
+                    .await
+                    .map_err(Fault::error)
+                && is_failure(&error)
+            {
+                tracing::error!(?error, "note the pieces of a file");
+            }
+        }
     }
 
     /// Until the person cancels, the message is gone, or a right ends. What
@@ -184,7 +196,7 @@ impl Files {
         };
         while goes_on() {
             let done = self.reached(fetch);
-            if done >= noted + NOTE_EACH {
+            if done >= noted + NOTE_EACH && self.exchange().filling(fetch) {
                 noted = done;
                 if let Err(fault) = self.remember(node, fetch, done).await {
                     return End::Own(fault);
@@ -223,7 +235,6 @@ impl Files {
 
     async fn fetch(self: &Arc<Self>, node: &Weak<Node>, fetch: Fetch) -> Result<(), End> {
         let FileId { chat, hash } = fetch.file;
-        let store = self.store().await?;
         let load = {
             let node = node.upgrade().context("closing")?;
             let reached = node
@@ -250,7 +261,7 @@ impl Files {
         // First: if the app ends once the bytes are durable, they still count
         // for this chat. Without them this note gives nothing.
         self.remember(node, fetch, fetch.size).await?;
-        store.sync_db().await?;
+        self.store().await?.sync_db().await?;
         // Its size and every byte were right, so this is no fault of the
         // source. What is damaged now waits until the store has forgotten it.
         // What the store does not call complete is loaded again by the next
@@ -264,29 +275,35 @@ impl Files {
         Ok(())
     }
 
+    /// Restore the prefix already proved in this chat once per fetch.
+    async fn begin(&self, fetch: Fetch, reached: u64) -> Result<(), End> {
+        let parts = self.parts(fetch.file, reached).await?;
+        self.come_through(fetch, parts, false);
+        Ok(())
+    }
+
     async fn dial_and_load(
         &self,
         transport: &dyn link_io::Transport,
         fetch: Fetch,
         reached: u64,
     ) -> Result<(), End> {
-        let parts = self.parts(fetch.file, reached).await?;
-        self.come_through(fetch, parts, false);
         let channel = self.house.is_some()
             && locked(&self.view)
                 .rows
                 .iter()
                 .any(|row| row.key.feature == FeatureLabel::Chat && id(row) == fetch.file);
+        // A film too large to race can be read even while the dial waits.
+        if self.exchange().filling(fetch) {
+            self.begin(fetch, reached).await?;
+        }
         loop {
             let conn = transport.files(fetch.link.peer).await.map_err(|error| {
                 tracing::debug!(?error, "dial for a file");
                 End::Source(Outcome::Lost { progress: false })
             })?;
             let conn = Dialled(conn);
-            if self
-                .load(self.store().await?, &conn.0, fetch, channel)
-                .await?
-            {
+            if self.load(&conn.0, fetch, channel, reached).await? {
                 return Ok(());
             }
         }
@@ -295,10 +312,10 @@ impl Files {
     /// False if this connection has answered enough questions.
     async fn load(
         &self,
-        store: &FsStore,
         conn: &Connection,
         fetch: Fetch,
         channel: bool,
+        reached: u64,
     ) -> Result<bool, End> {
         let hash = blob(fetch.file.hash);
         // The last piece proves the size before a byte is stored.
@@ -308,6 +325,15 @@ impl Files {
         if size != fetch.size {
             return Err(End::Source(Outcome::Wrong));
         }
+        if !self.exchange().filling(fetch) {
+            if !self.exchange().proved(fetch) {
+                return Err(End::Source(Outcome::Cancelled));
+            }
+            // Wake the other dial before doing anything that belongs to the file.
+            self.exchange_changed();
+            self.begin(fetch, reached).await?;
+        }
+        let store = self.store().await?;
         let all = ChunkRanges::bytes(0..size);
         let mut aims = self.aims.subscribe();
         let (mut progress, mut told) = (false, false);
@@ -439,5 +465,145 @@ impl Files {
         if news {
             self.view_changed();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sync::{input_tests, relays::tests::peers};
+    use lalia_proto::files::Note;
+    use lalia_proto::ids::AUDIENCE_TAG_CHANNEL;
+
+    async fn members(dir: &Path) -> (Arc<Node>, AudienceId) {
+        let node = input_tests::open(&dir.join("store.db")).await;
+        node.apply_roster(peers::roster(
+            1,
+            &[(1, true), (2, true), (3, true)],
+            &[1, 2, 3],
+        ))
+        .await
+        .unwrap();
+        node.files_ready().await.unwrap();
+        let mut channel = [1; 32];
+        channel[0] = AUDIENCE_TAG_CHANNEL;
+        (node, AudienceId::from_bytes(channel))
+    }
+
+    #[tokio::test]
+    async fn a_large_file_shows_its_prefix_on_restart_even_while_the_dial_waits() {
+        use link_io::{IoFuture, Socket, Transport};
+        use tokio::sync::Notify;
+
+        struct Silent(Notify);
+        impl Transport for Silent {
+            fn dial(
+                &self,
+                _: lalia_proto::link::Handle,
+                _: Vec<iroh::TransportAddr>,
+            ) -> IoFuture<'_, Arc<dyn Socket>> {
+                unreachable!()
+            }
+
+            fn files(&self, _: DeviceId) -> IoFuture<'_, Connection> {
+                self.0.notify_one();
+                Box::pin(std::future::pending())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (node, chat) = members(dir.path()).await;
+        let db = dir.path().join("other.db");
+        let open = || {
+            Files::new(
+                Some(&db),
+                peers::device(1),
+                node.files.exchange().access().clone(),
+            )
+        };
+        // The store has the file, but only the first half has come through this chat.
+        let size = 20 << 20;
+        let hash = {
+            let files = open();
+            let store = files.store().await.unwrap();
+            let tag = store
+                .blobs()
+                .add_bytes(vec![7; size])
+                .temp_tag()
+                .await
+                .unwrap();
+            let hash = BlobHash::from_bytes(*tag.hash().as_bytes());
+            drop(tag);
+            store.sync_db().await.unwrap();
+            files.close_store().await;
+            hash
+        };
+        let size = u64::try_from(size).unwrap();
+        let files = open();
+        let fetch = {
+            let file = FileId { chat, hash };
+            let mut exchange = files.exchange();
+            exchange.set_wanted(vec![(file, size, Turn::First)]);
+            let link = exchange.link_up(peers::device(2));
+            assert!(exchange.note(link, Note::Answer(file, true)));
+            exchange.next_fetch(|_| false).unwrap()
+        };
+        let silent = Silent(Notify::new());
+        tokio::select! {
+            _ = files.dial_and_load(&silent, fetch, size / 2) => panic!("the dial ended"),
+            () = silent.0.notified() => assert_eq!(files.reached(fetch), size / 2),
+        }
+        files.close_store().await;
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_late_dial_never_notes_the_writers_bytes_or_clears_a_store_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let (node, chat) = members(dir.path()).await;
+        for saved in [false, true] {
+            let hash = BlobHash::from_bytes([u8::from(saved); 32]);
+            let file = FileId { chat, hash };
+            // Keep the driver out of this exchange. A note would still
+            // reach the real database of the node.
+            let files = Files::new(
+                None,
+                peers::device(1),
+                node.files.exchange().access().clone(),
+            );
+            let (slow, fast) = {
+                let mut exchange = files.exchange();
+                exchange.set_wanted(vec![(file, 30_000, Turn::First)]);
+                for peer in [2, 3] {
+                    let link = exchange.link_up(peers::device(peer));
+                    assert!(exchange.note(link, Note::Answer(file, true)));
+                }
+                let slow = exchange.next_fetch(|_| false).unwrap();
+                let fast = exchange.next_fetch(|_| false).unwrap();
+                assert!(exchange.proved(fast));
+                (slow, fast)
+            };
+            files.come_through(fast, pieces(&(0..PIECE)), false);
+            let weak = Arc::downgrade(&node);
+            if saved {
+                files.exchange().saves(fast.link.peer);
+                files.note_end(&weak, fast, Outcome::Done).await;
+                files.exchange().finished(fast.link.peer, Outcome::Done);
+            }
+            locked(&files.view).faults.store = Some("no disk".into());
+            files.note_end(&weak, slow, Outcome::Cancelled).await;
+            files
+                .exchange()
+                .finished(slow.link.peer, Outcome::Cancelled);
+            assert_eq!(files.reached(fast), if saved { 0 } else { PIECE });
+            assert_eq!(locked(&files.view).faults.store.as_deref(), Some("no disk"));
+            assert_eq!(
+                node.input(move |s| s.store.file_reached(chat, hash))
+                    .await
+                    .unwrap(),
+                0
+            );
+        }
+        node.shutdown().await.unwrap();
     }
 }

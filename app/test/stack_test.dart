@@ -814,6 +814,32 @@ void main() {
     variant: desktop,
   );
 
+  testWidgets('mouse buttons follow visits in just the active pane', (
+    tester,
+  ) async {
+    final store = await strip(tester);
+    await focusItem(tester, store, '#design');
+    store.dispatch(const SelectChat('#general'));
+    await tester.pumpAndSettle();
+    expect(shown(tester), ['#dev', '#general']);
+    for (final (buttons, chat) in [
+      (kBackMouseButton, '#design'),
+      (kBackMouseButton, '#design'),
+      (kForwardMouseButton | kPrimaryButton, '#design'),
+      (kForwardMouseButton, '#general'),
+      (kForwardMouseButton, '#general'),
+    ]) {
+      await tester.tapAt(
+        const Offset(10, 10),
+        kind: PointerDeviceKind.mouse,
+        buttons: buttons,
+      );
+      await tester.pumpAndSettle();
+      expect(typingIn(tester), [chat]);
+      expect(shown(tester), ['#dev', chat]);
+    }
+  });
+
   testWidgets('Alt+Left and Alt+Right move the keyboard to the neighbouring '
       'column, and the strip scrolls only to show it', (tester) async {
     final store = await strip(tester);

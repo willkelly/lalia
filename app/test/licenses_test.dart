@@ -174,8 +174,32 @@ void main() {
 
     await tabTo(byId('settings'));
     await key(LogicalKeyboardKey.enter);
+    final version = File('pubspec.yaml')
+        .readAsLinesSync()
+        .singleWhere((line) => line.startsWith('version: '))
+        .substring('version: '.length)
+        .split('+')
+        .first;
+    void showsVersion() {
+      final labels = tester
+          .widgetList<SelectableText>(
+            find.descendant(
+              of: find.byType(AppVersion),
+              matching: find.byType(SelectableText),
+            ),
+          )
+          .map((text) => text.data);
+      const build = String.fromEnvironment('LALIA_BUILD');
+      expect(labels, [
+        'Lalia $version',
+        if (build.isNotEmpty) 'built from $build',
+      ]);
+    }
+
+    showsVersion();
     await tabTo(byId('licenses'));
     await key(LogicalKeyboardKey.enter);
+    showsVersion();
     expect(
       find.textContaining('Copyright (C) 2026 Will Kelly'),
       findsOneWidget,

@@ -107,6 +107,8 @@ pub struct Share {
     pub stream: u64,
     /// None while the person still picks a source.
     pub size: Option<(u32, u32)>,
+    /// Admitted viewers, including those between paths. Only the Links
+    /// in `Wanted::pictures` receive pictures and app sound.
     pub viewers: BTreeSet<DeviceId>,
     pub sound: Option<ShareSound>,
     pub offer: SoundOffer,
@@ -664,8 +666,13 @@ impl Live {
                 .filter(|_| share.size.is_some())
                 .filter(|(_, here)| here.watching == Some((self.local, share.stream)))
                 .filter(|&(&d, _)| {
-                    let path = self.best(d).map(|(_, path)| path);
-                    path.and_then(|p| self.quality(p)).is_some()
+                    // iroh can momentarily select no path on any Link
+                    // during a handover. Keep the place, not the traffic.
+                    match self.path(d) {
+                        Some(Path::Unknown) => share.viewers.contains(&d),
+                        Some(path) => self.quality(path).is_some(),
+                        None => false,
+                    }
                 })
                 .map(|(&d, _)| d)
                 .collect();

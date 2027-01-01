@@ -8631,13 +8631,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MyShareDto dco_decode_my_share_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
     return MyShareDto(
       picking: dco_decode_bool(arr[0]),
       viewers: dco_decode_list_String(arr[1]),
-      sound: dco_decode_opt_box_autoadd_my_sound_dto(arr[2]),
-      window: dco_decode_opt_box_autoadd_shared_window_dto(arr[3]),
+      relayLimited: dco_decode_bool(arr[2]),
+      sound: dco_decode_opt_box_autoadd_my_sound_dto(arr[3]),
+      window: dco_decode_opt_box_autoadd_shared_window_dto(arr[4]),
     );
   }
 
@@ -13017,11 +13018,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_picking = sse_decode_bool(deserializer);
     var var_viewers = sse_decode_list_String(deserializer);
+    var var_relayLimited = sse_decode_bool(deserializer);
     var var_sound = sse_decode_opt_box_autoadd_my_sound_dto(deserializer);
     var var_window = sse_decode_opt_box_autoadd_shared_window_dto(deserializer);
     return MyShareDto(
       picking: var_picking,
       viewers: var_viewers,
+      relayLimited: var_relayLimited,
       sound: var_sound,
       window: var_window,
     );
@@ -17550,6 +17553,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bool(self.picking, serializer);
     sse_encode_list_String(self.viewers, serializer);
+    sse_encode_bool(self.relayLimited, serializer);
     sse_encode_opt_box_autoadd_my_sound_dto(self.sound, serializer);
     sse_encode_opt_box_autoadd_shared_window_dto(self.window, serializer);
   }

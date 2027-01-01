@@ -106,11 +106,11 @@ class FolderScreen extends StatelessWidget {
   Widget breadcrumbs(BuildContext context) {
     final look = Look.of(context);
     final share = dialog.target!;
-    final ancestors = <FolderDialog>[];
-    for (var up = dialog.parent; up != null; up = up.parent) {
+    final ancestors = <FolderPlace>[];
+    for (var up = dialog.place.parent; up != null; up = up.parent) {
       ancestors.add(up);
     }
-    String name(FolderDialog d) => _isolate(
+    String name(FolderPlace d) => _isolate(
       d.prefix.isEmpty
           ? share.name ?? 'Shared folder'
           : d.prefix.split('/').last,
@@ -136,7 +136,7 @@ class FolderScreen extends StatelessWidget {
           Text('/  ', style: look.detail),
           Semantics(
             header: true,
-            child: Text(name(dialog), style: look.heading),
+            child: Text(name(dialog.place), style: look.heading),
           ),
         ],
       ),
@@ -938,8 +938,8 @@ class FolderScreen extends StatelessWidget {
     List<Widget> notices,
   ) {
     final remote = share.sender != state.core.localEndpoint;
-    final size = dialog.directory?.size ?? share.bytes;
-    final count = dialog.directory?.count ?? share.count;
+    final size = dialog.place.directory?.size ?? share.bytes;
+    final count = dialog.place.directory?.count ?? share.count;
     FolderBrowse browse(String prefix, [int offset = 0]) =>
         FolderBrowse(share.sender, share.revision, offset, prefix: prefix);
     final canDownload =

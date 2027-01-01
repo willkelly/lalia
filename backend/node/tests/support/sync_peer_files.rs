@@ -108,6 +108,8 @@ struct Click {
     content: (BlobHash, u64),
     /// With the folder, if the file must be saved.
     folder: Option<String>,
+    /// A new click after Cancel can get the bytes through another chat.
+    after_cancel: bool,
 }
 
 /// What the person at one device has clicked on, and has sent.
@@ -117,7 +119,7 @@ pub struct Asked {
     /// Played once. That alone keeps a file wanted only while the film is open,
     /// and what had come by then stays.
     played: BTreeSet<FileKey>,
-    /// What is here stays when nobody wants it any more.
+    /// Cancel while the bytes were not here can remove the row.
     cancelled: BTreeSet<FileKey>,
     sent: BTreeSet<Key>,
     /// Sent before the store lost its files.
@@ -186,11 +188,25 @@ impl Asked {
     }
 
     /// A further click must not undo a save of the same file.
-    pub fn want(&mut self, key: FileKey, content: (BlobHash, u64), folder: Option<String>) {
+    fn want(
+        &mut self,
+        key: FileKey,
+        content: (BlobHash, u64),
+        folder: Option<String>,
+        after_cancel: bool,
+    ) {
         let wanted = self.wanted.get_mut();
         let old = wanted.remove(&key).filter(|old| old.content == content);
+        let after_cancel = after_cancel || old.as_ref().is_some_and(|c| c.after_cancel);
         let folder = folder.or_else(|| old.and_then(|old| old.folder));
-        wanted.insert(key, Click { content, folder });
+        wanted.insert(
+            key,
+            Click {
+                content,
+                folder,
+                after_cancel,
+            },
+        );
     }
 
     pub fn play(&mut self, key: &FileKey) {
@@ -486,6 +502,17 @@ impl Ways {
     /// last check, and what a start of it can have found in the store.
     fn check(&mut self, seed: u8, neighbours: &[u8], rows: &[FileRow]) {
         self.note_unnamed(seed, rows);
+        // The last bytes can come just before the message that asked for them
+        // is deleted. Then no row says any more through which chat they came.
+        let can_have_come = |way: &(u8, AudienceId, BlobHash), givers: &BTreeSet<u8>| {
+            let mut of = rows.iter().map(|r| (seed, r.key.chat, r.file.hash));
+            let gives = |&d: &u8| self.could.contains(&(d, way.1, way.2));
+            way.0 == seed
+                && of.all(|w| w != *way)
+                && (!givers.is_empty() || neighbours.iter().any(gives))
+        };
+        let ended = self.coming.iter().filter(|(w, by)| can_have_come(w, by));
+        let ended: Vec<_> = ended.map(|(way, _)| *way).collect();
         self.coming.retain(|way, _| {
             let mut of = rows.iter().map(|r| (seed, r.key.chat, r.file.hash));
             way.0 != seed || of.any(|w| w == *way)
@@ -548,7 +575,10 @@ impl Ways {
                     let why = (came, chosen, found);
                     self.only_chosen += usize::from(why == (false, true, false));
                     self.no_way += usize::from(why == (false, false, true));
-                    let explained = came || chosen || found;
+                    let ended = ended.iter().find(|w| w.2 == hash);
+                    let ended = ended.filter(|_| why == (false, false, false));
+                    self.known.extend(ended);
+                    let explained = came || chosen || found || ended.is_some();
                     assert!(explained, "no other way led to {seed}: {row:?}");
                 }
                 Bytes::Gone => {
@@ -865,7 +895,11 @@ pub fn check(
         for (part, file) in files.iter().enumerate() {
             let key = key(item, part);
             let row = row(&key);
-            let comes_back = asked.comes_back(item, file.blob_hash);
+            // Cancel ends the wait of this part of the returning message.
+            // A later click asks anew, possibly for bytes from another chat.
+            let cancelled = asked.cancelled.contains(&key);
+            let comes_back = !cancelled && asked.comes_back(item, file.blob_hash);
+            let again = wanted.get(&key).is_some_and(|c| c.after_cancel);
             let let_go = asked.let_go.contains(&file.blob_hash);
             let unproven =
                 let_go && row.is_some_and(|r| r.bytes == Bytes::Gone && missing_checks(peer, r));
@@ -873,11 +907,15 @@ pub fn check(
             let by_edit = (item.clone(), file.blob_hash);
             if asked.sent.contains(item) && !asked.brought_later.contains(&by_edit) {
                 let bytes = row.map(|row| row.bytes);
+                // An older copy can want a file it had let go. The person
+                // can then cancel that wait, even on their own message.
+                let stopped = bytes.is_none() && let_go && cancelled;
                 let wanted = bytes == Some(Bytes::Wanted) && let_go;
                 let moved = asked.moved.contains(&file.blob_hash)
                     && matches!(bytes, Some(Bytes::Gone | Bytes::Wanted));
                 assert!(
-                    wanted
+                    stopped
+                        || wanted
                         || moved
                         || unproven
                         || matches!(bytes, Some(Bytes::Here | Bytes::Barred)),
@@ -892,7 +930,7 @@ pub fn check(
                 let excused = asked.limited || asked.tight;
                 let is_right = match bytes {
                     Some(Bytes::Here) => true,
-                    Some(Bytes::Local) => !own,
+                    Some(Bytes::Local) => !own || again,
                     _ => !own && excused,
                 };
                 seen[3] += usize::from(!own && !excused);
@@ -902,14 +940,14 @@ pub fn check(
             // here for any use, it is not wanted: see above.
             if comes_back && ready(item.0) && reads(item.0) {
                 let bytes = row.map(|row| row.bytes);
-                let stopped = bytes.is_none() && asked.cancelled.contains(&key);
                 // Whoever has saved a copy needs no other after a loss.
                 let lost = on_disk(file.blob_hash).lost;
                 let moved = asked.moved.contains(&file.blob_hash);
                 let copied = bytes == Some(Bytes::Gone) && (lost || moved);
+                let local = again && bytes == Some(Bytes::Local);
                 assert!(
-                    stopped
-                        || copied
+                    copied
+                        || local
                         || unproven
                         || matches!(bytes, Some(Bytes::Here | Bytes::Wanted)),
                     "came back: {key:?} is {bytes:?}, lost {lost}"
@@ -1294,10 +1332,12 @@ impl History {
         self.files_rest().await;
         let (now, due) = (now(), self.peers[i].node.files_due());
         let waits = now.as_ref().is_some_and(|(_, state)| *state == fault) && due.is_some();
-        // The fault was drawn once, so one more try brings the file.
-        let came = now
-            .as_ref()
-            .is_some_and(|(row, _)| row.bytes == Bytes::Here);
+        // A reload already under way can find the whole file in the store
+        // after the note for this chat failed. Stored and Local together
+        // mean another chat reached the end, and this one did not.
+        let came = now.as_ref().is_some_and(|(row, _)| {
+            row.bytes == Bytes::Here || row.bytes == Bytes::Local && row.stored && !row.given
+        });
         let missed = self.peers[i].node.missed_file_refusal();
         let proofs = self.peers[i].node.file_proofs();
         assert!(
@@ -1642,7 +1682,8 @@ impl History {
         let hash = file.blob_hash;
         self.features.ways.get_mut().had(p.node.device_id(), hash);
         let asked = self.features.files.entry(p.seed).or_default();
-        asked.want(key, (hash, file.size), folder);
+        let again = asked.cancelled.remove(&key);
+        asked.want(key, (hash, file.size), folder, again);
     }
 
     pub(super) async fn cancel_file(&mut self, i: usize, key: FileKey) {
@@ -1658,12 +1699,19 @@ impl History {
             self.features.films.cancelled(p.seed, &key);
         }
         let asked = self.features.files.entry(p.seed).or_default();
-        asked.wanted.get_mut().remove(&key);
-        asked.cancelled.insert(key);
+        if was_here {
+            // Cancel stops a save, but the click still explains the bytes.
+            if let Some(click) = asked.wanted.get_mut().get_mut(&key) {
+                click.folder = None;
+            }
+        } else {
+            asked.wanted.get_mut().remove(&key);
+            asked.cancelled.insert(key);
+        }
         // It can have been saved before the click.
         for row in p.node.file_table().unwrap() {
             if let (Save::Done { folder, .. }, true) = (row.save, row.bytes != Bytes::Wanted) {
-                asked.want(row.key, (row.file.hash, row.file.size), Some(folder));
+                asked.want(row.key, (row.file.hash, row.file.size), Some(folder), false);
             }
         }
     }
@@ -1896,7 +1944,12 @@ impl History {
         let failed = |state: &FileState| {
             matches!(
                 state,
-                FileState::StoreFault(_) | FileState::CannotSave(_) | FileState::Unreadable
+                // Saving at rest: the store refused something, and its timer
+                // comes first.
+                FileState::StoreFault(_)
+                    | FileState::CannotSave(_)
+                    | FileState::Unreadable
+                    | FileState::Saving
             )
         };
         let files = p.node.files(&ROOMS.map(Room::a));

@@ -87,6 +87,7 @@ async fn picked_choices_follow_the_selection_and_fail_only_their_own_number() {
     let (tx, mut desktop) = mpsc::unbounded_channel();
     let time = Arc::new(Time::default());
     let setup = Setup {
+        relays: None,
         local,
         clock: Arc::new(crate::SystemClock),
         deadlines: time.clone(),

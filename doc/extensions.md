@@ -68,10 +68,11 @@ machine.
 
 ### Commands
 
-* **`lalia-kit new NAME [--directory | --calendar]`** — creates a Cargo project
+* **`lalia-kit new NAME [--directory | --calendar | --dice]`** — creates a Cargo project
   in `NAME/` with the locked `lalia-pane` guest library, `src/lib.rs`,
   `src/tests.rs`, `pane.json`, `.gitignore` (`/target/`, `/*.lalia`), and (for
-  shared-record panes) `model.json`. Package names must be 1–32 lowercase
+  shared-record panes) `model.json`. [Dice](#roll-dice) adds `src/dice.rs`
+  and `cases.json`. Package names must be 1–32 lowercase
   ASCII letters, digits, or hyphens, starting with a letter.
 * **`lalia-kit build --key PATH`** — compiles release Rust (`--offline
   --locked`) for `wasm32-unknown-unknown` with an 8 MiB linear memory cap
@@ -83,7 +84,8 @@ machine.
   SHA-256. A failed build leaves any previous `.lalia` file intact.
 * **`lalia-kit test FILE.lalia`** — verifies that exact signed file against
   `pane.json` (no private key needed) and exercises it in the real confined
-  worker. For shared-record panes it checks `model.json`, splits generated
+  worker. For commands it checks `cases.json` with fixed inputs and no posting.
+  For shared-record panes it checks `model.json`, splits generated
   histories between offline writers, checks reunion, restart, growth bounds,
   and a fresh reader on loopback, and reports the digest, seed, covered kinds,
   first difference, and a minimized replay if anything fails.
@@ -363,12 +365,55 @@ an empty `reduce`, and empty local state.
   with `Effect::Random(size, maximum)` (`1..=1024` random bytes, `1..=1031`
   maximum joined answer bytes). If the user granted randomness, Lalia calls
   `draw` once more with that random block and enforces the `maximum` byte bound
-  on the reply.
+  on the reply. For a command requesting `random`, an answer on the first
+  call stays private even with posting enabled. Use it for help and errors.
 * **Posting (`post`):** without `post` granted, only the submitting person sees
   the answer privately (with an option to copy it into the composer). With
-  `post` granted, submitting `/<word>` posts the joined lines once in that
+  `post` granted, a completed command posts the joined lines once in that
   channel labelled with the extension's name and publisher (without triggering
   `@mentions`).
+
+### Roll dice
+
+After [building the tools](#build-the-tools) from this checkout, start in
+an empty directory. Keep the publisher key outside the generated project.
+
+```sh
+ssh-keygen -t ed25519 -f publisher
+lalia-kit new dice --dice
+cd dice
+cargo test --locked --workspace
+lalia-kit build --key ../publisher
+lalia-kit test dice.lalia
+```
+
+[Install `dice.lalia`](#give-it-to-your-friends) in a channel. Allow the
+submitted argument and **Use random numbers**. Untick **May post the answer
+as my message** to try it privately. Submit `/roll 4d6kh3 + 2` there. With
+posting enabled, everyone can read a result like this without installing Dice:
+
+> Dice 1: 4d6kh3 + 2 → 6 (2) 5 4 → 17
+
+`kh3` keeps the highest three. Parentheses mark discards; earlier dice win
+ties. Try `/roll 2d20kl1` to keep the lower die, or `/roll 2d6 - d4 + 3 fire`.
+`d4` means `1d4`. Dice accepts `2D20KL1` too, prints the notation in
+lowercase and preserves the label. Semicolons separate groups of faces in
+request order.
+Use 1–200 dice in total, 2–1,000 sides per die, and optionally one final
+word as a label. Dice rejects overflow and rolls that might exceed 1,024
+UTF-8 bytes before asking for randomness.
+
+`src/dice.rs` uses rejection sampling on the random block supplied by Lalia.
+Friends can check the arithmetic from the faces shown. The roll happens on
+the device of the person who types it, so the package label cannot prove
+the roll was fair.
+
+For your own command, edit `pane.json`, `src/lib.rs` and `cases.json`.
+Each case gives the literal `argument`, expected `title` and `answer`
+(join multiple lines with `\n`). Include `random` as a hex prefix, padded
+with zero bytes to the requested size, only if you expect a second call.
+For example, `"0500010004000300"` supplies the four little-endian words
+5, 1, 4 and 3 for the example above. Cases stay outside the signed package.
 
 ### Manual packaging outside `lalia-kit`
 
@@ -439,6 +484,7 @@ lalia-kit test dates.lalia
 | Wasm component size | ≤ 1 MiB (zero imports) |
 | Guest linear memory | ≤ 8 MiB (`--max-memory=8388608`) |
 | Turn time (including IPC) | 50 ms, one outstanding call |
+| `beside` filter | Stops after 3 consecutive timeouts or 8 in the last 64 completed questions |
 | Startup handshake | 5 seconds |
 | Request / reply CBOR | ≤ 512 KiB request, ≤ 64 KiB reply (definite-length CBOR) |
 | Drawing tree | ≤ 8 columns, ≤ 64 rows, ≤ 256 leaves, ≤ 8 leaves/row; text ≤ 1,024 B |

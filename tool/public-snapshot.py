@@ -57,6 +57,8 @@ LEFT_OUT = {
 DOCUMENTS = set("""
     README.md app/README.md app/fonts/README.md app/macos/FilmChecks/README.md app/ios/Runner/Assets.xcassets/LaunchImage.imageset/README.md
     app/tool/toolchain/README.md backend/release/vectors/README.md backend/vendor/moq-video/LALIA.md
+    backend/vendor/iroh/LALIA.md backend/vendor/iroh/README.md backend/vendor/iroh/DEVELOPMENT.md
+    backend/vendor/iroh/docs/local_relays.md backend/vendor/iroh/docs/relays.md
     backend/vendor/moq-video/README.md backend/vendor/netwatch/LALIA.md
     backend/vendor/netwatch/README.md backend/vendor/noq-proto/LALIA.md bridge/README.md
     cloudflare/README.md deploy/discord/README.md deploy/discord/home/README.md deploy/dns/README.md
@@ -78,6 +80,7 @@ DOCUMENTS = set("""
 NOTICES = re.compile(r"(tool|cloudflare)/notice-supplements/|LICENSE")
 # Files that are not text. Every kind here is looked at by a person first.
 BINARY = re.compile(r"app/(android|ios|macos|web|windows)/.*\.(png|ico|jar)|app/fonts/[A-Za-z-]+\.ttf"
+                    r"|app/linux/icon-(32|512)\.png"
                     r"|backend/node/tests/fixtures/[a-z-]+\.sqlite3|app/sounds/message\.wav"
                     r"|tool/parts/player/films/(H264|HEVC|HEVC10|MPEG4)-[A-Z0-9]+\.(mp4|mkv|avi)"
                     r"|backend/pictures/tests/camera/written/(progressive|restarts)\.jpg"
@@ -91,13 +94,14 @@ EXAMPLE_FOLDERS = {"a", "x", "me", "you", "alice", "anna", "ada", "Ada",
                    "/media/Calibre", "/media/Movies", "/media/TV", "/media/My",
                    "/media/backup", "/media/Backup", "/media/keys", "/mnt/big", "/mnt/disk", "/mnt/films",
                    "/mnt/gone", "/mnt/other"}
-# Made-up IDs, and the edges of what a number can hold.
+# Made-up IDs, the edges of what a number can hold, and iroh's public chat badge.
 EXAMPLE_IDS = set("""123456789012345678 223456789012345678 323456789012345678 423456789012345678
+    9223372036854775802 9223372036854775803 1161119546170687619
     523456789012345678 623456789012345678 987654321098765432 9007199254740993 9223372036854775807 9223372036854775808
     9223372036249975808 9223372032016375808 9223372036854775806 18446744073709551615 18446744073709551616""".split())
 # Made-up keys for the tests, and the addresses of authors of parts.
 TEST_KEYS = {"app/test/discord_channels_test.dart", "app/test/trust_roots_test.dart", "doc/vectors/general-seal.json"}
-CREDITS = {"john@whatisaph.one", "kixelated@gmail.com"}
+CREDITS = {"john@whatisaph.one", "kixelated@gmail.com", "me@dignifiedquire.com"}
 
 SECRET = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----\s*\w|\bgh[pousr]_\w{30}|\bgithub_pat_\w{20}"
                     r"|\bAKIA[0-9A-Z]{16}\b|\bxox[abpr]-\w{10}|\bsk-[\w-]{30}|AGE-SECRET-KEY-1\w{20}"

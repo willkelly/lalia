@@ -1,4 +1,6 @@
-# Bundled fonts
+# Bundled fonts and app icon
+
+The bird in the desktop app icon was generated with Google AI.
 
 Public builds use these files on every platform. A
 Flutter web build otherwise fetches Roboto from Google's font server when

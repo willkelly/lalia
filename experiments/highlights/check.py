@@ -124,7 +124,7 @@ def main():
         subprocess.run(["cargo", "test", *locked, "--manifest-path", template, "--workspace"],
                        cwd=root, check=True)
         # As in `new`, keep the same locked library and ABI.
-        for example in ("directory", "calendar"):
+        for example in ("directory", "calendar", "dice"):
             with tempfile.TemporaryDirectory() as folder:
                 project = Path(folder) / example
                 shutil.copytree(template.parent, project, ignore=shutil.ignore_patterns("target"))
@@ -132,6 +132,8 @@ def main():
                     shutil.copy(manifest.parent / "kit" / example / name, project / "src")
                 if example == "calendar":
                     shutil.copy(root / "backend/proto/src/wire/value.rs", project / "src")
+                if example == "dice":
+                    shutil.copy(manifest.parent / "kit/dice/dice.rs", project / "src")
                 subprocess.run(["cargo", "test", *locked, "--lib", "-p", "pane"],
                                cwd=project, check=True)
         subprocess.run(["cargo", "build", *worker, "--example", "streams",

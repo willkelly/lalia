@@ -62,6 +62,7 @@ pub(super) struct Screens {
     said: mpsc::UnboundedSender<FromScreen>,
     share: Option<(u64, Share<Handle>)>,
     picks: Option<watch::Receiver<Option<PickedApp>>>,
+    limited: Option<watch::Receiver<bool>>,
     watch: Option<(Stream, Watch)>,
     watched: Watched,
 }
@@ -77,6 +78,7 @@ impl Screens {
             said,
             share: None,
             picks: None,
+            limited: None,
             watch: None,
             watched,
         };
@@ -87,15 +89,25 @@ impl Screens {
         self.share.as_ref()?.1.picked_sound()
     }
 
-    /// A new owner, retirement or audio failure. Read the latest state in
+    pub fn relay_limited(&self) -> bool {
+        self.limited.as_ref().is_some_and(|status| *status.borrow())
+    }
+
+    /// A new encoder, owner, retirement or audio failure. Read the latest state in
     /// settle, also on the first picture if an offer preceded it.
     pub async fn changed(&mut self) {
-        if let Some(picks) = &mut self.picks
-            && picks.changed().await.is_ok()
-        {
-            return;
+        async fn changed<T>(source: &mut Option<watch::Receiver<T>>) {
+            if let Some(rx) = source
+                && rx.changed().await.is_ok()
+            {
+                return;
+            }
+            std::future::pending().await
         }
-        std::future::pending().await
+        tokio::select! {
+            () = changed(&mut self.picks) => {}
+            () = changed(&mut self.limited) => {}
+        }
     }
 
     /// `path` finds the one of a Link.
@@ -114,6 +126,7 @@ impl Screens {
                 (stream, share)
             });
             self.picks = self.picker().map(|picker| picker.subscribe());
+            self.limited = self.share.as_ref().map(|(_, share)| share.relay_limited());
         }
         if let Some((_, share)) = &self.share {
             let lane = |&link| Some((link, Arc::new(path(link)?) as Arc<dyn Lane>));

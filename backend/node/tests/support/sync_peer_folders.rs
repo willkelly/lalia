@@ -208,12 +208,28 @@ impl Taken {
         })
     }
 
+    fn wants_newer(&self, path: &str) -> bool {
+        self.follows(path) || self.uses.get(path).is_some_and(|of| !of.saved)
+    }
+
+    /// A pending choice follows its path too. An intervening version
+    /// could have been saved before this click replaced the choice.
+    fn replace_use(&mut self, path: String, of: Use, lists: &[Files]) {
+        if self.wants_newer(&path) {
+            let since = lists.iter().skip(self.from);
+            let come = since.filter_map(|list| list.get(&path)?.1);
+            self.maybe.extend(come);
+        }
+        self.drop_use(&path);
+        self.uses.insert(path, of);
+    }
+
     /// Nobody shares it any more, and what was wanted can have come just before
     /// that, in the content of any list since the last look. A click on an older
     /// list takes the newer content by itself.
     fn end(&mut self, lists: &[Files]) {
         for (path, (_, hash)) in lists.iter().flatten() {
-            if self.follows(path) || self.uses.get(path).is_some_and(|of| !of.saved) {
+            if self.wants_newer(path) {
                 self.maybe.extend(hash);
             }
         }
@@ -394,7 +410,7 @@ fn what_was_clicked_can_come_in_a_newer_content() {
             ..clicked.clone()
         };
         let mut taken = Taken {
-            uses: BTreeMap::from([("a".to_owned(), of)]),
+            uses: BTreeMap::from([("a".to_owned(), of.clone())]),
             ..Taken::default()
         };
         let same = taken.at_click(&ticks, [&ready; 2], &[Already, Changed]);
@@ -406,6 +422,20 @@ fn what_was_clicked_can_come_in_a_newer_content() {
         let come = if saved { 1..=1 } else { 1..=2 };
         let come = come.map(|content| [content; 32]);
         assert_eq!(taken.maybe, come.collect());
+
+        // The second click sees 3. Only an unsaved choice could have
+        // picked up 2. Version 0 predates the check, and b was never chosen.
+        taken.maybe.clear();
+        taken.from = 1;
+        taken.uses.insert("a".into(), of);
+        let new = Use {
+            hash: [3; 32],
+            ..clicked.clone()
+        };
+        taken.replace_use("a".into(), new, &[list(0), list(1), list(2), list(3)]);
+        let come = if saved { 1..=1 } else { 1..=3 };
+        assert_eq!(taken.maybe, come.map(|n| [n; 32]).collect());
+        assert_eq!(taken.uses["a"].hash, [3; 32]);
     }
 }
 
@@ -1241,25 +1271,14 @@ impl Live<'_> {
             if taken.uses.get(&path).is_some_and(|old| old.saved) {
                 folders.count("a newer version beside the old one");
             }
-            let taken = folders.taken(seed, s);
-            taken.drop_use(&path);
-            // It can have come by itself in between, and be saved already.
-            let come = folders.shares[s]
-                .lists
-                .iter()
-                .filter_map(|list| list.get(&path)?.1);
-            let come: Vec<_> = come.collect();
-            let taken = folders.taken(seed, s);
-            if taken.follows(&path) {
-                taken.maybe.extend(come);
-            }
             let of = Use {
                 size,
                 hash,
                 saved: false,
                 followed: false,
             };
-            taken.uses.insert(path, of);
+            let taken = folders.taken.get_mut(&(seed, s)).unwrap();
+            taken.replace_use(path, of, &folders.shares[s].lists);
         }
     }
 

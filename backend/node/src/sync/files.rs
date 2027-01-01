@@ -1232,8 +1232,11 @@ impl Files {
         }
         let mut started = false;
         while let Some(fetch) = {
-            let mut exchange = self.exchange();
-            exchange.next_fetch()
+            // Take the node lock first. A path change after this choice
+            // does not interrupt a transfer.
+            let Ok(state) = node.state.lock() else { return };
+            self.exchange()
+                .next_fetch(|peer| state.devices.route(peer) == Some(link_io::Route::Direct))
         } {
             self.start_fetch(node, fetch);
             started = true;
@@ -1242,7 +1245,9 @@ impl Files {
         if started {
             self.view_changed();
         }
-        self.start_saves(node);
+        // By the answer of this step. A file without room begins the next wait
+        // while the table is read, before the copies have had their turn.
+        self.start_saves(node, waits);
         // What waited was cancelled, or its message is gone.
         let left = {
             let faults = &locked(&self.view).faults;

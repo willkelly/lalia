@@ -357,6 +357,7 @@ async fn write_captured(to: &mut (impl AsyncWrite + Unpin), captured: Captured) 
         Captured::Ended => (5, 0, Bytes::new()),
         // No process has the number 0.
         Captured::Window { process } => (6, process.unwrap_or(0).into(), Bytes::new()),
+        Captured::RelayLimited(limited) => (7, u64::from(limited), Bytes::new()),
         Captured::Picture(picture) => {
             let at = u64::try_from(picture.at.as_micros()).map_err(io::Error::other)?;
             (3 + u8::from(picture.starts_group), at, picture.data)
@@ -399,6 +400,7 @@ async fn read_captured(from: &mut (impl AsyncRead + Unpin)) -> io::Result<Captur
         6 => Captured::Window {
             process: Some(half(number)?).filter(|&process| process > 0),
         },
+        7 if number <= 1 => Captured::RelayLimited(number == 1),
         _ => return Err(io::ErrorKind::InvalidData.into()),
     })
 }
@@ -408,6 +410,16 @@ mod tests {
     use super::*;
     use crate::{Capture, Codec, Desk, IoFuture, Refused, Source};
     use tokio::sync::oneshot;
+
+    #[tokio::test]
+    async fn the_capture_process_reports_a_change_of_frame_rate_limit() {
+        let (mut capture, mut app) = tokio::io::duplex(64);
+        for limited in [true, false] {
+            let change = Captured::RelayLimited(limited);
+            write_captured(&mut capture, change.clone()).await.unwrap();
+            assert_eq!(read_captured(&mut app).await.unwrap(), change);
+        }
+    }
 
     #[test]
     fn wgc_failures_give_the_person_plain_words() {

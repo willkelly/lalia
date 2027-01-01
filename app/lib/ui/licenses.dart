@@ -7,7 +7,9 @@ import 'package:flutter/services.dart';
 import '../core/english_patterns.dart' show hyphenationNotice;
 import 'theme.dart';
 
-// The commit is known in every app that others get.
+// Checked against pubspec.yaml in licenses_test.dart. Flutter sets the
+// native versions from there but does not expose them to Dart.
+const _version = '0.0.4';
 const _build = String.fromEnvironment('LALIA_BUILD');
 const _source =
     'https://github.com/willkelly/lalia${_build == '' ? '' : '/tree/$_build'}';
@@ -50,6 +52,23 @@ void registerFontLicenses() {
       }
     }
   });
+}
+
+class AppVersion extends StatelessWidget {
+  const AppVersion({super.key});
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const SelectableText('Lalia $_version'),
+      if (_build.isNotEmpty)
+        SelectableText(
+          'built from $_build',
+          style: Theme.of(context).textTheme.bodySmall,
+        ),
+    ],
+  );
 }
 
 class LicensesButton extends StatelessWidget {
@@ -142,8 +161,9 @@ class _IndexState extends State<_Index> {
         children: [
           _heading('Licenses and source'),
           const SizedBox(height: 12),
+          const AppVersion(),
           const Text(
-            'Lalia\nCopyright (C) 2026 Will Kelly\n'
+            'Copyright (C) 2026 Will Kelly\n'
             'GNU Affero General Public License, either version 3 or (at your option) any later version.\n'
             'This program comes with no warranty.',
           ),

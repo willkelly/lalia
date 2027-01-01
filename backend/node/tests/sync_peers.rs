@@ -1845,6 +1845,12 @@ impl History {
                         }
                         if settled && !blind && !self.locked(r, k) {
                             assert_eq!(saved.status, Status::Admitted);
+                            // Even identical contents can have different signatures.
+                            if self.restored.contested(r, hash) && !self.features.loses(hash) {
+                                let event = saved.event.unwrap();
+                                let winner = snap.accepted_envelope(a, row.signer, event).unwrap();
+                                assert_eq!(winner, Some(saved.raw), "{r:?} {event:?} {hash:?}");
+                            }
                         }
                         if saved.status == Status::Admitted {
                             admitted.extend(all);
@@ -2620,8 +2626,10 @@ fn commands_loss_and_restart() {
     }
     for own in evidence::side_by_side("peer-resume", 14..15, 4, first::start, disk::on_purpose) {
         let row = disk::ROWS[0].join(" ");
-        assert!(own.of(&row) > 0, "peer-resume never reached {row}");
-        seen.add_of(&own, &row);
+        for name in [row.as_str(), BOTH_FULL] {
+            assert!(own.of(name) > 0, "peer-resume never reached {name}");
+            seen.add_of(&own, name);
+        }
     }
     // The first history always goes that far. By chance only few do: it needs
     // a file, and a version that reads all that is here.

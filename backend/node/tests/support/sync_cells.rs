@@ -675,6 +675,8 @@ impl Change<'_> {
                             (false, std::cmp::Ordering::Equal) => "equalCut",
                             (false, std::cmp::Ordering::Greater) => "greaterCut",
                         }
+                    } else if new.is_none() {
+                        "nothingToCredit"
                     } else {
                         "qualifying"
                     }
