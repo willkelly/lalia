@@ -122,6 +122,9 @@ mod linux {
                 };
                 let dir = versions.join(n.to_string());
                 fs::create_dir(&dir).unwrap();
+                if windows {
+                    fs::write(dir.join("lalia-release-number"), n.to_string()).unwrap();
+                }
                 if let Some(mark) = mark {
                     fs::write(versions.join(format!("{n}.{mark}")), "").unwrap();
                 }
@@ -158,6 +161,9 @@ mod linux {
                 assert!(String::from_utf8_lossy(&result.stderr).contains("Lalia is not complete"));
             }
             fs::remove_dir_all(versions).unwrap();
+            if self.0.join("app").exists() {
+                fs::remove_dir_all(self.0.join("app")).unwrap();
+            }
             String::from_utf8(result.stdout)
                 .unwrap()
                 .lines()

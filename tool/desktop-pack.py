@@ -641,6 +641,8 @@ def check_windows_start(app, number):
         refuse("the Windows starter needs the runner's icon and version")
     folder = app / "versions"
     if (not (folder / number / "lalia.exe").is_file() or
+            not (folder / number / "lalia-release-number").is_file() or
+            (folder / number / "lalia-release-number").read_bytes() != f"{number}\n".encode() or
             {p.name for p in folder.iterdir()} != {number, f"{number}.chosen"} or
             (folder / f"{number}.chosen").read_bytes()):
         refuse("expected the chosen Windows version alone")
@@ -655,6 +657,7 @@ def add_windows_start(app, version):
                     "-p", "lalia-start", "--bin", "lalia-start", "--", "-C", f"link-arg={resource}"],
                    cwd=ROOT, check=True)
     shutil.copyfile(TARGET / msvc / "release/lalia-start.exe", app / "lalia.exe")
+    (version / "lalia-release-number").write_bytes(f"{version.name}\n".encode())
     version.with_suffix(".chosen").touch()
     check_windows_start(app, version.name)
 
@@ -763,8 +766,16 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
         check_worker(extracted, system, pin)
         if system == "windows":
             check_windows_start(unpacked / "Lalia", number)
+            subprocess.run(["cargo", "test", "--locked", "--release", "-p", "lalia-start",
+                            "--bin", "lalia-start"], cwd=ROOT, check=True)
+            subprocess.run(["cargo", "test", "--locked", "--release", "-p", "lalia-release",
+                            "--lib", "windows_marks_and_receipt"], cwd=ROOT, check=True)
             subprocess.run([sys.executable, "-B", ROOT / "tool/start/windows-test.py",
                             unpacked / "Lalia/lalia.exe"], check=True)
+            moved = unpacked / "Lalia/app"
+            extracted.rename(moved)
+            check_worker(moved, system, pin)
+            moved.rename(extracted)
             check_windows_voice(extracted, ROOT / "target/libs/noise/noise", edition)
         if edition == "windows-films":
             check_player(extracted, player)

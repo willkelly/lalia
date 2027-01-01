@@ -144,7 +144,13 @@ void main() {
     expect(find.text('Load'), findsNothing);
     u.send(offered: '5');
     await tester.pump();
-    expect(find.text('Version 5 is ready to load'), findsOneWidget);
+    final sentence = find.text('Version 5 is ready to load');
+    final load = find.widgetWithText(FilledButton, 'Load');
+    expect(tester.getTopLeft(load).dx, tester.getTopLeft(sentence).dx);
+    expect(
+      tester.getTopRight(find.byType(IconButton)).dx,
+      tester.getTopRight(sentence).dx,
+    );
     expect(u.clicks, isEmpty);
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.pump();
@@ -158,7 +164,7 @@ void main() {
     for (final percent in [1, 40, 100]) {
       u.send(offered: '5', progress: percent);
       await tester.pump();
-      expect(find.text('Loading version 5, $percent %'), findsOneWidget);
+      expect(find.text('Loading version 5, $percent\u00a0%'), findsOneWidget);
       expect(find.bySemanticsLabel('Loading version 5'), findsOneWidget);
       expect(
         tester
@@ -169,7 +175,7 @@ void main() {
         percent / 100,
       );
     }
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Cancel'));
     u.send(ready: '5', busy: true, offered: '6');
     await tester.pump();
     expect(find.text('Version 5 is ready'), findsOneWidget);
@@ -178,7 +184,7 @@ void main() {
     u.send(ready: '5', offered: '6');
     await tester.pump();
     expect(u.clicks, ['load', 'cancel']);
-    await tester.tap(find.text('Restart now'));
+    await tester.tap(find.widgetWithText(FilledButton, 'Restart now'));
     expect(u.clicks, ['load', 'cancel', 'restart']);
     u.send(ready: '5', closing: true);
     await tester.pump();
@@ -224,7 +230,8 @@ void main() {
     u.send();
     await tester.pump();
     expect(find.textContaining('Last looked'), findsNothing);
-    final check = find.text('Look for a new version');
+    expect(find.textContaining('This is version'), findsNothing);
+    final check = find.widgetWithText(FilledButton, 'Look for a new version');
     await tester.tap(check);
     await tester.pump();
     expect(port.reads, 1);
@@ -246,14 +253,14 @@ void main() {
     expect(check, findsNothing);
     expect(find.textContaining('Last looked'), findsNothing);
     expect(find.text('This is version 0.0.4-trial.'), findsOneWidget);
-    expect(find.byType(TextButton), findsNothing);
+    expect(find.byType(FilledButton), findsNothing);
     expect(u.clicks, isEmpty);
   });
 
   testWidgets('a developer build offers no checks', (tester) async {
     await show(tester, both: true, developer: true);
     expect(find.text('This build has no updates.'), findsOneWidget);
-    expect(find.byType(TextButton), findsNothing);
+    expect(find.byType(FilledButton), findsNothing);
     expect(port.reads, 0);
   });
 }

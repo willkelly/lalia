@@ -726,6 +726,7 @@ class Archive(unittest.TestCase):
             version = app / "versions/4"
             version.mkdir(parents=True)
             (version / "lalia.exe").write_bytes(b"the window")
+            (version / "lalia-release-number").write_bytes(b"4\n")
             (version / "typefaces.pack").write_bytes(b"synthetic")
             version.with_suffix(".chosen").touch()
             starter = app / "lalia.exe"
@@ -743,6 +744,10 @@ class Archive(unittest.TestCase):
                 data[0x1500 + 16 + i * 8] = kind
             starter.write_bytes(data)
             packing.check_windows_start(app, "4")
+            (version / "lalia-release-number").write_bytes(b"9\n")
+            with self.assertRaisesRegex(SystemExit, "chosen"):
+                packing.check_windows_start(app, "4")
+            (version / "lalia-release-number").write_bytes(b"4\n")
             with self.assertRaisesRegex(SystemExit, "chosen"):
                 packing.check_windows_start(app, "5")
             commit, keys = "d" * 40, b"synthetic public list\n"

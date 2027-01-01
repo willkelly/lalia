@@ -490,6 +490,51 @@ void main() {
     );
   }
 
+  testWidgets(
+    'a busy clipboard leaves the draft for another paste',
+    (tester) async {
+      final core = PictureCore();
+      final store = await pumpApp(tester, core: core);
+      final world = _World(
+        tester,
+        TargetPlatform.windows,
+        store,
+        core,
+        ChooseModel(_a, at: ''),
+      );
+      core.push();
+      store.dispatch(const SelectChat(_a));
+      await tester.pumpAndSettle();
+      await world.write(_a, 'mine', 0, 4);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const path = r'C:\files\note.txt';
+      var reads = 0;
+      messenger.setMockMethodCallHandler(desktopPaths, (call) async {
+        if (call.method != 'clipboardFiles') return null;
+        if (++reads == 1) throw PlatformException(code: 'clipboard_busy');
+        return [path];
+      });
+      messenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async =>
+            call.method == 'Clipboard.getData' ? {'text': path} : null,
+      );
+      const busy = 'The clipboard is busy. Try again.';
+      await world.paste(menu: false);
+      expect(find.text(busy), findsOneWidget);
+      expect(store.state.conv(_a).draft, 'mine');
+      expect(core.asked, isEmpty);
+      expect(reads, 1);
+
+      await world.paste(menu: false);
+      expect(find.text(busy), findsNothing);
+      expect(store.state.conv(_a).draft, 'mine');
+      expect(core.asked.single.args['path'], path);
+      expect(reads, 2);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets('choosing, pasting and dropping', (tester) async {
     // The core sends by content, so it could take the copy that goes.
     var heldBackTwins = 0;

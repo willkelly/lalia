@@ -125,6 +125,7 @@ class UpdateLine extends StatelessWidget {
       bool progress = false,
     }) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 4,
       children: [
         // Progress stays visible without speaking on every chunk.
         Semantics(
@@ -133,7 +134,7 @@ class UpdateLine extends StatelessWidget {
           label: words,
           excludeSemantics: true,
           child: Text(
-            progress && percent != null ? '$words, $percent %' : words,
+            progress && percent != null ? '$words, $percent\u00a0%' : words,
             style: TextStyle(color: look.dim, fontSize: 14),
           ),
         ),
@@ -142,10 +143,15 @@ class UpdateLine extends StatelessWidget {
             child: LinearProgressIndicator(value: percent / 100),
           ),
         if (action != null)
-          Wrap(
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              TextButton(onPressed: press, child: Text(action)),
+              Flexible(
+                child: FilledButton.tonal(
+                  onPressed: press,
+                  child: Text(action, textAlign: TextAlign.center),
+                ),
+              ),
               if (canHide)
                 Hint.button(
                   'Hide update',
@@ -226,7 +232,8 @@ class UpdateSettings extends StatelessWidget {
           header: true,
           child: Text('Updates', style: text.titleMedium),
         ),
-        Text('This is version ${view?.running ?? appVersion}.'),
+        if (view == null || removed)
+          Text('This is version ${view?.running ?? appVersion}.'),
         if (!removed) ...[
           if (updatesOff case final reason?)
             Text(reason)
@@ -235,7 +242,7 @@ class UpdateSettings extends StatelessWidget {
             const VersionSetting(),
           ] else ...[
             const UpdateLine(settings: true),
-            TextButton(
+            FilledButton.tonal(
               onPressed:
                   view.looking ||
                       view.closing ||
@@ -243,7 +250,10 @@ class UpdateSettings extends StatelessWidget {
                       state?.job?.step == DeviceStep.running
                   ? null
                   : devices?.refresh,
-              child: const Text('Look for a new version'),
+              child: const Text(
+                'Look for a new version',
+                textAlign: TextAlign.center,
+              ),
             ),
             VersionSetting(
               key: ValueKey(view.failed),

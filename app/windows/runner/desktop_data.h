@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,18 +30,24 @@ struct LooseFiles {
 bool HasFiles(IDataObject* data);
 bool HasPicture(IDataObject* data);
 
-// For the clipboard trial. Never includes names or other clipboard contents.
+// Never includes names or other clipboard contents.
 struct FileReadStatus {
   const char* problem = nullptr;
   DWORD error = ERROR_SUCCESS;
-  HRESULT get_data = S_OK;
-  DWORD sequence = 0;
+  HRESULT result = S_OK;
+
+  bool busy() const { return result == CLIPBRD_E_CANT_OPEN; }
 };
 
 // The full paths of all files, or nothing. An empty list for an offered
 // CF_HDROP refuses the selection in the app, for both paste and drop.
 std::vector<std::wstring> ReadFiles(IDataObject* data,
                                     FileReadStatus* status = nullptr);
+
+// Only try text or pictures if there is no file offer and the clipboard
+// was not busy. Windows can lock it again between the question and the read.
+std::optional<std::vector<std::wstring>> ReadClipboardFiles(
+    IDataObject* data, FileReadStatus& status);
 
 // Takes hold of what |data| has that is no file: files that only exist there,
 // a PNG, or a bitmap. What the bytes are is found out by the core. A drop is

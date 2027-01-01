@@ -433,7 +433,8 @@ Future<void> pasteInComposer(
   if (!takes()) return;
   final problem = switch (found) {
     null => 'There is nothing to paste.',
-    _unreadable => 'The clipboard cannot be read.',
+    _ClipboardProblem.busy => 'The clipboard is busy. Try again.',
+    _ClipboardProblem.unreadable => 'The clipboard cannot be read.',
     _ => null,
   };
   if (problem != null) {
@@ -526,18 +527,20 @@ TextEditingValue _pasted(
 /// none of them.
 Future<Object?> _onClipboard() async {
   final files = await _clipboard('clipboardFiles');
+  // The names of the files may also be there as text. Leave the draft alone.
+  if (files == _ClipboardProblem.busy) return files;
   final selection = files is String ? desktopSelection(files) : files;
   if (selection is List<Object?>) return selection;
   try {
     final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
     if (text != null && text.isNotEmpty) return text;
   } on PlatformException {
-    return _unreadable;
+    return _ClipboardProblem.unreadable;
   }
   return await _clipboard('clipboardPicture') ?? selection;
 }
 
-const _unreadable = false;
+enum _ClipboardProblem { busy, unreadable }
 
 /// Null if the desktop has nothing of the kind, or no such question.
 Future<Object?> _clipboard(String method) async {
@@ -546,7 +549,9 @@ Future<Object?> _clipboard(String method) async {
     return await desktopPaths.invokeMethod<Object>(method);
   } on MissingPluginException {
     return null;
-  } on PlatformException {
-    return _unreadable;
+  } on PlatformException catch (error) {
+    return error.code == 'clipboard_busy'
+        ? _ClipboardProblem.busy
+        : _ClipboardProblem.unreadable;
   }
 }

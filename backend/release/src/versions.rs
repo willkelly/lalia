@@ -22,7 +22,16 @@ pub struct Versions {
     folder: PathBuf,
     /// The running one.
     own: u64,
+    #[cfg(windows)]
+    in_app: bool,
     mac: Option<Mac>,
+}
+
+#[cfg(windows)]
+fn windows_number(folder: &Path) -> Option<u64> {
+    let text = fs::read_to_string(folder.join("lalia-release-number")).ok()?;
+    let n = text.trim().parse::<u64>().ok()?;
+    (text.trim() == n.to_string()).then_some(n)
 }
 
 #[derive(Clone, Debug)]
@@ -89,10 +98,25 @@ impl Versions {
         }
         let version = program.parent()?;
         let folder = version.parent()?;
+        #[cfg(windows)]
+        if version.file_name()? == "app" && folder.join("lalia.exe").is_file() {
+            return Some(Self {
+                folder: folder.join("versions"),
+                own: windows_number(version)?,
+                in_app: true,
+                mac: None,
+            });
+        }
         let own = number(version)?;
+        #[cfg(windows)]
+        if windows_number(version) != Some(own) {
+            return None;
+        }
         (folder.file_name()? == "versions" && version.join(PROGRAM).is_file()).then(|| Self {
             folder: folder.to_owned(),
             own,
+            #[cfg(windows)]
+            in_app: false,
             mac: None,
         })
     }
@@ -108,6 +132,10 @@ impl Versions {
 
     pub fn restart(&self) -> io::Result<()> {
         let mut command = std::process::Command::new(self.starter());
+        #[cfg(windows)]
+        command
+            .current_dir(self.folder.parent().ok_or(io::ErrorKind::InvalidInput)?)
+            .env("LALIA_RESTART", std::process::id().to_string());
         if let Some(mac) = &self.mac {
             command.arg(std::process::id().to_string()).arg(&mac.place);
         }
@@ -125,6 +153,10 @@ impl Versions {
 
     pub fn is_ready(&self, version: u64) -> bool {
         let path = self.at(version, "");
+        #[cfg(windows)]
+        if windows_number(&path) != Some(version) {
+            return false;
+        }
         path.join(self.program()).is_file()
             && (self.mac.is_none() || bundle_number(&path.join("Lalia.app")) == Some(version))
     }
@@ -304,6 +336,10 @@ impl Versions {
                 self.program(),
                 self.mac.is_some(),
             )?;
+            #[cfg(windows)]
+            if windows_number(&app) != Some(version) {
+                return Err(Failed::Damaged);
+            }
             #[cfg(target_os = "macos")]
             if self.mac.is_some() {
                 let bundle = app.join("Lalia.app");
@@ -362,11 +398,27 @@ impl Versions {
             Some(mac) => lock_file(&mac.running)?,
             None => lock_file(&self.at(self.own, ""))?,
         };
+        #[cfg(windows)]
+        own.try_lock_shared()?;
+        #[cfg(not(windows))]
         own.lock_shared()?;
         let opened = self.at(self.own, ".opened").exists();
+        #[cfg(windows)]
+        if opened && self.in_app {
+            // A manual repair of this number displaced the old copy.
+            let _ = fs::remove_dir_all(self.folder.join("app.parked"));
+        }
         for entry in fs::read_dir(&self.folder)? {
             let entry = entry?;
             let path = entry.path();
+            #[cfg(windows)]
+            if path.extension().is_some_and(|e| e == "retired")
+                && number(&path.with_extension("")).is_some()
+                && entry.file_type()?.is_dir()
+            {
+                let _ = fs::remove_dir_all(&path);
+                continue;
+            }
             let part = path.extension().is_some_and(|e| e == "part");
             // Of a mark it is the number of its version.
             let version = if part {
@@ -374,13 +426,20 @@ impl Versions {
             } else {
                 number(&path)
             };
-            if version.is_none() || !entry.file_type()?.is_dir() {
+            let Some(version) = version else { continue };
+            if !entry.file_type()?.is_dir() {
                 continue;
             }
             let bundle = path.join("Lalia.app");
             let mac = !part && self.mac.is_some();
-            let actual = if mac { bundle_number(&bundle) } else { version };
-            let older = opened && actual.is_some_and(|n| n < self.own);
+            let actual = if mac {
+                bundle_number(&bundle)
+            } else {
+                Some(version)
+            };
+            // An interrupted cleanup can leave only the receipt or part
+            // of a bundle without its number. Then go by the folder.
+            let older = opened && actual.unwrap_or(version) < self.own;
             if !part && !older {
                 continue;
             }
@@ -395,18 +454,42 @@ impl Versions {
             let _bundle = if mac {
                 // The helper locks the numbered folder and the runner locks
                 // its bundle. A swap can change which version lives here.
-                let file = lock_file(&bundle)?;
-                if file.try_lock().is_err() || bundle_number(&bundle) != actual {
-                    continue;
+                match lock_file(&bundle) {
+                    Ok(file) => {
+                        if file.try_lock().is_err() || bundle_number(&bundle) != actual {
+                            continue;
+                        }
+                        Some(file)
+                    }
+                    Err(why) if why.kind() == io::ErrorKind::NotFound => None,
+                    Err(why) => return Err(why),
                 }
-                Some(file)
             } else {
                 None
             };
-            fs::remove_dir_all(&path)?;
-            if let (false, Some(version)) = (part, version)
-                && version < self.own
-            {
+            if mac && version >= self.own {
+                // Only the old bundle goes. Its folder holds our receipt.
+                fs::remove_dir_all(&bundle)?;
+                continue;
+            }
+            #[cfg(windows)]
+            if !part {
+                // Only the proved app can retire its way back. Rename
+                // before removing any files: even a copy that has yet
+                // to take its lock holds its working directory open.
+                if !self.in_app {
+                    continue;
+                }
+                let retired = path.with_extension("retired");
+                if fs::rename(&path, &retired).is_err() {
+                    continue;
+                }
+                let _ = fs::remove_dir_all(retired);
+            }
+            if !cfg!(windows) || part {
+                fs::remove_dir_all(&path)?;
+            }
+            if !part && version < self.own {
                 for mark in [".opened", ".chosen", ".failed", ".ended"] {
                     match fs::remove_file(self.at(version, mark)) {
                         Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
@@ -419,6 +502,10 @@ impl Versions {
     }
 
     fn at(&self, version: u64, rest: &str) -> PathBuf {
+        #[cfg(windows)]
+        if self.in_app && version == self.own && rest.is_empty() {
+            return self.folder.with_file_name("app");
+        }
         self.folder.join(format!("{version}{rest}"))
     }
 
@@ -624,6 +711,51 @@ pub(super) fn windows_name(name: &str) -> bool {
         })
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_marks_and_receipt_follow_the_program_from_either_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let starter = root.path().join("lalia.exe");
+    let folder = root.path().join("versions");
+    let app = root.path().join("app");
+    fs::write(&starter, "").unwrap();
+    for n in ["4", "5", "6"] {
+        let dir = folder.join(n);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(PROGRAM), "").unwrap();
+        fs::write(dir.join("lalia-release-number"), n).unwrap();
+        fs::write(dir.join(RECEIPT), n).unwrap();
+    }
+    let five = folder.join("5");
+    let old = Versions::of(&folder.join("4/lalia.exe")).unwrap();
+    old.mark_opened().unwrap();
+    let running = old.tidy().unwrap();
+    fs::write(five.join("lalia-release-number"), "4").unwrap();
+    assert!(Versions::of(&five.join(PROGRAM)).is_none());
+    fs::write(five.join("lalia-release-number"), "5").unwrap();
+    let waiting = Versions::of(&five.join(PROGRAM)).unwrap();
+    assert_eq!(waiting.starter(), starter);
+    assert_eq!(waiting.number(), 5);
+    fs::rename(five, &app).unwrap();
+    fs::create_dir(folder.join("app.parked")).unwrap();
+    let active = Versions::of(&app.join(PROGRAM)).unwrap();
+    assert_eq!(active.number(), 5);
+    assert_eq!(active.starter(), starter);
+    assert_eq!(active.receipt(5).unwrap(), b"5");
+    active.tidy().unwrap();
+    assert!(folder.join("app.parked").exists());
+    active.mark_opened().unwrap();
+    active.tidy().unwrap();
+    assert!(folder.join("4").exists());
+    assert!(!folder.join("app.parked").exists());
+    drop(running);
+    active.tidy().unwrap();
+    assert!(!folder.join("4").exists());
+    assert!(!folder.join("4.opened").exists());
+    assert!(folder.join("5.opened").exists());
+    assert!(active.is_ready(5) && active.is_ready(6));
+}
+
 #[cfg(unix)]
 #[cfg(test)]
 mod tests {
@@ -644,19 +776,39 @@ mod tests {
             running: place,
         };
         mac.probe().unwrap();
-        let versions = Versions {
+        let mut versions = Versions {
             folder,
             own: 5,
             mac: Some(mac),
         };
         let held = lock_file(&old).unwrap();
         held.lock_shared().unwrap();
+        fs::write(versions.at(5, "").join(RECEIPT), b"release 5").unwrap();
         versions.mark_opened().unwrap();
         versions.tidy().unwrap();
         assert!(old.exists());
         drop(held);
+        fs::create_dir(versions.at(4, "")).unwrap();
+        fs::write(versions.at(4, "").join(RECEIPT), b"release 4").unwrap();
         versions.tidy().unwrap();
+        assert!(!versions.at(4, "").exists());
         assert!(!old.exists());
         assert!(versions.at(5, ".opened").exists());
+        assert_eq!(versions.receipt(5).unwrap(), b"release 5");
+        // Or a stop partway through the removal, after the number went.
+        fs::create_dir_all(old.join("Contents/Resources")).unwrap();
+        fs::write(old.join("Contents/remaining"), b"part").unwrap();
+        versions.tidy().unwrap();
+        assert!(old.exists());
+        versions.own = 6;
+        versions.mark_opened().unwrap();
+        let held = lock_file(&old).unwrap();
+        held.lock_shared().unwrap();
+        versions.tidy().unwrap();
+        assert!(old.exists());
+        drop(held);
+        versions.tidy().unwrap();
+        assert!(!versions.at(5, "").exists());
+        assert!(!versions.at(5, ".opened").exists());
     }
 }

@@ -171,7 +171,11 @@ Bytes DropFiles(const std::vector<std::wstring>& paths) {
 
 void CheckBrokenLists() {
   struct Refused : Source {
+    bool busy_at_query = false;
     HRESULT result = CLIPBRD_E_CANT_OPEN;
+    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* format) override {
+      return busy_at_query ? CLIPBRD_E_CANT_OPEN : Source::QueryGetData(format);
+    }
     HRESULT STDMETHODCALLTYPE GetData(FORMATETC*, STGMEDIUM* medium) override {
       *medium = {};
       return result;
@@ -179,9 +183,17 @@ void CheckBrokenLists() {
   } refused;
   refused.memory[CF_HDROP] = DropFiles({L"C:\\a"});
   FileReadStatus status;
-  Check(HasFiles(&refused) && ReadFiles(&refused, &status).empty() &&
-            status.get_data == CLIPBRD_E_CANT_OPEN,
-        "offered files cannot be obtained", 0);
+  const auto paths = ReadClipboardFiles(&refused, status);
+  Check(paths && paths->empty() && status.busy(),
+        "clipboard busy after offering files", 0);
+  refused.busy_at_query = true;
+  Check(!ReadClipboardFiles(&refused, status) && status.busy(),
+        "clipboard busy when asked about files", 0);
+  refused.busy_at_query = false;
+  refused.result = E_FAIL;
+  const auto failed = ReadClipboardFiles(&refused, status);
+  Check(failed && failed->empty() && !status.busy() && status.result == E_FAIL,
+        "other read errors are not a busy clipboard", 0);
   refused.result = S_OK;
   Check(ReadFiles(&refused, &status).empty() && status.problem,
         "success without a file medium", 0);
@@ -260,16 +272,28 @@ struct Trial {
     return Win32(CloseClipboard(), "CloseClipboard") && ok;
   }
 
-  void CheckPaths(IDataObject* data, const char* what) const {
+  void Busy(const char* operation) const {
+    DWORD holder = 0;
+    GetWindowThreadProcessId(GetOpenClipboardWindow(), &holder);
+    printf("REFUSED: %s, clipboard busy, draw %u, "
+           "seen in process %lu (0 = unknown)\n",
+           operation, draw, holder);
+  }
+
+  void CheckPaths(IDataObject* data, const char* what,
+                  unsigned* busy = nullptr) const {
     FileReadStatus status;
-    if (ReadFiles(data, &status) == paths &&
-        status.get_data != CLIPBRD_E_CANT_OPEN) {
+    const auto got = ReadClipboardFiles(data, status);
+    if (busy && status.busy() && (!got || got->empty())) {
+      Busy(status.problem);
+      ++*busy;
       return;
     }
-    Failure(what, status.sequence);
-    printf("  %s: GetData(CF_HDROP) HRESULT=0x%08lx\n",
+    if (!status.busy() && (got ? *got == paths : paths.empty())) return;
+    Failure(what, GetClipboardSequenceNumber());
+    printf("  %s: CF_HDROP HRESULT=0x%08lx\n",
            status.problem ? status.problem : "different paths",
-           static_cast<DWORD>(status.get_data));
+           static_cast<DWORD>(status.result));
     if (status.error) printf("  GetLastError=%lu\n", status.error);
   }
 };
@@ -491,17 +515,13 @@ int main() {
       IDataObject* data = nullptr;
       const HRESULT opened = OleGetClipboard(&data);
       if (opened == CLIPBRD_E_CANT_OPEN) {
-        DWORD holder = 0;
-        GetWindowThreadProcessId(GetOpenClipboardWindow(), &holder);
-        printf("NOT CHECKED: the clipboard is open elsewhere, draw %u, "
-               "seen in process %lu (0 = unknown)\n",
-               draw, holder);
+        trial.Busy("OleGetClipboard");
         ++busy;
       } else if (opened != S_OK || !data) {
         trial.Failure("OleGetClipboard", GetClipboardSequenceNumber());
         printf("  HRESULT=0x%08lx\n", static_cast<DWORD>(opened));
       } else {
-        trial.CheckPaths(data, "paths from the clipboard");
+        trial.CheckPaths(data, "paths from the clipboard", &busy);
         // Wine never hands over a bitmap this way.
         if (!wine || has_png || !dib) {
           const auto files = ReadAll(data, 1u << 26).files;

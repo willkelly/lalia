@@ -484,7 +484,8 @@ def windows_app(app, data):
         # The window checks need the process that owns the HWND. The starter
         # has its own trial and exits at once for a proven version.
         chosen, = (folder / "versions").glob("*.chosen")
-        return chosen.with_suffix("") / app.name
+        chosen.with_suffix("").rename(folder / "app")
+        return folder / "app" / app.name
     return folder / app.name
 
 

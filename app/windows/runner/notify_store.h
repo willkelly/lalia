@@ -43,6 +43,9 @@ inline bool LaliaPath(const std::wstring& path) {
 inline std::wstring StartPath(const std::wstring& path) {
   if (!LaliaPath(path)) return path;
   const auto end = path.rfind(L'\\');
+  constexpr std::wstring_view app = L"\\app";
+  if (end >= app.size() && path.compare(end - app.size(), app.size(), app) == 0)
+    return path.substr(0, end - app.size()) + L"\\lalia.exe";
   constexpr std::wstring_view versions = L"\\versions\\";
   const auto at = path.rfind(versions, end);
   if (at == path.npos || at + versions.size() >= end) return path;

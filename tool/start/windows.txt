@@ -2,8 +2,9 @@ Lalia for Windows
 
 1. Right-click the downloaded zip file, choose "Extract All", and open the
    new folder. Do not start Lalia from inside the zip file.
-2. Start lalia.exe in the Lalia folder. Keep the versions folder beside it.
-   If you make a shortcut, point it at this lalia.exe.
+2. Start lalia.exe in the Lalia folder. Keep the versions folder and the
+   app folder that Lalia makes beside it. If you make a shortcut, point
+   it at the first lalia.exe, outside both folders.
 
 Windows will probably say "Windows protected your PC". It does so for every
 program that few people have downloaded and that carries no paid signature.
@@ -15,6 +16,11 @@ Control). Do not switch that off for Lalia. Tell the person who invited you.
 
 The first start may ask whether Lalia may use the network. Allow private
 networks. Without it Lalia still works, but more often through a relay.
+If a file is in use, Lalia can start from a different folder and Windows
+may ask again. Close all copies and start Lalia again when you are ready.
+
+To repair Lalia, close it and extract the whole zip again in the same
+place. Let Windows replace the files. Start lalia.exe as in step 2.
 
 To uninstall Lalia, remove your extensions first, then delete the folder
 you extracted. If you delete that folder with extensions installed, Windows

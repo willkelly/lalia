@@ -24,9 +24,9 @@ EncodableValue Text(const std::wstring& text) {
   return EncodableValue(bytes);
 }
 
-EncodableValue Paths(IDataObject* data) {
+EncodableValue Paths(const std::vector<std::wstring>& files) {
   EncodableList paths;
-  for (const auto& path : ReadFiles(data)) {
+  for (const auto& path : files) {
     paths.push_back(Text(path));
   }
   return EncodableValue(paths);
@@ -99,14 +99,24 @@ DesktopFiles::DesktopFiles(flutter::BinaryMessenger* messenger, HWND view)
       return;
     }
     IDataObject* data = nullptr;
-    if (OleGetClipboard(&data) != S_OK) {
-      result->Error("clipboard");
+    const HRESULT opened = OleGetClipboard(&data);
+    if (opened != S_OK) {
+      result->Error(opened == CLIPBRD_E_CANT_OPEN ? "clipboard_busy"
+                                                  : "clipboard");
       return;
     }
-    if (!(files ? HasFiles(data) : HasPicture(data))) {
+    if (files) {
+      FileReadStatus status;
+      const auto paths = ReadClipboardFiles(data, status);
+      if (status.busy()) {
+        result->Error("clipboard_busy");
+      } else if (paths) {
+        result->Success(Paths(*paths));
+      } else {
+        result->Success();
+      }
+    } else if (!HasPicture(data)) {
       result->Success();
-    } else if (files) {
-      result->Success(Paths(data));
     } else {
       // A function that can be copied cannot own it alone.
       std::shared_ptr<flutter::MethodResult<>> answer = std::move(result);
@@ -160,7 +170,7 @@ HRESULT DesktopFiles::Drop(IDataObject* data, DWORD keys, POINTL at,
                     EncodableList{EncodableValue(x), EncodableValue(y), what}));
   };
   if (HasFiles(data)) {
-    drop(Paths(data));
+    drop(Paths(ReadFiles(data)));
   } else {
     ReadLoose(data, receiver_, drop);
   }

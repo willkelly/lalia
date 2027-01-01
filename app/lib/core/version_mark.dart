@@ -46,13 +46,37 @@ class VersionMarks {
       );
     }
     final version = File(program).parent;
-    final own = int.tryParse(version.path.split(Platform.pathSeparator).last);
+    final name = version.path.split(Platform.pathSeparator).last;
+    if (Platform.isWindows &&
+        name == 'app' &&
+        File.fromUri(version.parent.uri.resolve('lalia.exe')).existsSync()) {
+      final own = _windowsNumber(version);
+      if (own == null) return null;
+      return VersionMarks._(
+        version.parent.uri.resolve('versions').toFilePath(),
+        own,
+        environment,
+      );
+    }
+    final own = int.tryParse(name);
     if (own == null ||
         version.parent.path.split(Platform.pathSeparator).last != 'versions' ||
+        Platform.isWindows && _windowsNumber(version) != own ||
         !File('${version.path}/$_program').existsSync()) {
       return null;
     }
     return VersionMarks._(version.parent.path, own, environment);
+  }
+
+  static int? _windowsNumber(Directory folder) {
+    try {
+      final file = File.fromUri(folder.uri.resolve('lalia-release-number'));
+      final text = file.readAsStringSync().trim();
+      final n = int.tryParse(text);
+      return n != null && n >= 0 && '$n' == text ? n : null;
+    } on FileSystemException {
+      return null;
+    }
   }
 
   final String _versions;
@@ -133,12 +157,16 @@ class VersionMarks {
 
   /// For the settings: the highest newer version that was put aside.
   VersionNotice? putAsideNotice() {
+    bool present(int version) =>
+        File('$_versions/$version/$_program').existsSync() ||
+        Platform.isWindows &&
+            _windowsNumber(Directory('$_versions/../app')) == version &&
+            File('$_versions/../app/$_program').existsSync();
     final failed = [
       for (final entry in Directory(_versions).listSync())
         if (entry.uri.pathSegments.last.split('.') case [final name, 'failed'])
           if (int.tryParse(name) case final version? when version > _own)
-            if (!_mark(version, 'chosen').existsSync() &&
-                File('$_versions/$version/$_program').existsSync())
+            if (!_mark(version, 'chosen').existsSync() && present(version))
               version,
     ]..sort();
     return failed.isEmpty ? null : _didNotStart(failed.last);

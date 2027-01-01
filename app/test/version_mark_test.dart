@@ -8,26 +8,42 @@ import 'package:lalia/ui/version_setting.dart';
 
 void main() {
   late Directory top;
-  final program = Platform.isWindows ? 'lalia.exe' : 'start.sh';
+  late Directory versions;
+  final program = switch (Platform.operatingSystem) {
+    'macos' => 'Lalia.app/Contents/MacOS/Lalia',
+    'windows' => 'lalia.exe',
+    _ => 'start.sh',
+  };
   final said = <String>[];
-  File file(String name) => File('${top.path}/versions/$name');
+  File file(String name) => File.fromUri(versions.uri.resolve(name));
   setUp(() {
     top = Directory.systemTemp.createTempSync('lalia-mark-');
+    versions = Directory.fromUri(top.uri.resolve('versions'));
     said.clear();
     for (final version in [7, 8]) {
       file('$version/$program').createSync(recursive: true);
+      if (Platform.isWindows) {
+        file('$version/lalia-release-number').writeAsStringSync('$version\n');
+      }
+      if (Platform.isMacOS) {
+        file('$version/Lalia.app/Contents/Resources/lalia-release-number')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('$version\n');
+      }
     }
     file('8.chosen').createSync();
   });
   tearDown(() => top.deleteSync(recursive: true));
 
-  VersionMarks seven([String? before, String? older]) => VersionMarks.of(
-    file('7/lalia-app').path,
-    {'LALIA_FAILED': ?before, 'LALIA_OLDER': ?older},
-  )!;
+  VersionMarks seven([String? before, String? older]) =>
+      VersionMarks.of(file('7/$program').path, {
+        if (Platform.isMacOS) 'LALIA_VERSIONS': versions.path,
+        'LALIA_FAILED': ?before,
+        'LALIA_OLDER': ?older,
+      })!;
 
   List<String> marks() => [
-    for (final entry in Directory('${top.path}/versions').listSync())
+    for (final entry in versions.listSync())
       if (entry is! Directory) entry.uri.pathSegments.last,
   ]..sort();
 
@@ -37,11 +53,29 @@ void main() {
     expect(said, ['first run of this version went well']);
     seven().opened(said.add);
     expect(said, hasLength(1));
+    if (Platform.isWindows) {
+      final app = Directory.fromUri(top.uri.resolve('app'));
+      File.fromUri(top.uri.resolve(program)).createSync();
+      file('8/lalia-release-number').writeAsStringSync('7\n');
+      expect(VersionMarks.of(file('8/$program').path, {}), isNull);
+      file('8/lalia-release-number').writeAsStringSync('8\n');
+      file('8/$program').parent.renameSync(app.path);
+      final exe = File.fromUri(app.uri.resolve(program));
+      file('8.chosen').renameSync(file('8.failed').path);
+      expect(seven().putAsideNotice()?.number, 8);
+      final running = VersionMarks.of(exe.path, {})!;
+      running.opened(said.add);
+      expect(file('8.opened').existsSync(), isTrue);
+      expect(file('app.opened').existsSync(), isFalse);
+    }
   });
 
   test('a program that lies elsewhere has no marks', () {
-    for (final place in ['versions/x/lalia-app', 'versions/9/lalia-app']) {
-      expect(VersionMarks.of('${top.path}/$place', {}), isNull);
+    if (Platform.isMacOS) {
+      expect(VersionMarks.of(file('7/$program').path, {}), isNull);
+    }
+    for (final place in ['x/$program', '9/$program']) {
+      expect(VersionMarks.of(file(place).path, {}), isNull);
     }
   });
 

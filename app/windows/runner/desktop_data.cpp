@@ -190,13 +190,21 @@ std::vector<std::wstring> ReadFiles(IDataObject* data, FileReadStatus* status) {
   } else {
     read = {"GlobalLock", GetLastError()};
   }
-  if (status) {
-    *status = read;
-    status->sequence = GetClipboardSequenceNumber();
-  }
+  if (status) *status = read;
   if (result == S_OK) ReleaseStgMedium(&medium);
   if (read.problem) return {};
   return paths;
+}
+
+std::optional<std::vector<std::wstring>> ReadClipboardFiles(
+    IDataObject* data, FileReadStatus& status) {
+  auto format = Files();
+  const HRESULT offered = data->QueryGetData(&format);
+  if (offered != S_OK) {
+    status = {"IDataObject::QueryGetData", ERROR_SUCCESS, offered};
+    return std::nullopt;
+  }
+  return ReadFiles(data, &status);
 }
 
 LooseFiles TakeLoose(IDataObject* data, uint64_t limit) {

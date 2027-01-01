@@ -721,6 +721,8 @@ fn damage_keys(database: &Path) -> [Vec<u8>; 2] {
 /// that is open, also if another search began after it.
 #[test]
 fn damage_that_a_search_finds_leads_to_the_question() {
+    use std::task::Poll;
+
     let dir = tempfile::tempdir().unwrap();
     profile::write(dir.path());
     let ada = dir.path().join("ada");
@@ -750,13 +752,16 @@ fn damage_that_a_search_finds_leads_to_the_question() {
         }
     };
     assert_eq!(end, SessionEndDto::DatabaseUnreadable);
-    let mut later = Box::pin(ask(3));
-    run.block_on(std::future::poll_fn(|cx| {
-        std::task::Poll::Ready(later.as_mut().poll(cx).is_ready())
-    }));
+    let mut later = std::pin::pin!(ask(3));
+    let once = std::future::poll_fn(|cx| Poll::Ready(later.as_mut().poll(cx)));
+    let first = run.block_on(once);
     close_session(id).unwrap();
     check_set_aside(&ada, before);
-    assert!(run.block_on(later).is_none());
+    let answer = match first {
+        Poll::Ready(answer) => answer,
+        Poll::Pending => run.block_on(later),
+    };
+    assert!(answer.is_none());
 }
 
 #[test]
