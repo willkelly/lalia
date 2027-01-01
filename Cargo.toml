@@ -4,6 +4,7 @@ members = [
     "backend/contract",
     "backend/features",
     "backend/release",
+    "backend/start",
     "backend/core",
     "backend/node",
     "backend/api",

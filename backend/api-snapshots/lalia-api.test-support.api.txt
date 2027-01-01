@@ -594,6 +594,22 @@
   pub field lalia_api::api::subtitles::SubtitleFileDto.name: String
   pub field lalia_api::api::subtitles::SubtitleStreamDto.index: u8
   pub field lalia_api::api::subtitles::SubtitleStreamDto.language: String
+  pub field lalia_api::api::updates::UpdateView.answer: String
+  pub field lalia_api::api::updates::UpdateView.asking: bool
+  pub field lalia_api::api::updates::UpdateView.busy: bool
+  pub field lalia_api::api::updates::UpdateView.closing: bool
+  pub field lalia_api::api::updates::UpdateView.failed: Option<u64>
+  pub field lalia_api::api::updates::UpdateView.last_answer_ms: Option<i64>
+  pub field lalia_api::api::updates::UpdateView.loading: bool
+  pub field lalia_api::api::updates::UpdateView.looking: bool
+  pub field lalia_api::api::updates::UpdateView.number: u64
+  pub field lalia_api::api::updates::UpdateView.offered: Option<String>
+  pub field lalia_api::api::updates::UpdateView.problem: Option<String>
+  pub field lalia_api::api::updates::UpdateView.ready: Option<String>
+  pub field lalia_api::api::updates::UpdateView.received: u64
+  pub field lalia_api::api::updates::UpdateView.removed: bool
+  pub field lalia_api::api::updates::UpdateView.running: String
+  pub field lalia_api::api::updates::UpdateView.size: u64
   pub field lalia_api::api::voice::FilmIdDto.feature: super::FeatureDto
   pub field lalia_api::api::voice::FilmIdDto.item: String
   pub field lalia_api::api::voice::FilmIdDto.part: u32
@@ -1635,6 +1651,7 @@ impl IntoDart for lalia_api::api::search::SeenEditDto
 impl IntoDart for lalia_api::api::subtitles::SubtitleFileDto
 impl IntoDart for lalia_api::api::subtitles::SubtitleStateDto
 impl IntoDart for lalia_api::api::subtitles::SubtitleStreamDto
+impl IntoDart for lalia_api::api::updates::UpdateView
 impl IntoDart for lalia_api::api::voice::FilmIdDto
 impl IntoDart for lalia_api::api::voice::FilmSignDto
 impl IntoDart for lalia_api::api::voice::FilmStepDto
@@ -1801,6 +1818,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::search::SeenEditDto
 impl IntoDartExceptPrimitive for lalia_api::api::subtitles::SubtitleFileDto
 impl IntoDartExceptPrimitive for lalia_api::api::subtitles::SubtitleStateDto
 impl IntoDartExceptPrimitive for lalia_api::api::subtitles::SubtitleStreamDto
+impl IntoDartExceptPrimitive for lalia_api::api::updates::UpdateView
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmIdDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmSignDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmStepDto
@@ -1975,6 +1993,7 @@ impl IntoIntoDart<StretchDto> for lalia_api::api::StretchDto
 impl IntoIntoDart<SubtitleFileDto> for lalia_api::api::subtitles::SubtitleFileDto
 impl IntoIntoDart<SubtitleStateDto> for lalia_api::api::subtitles::SubtitleStateDto
 impl IntoIntoDart<SubtitleStreamDto> for lalia_api::api::subtitles::SubtitleStreamDto
+impl IntoIntoDart<UpdateView> for lalia_api::api::updates::UpdateView
 impl IntoIntoDart<VoiceFrameDto> for lalia_api::api::voice::VoiceFrameDto
 impl IntoIntoDart<VoiceMicDto> for lalia_api::api::voice::VoiceMicDto
 impl IntoIntoDart<VoiceNoticeDto> for lalia_api::api::voice::VoiceNoticeDto
@@ -2469,6 +2488,7 @@ pub fn lalia_api::api::subtitles::do_subtitle_pictures(session_id: u64, id: u32,
 pub fn lalia_api::api::subtitles::do_subtitle_streams(session_id: u64, id: u32, revision: u32) -> Result<Vec<SubtitleStreamDto>, ApiError>
 pub fn lalia_api::api::subtitles::drop_subtitles(session_id: u64, id: u32)
 pub fn lalia_api::api::take_roster(session_id: u64, roster_cbor: Vec<u8>) -> Result<(), ApiError>
+pub fn lalia_api::api::updates::open_updates(session_id: u64, service: String) -> Option<Updates>
 pub fn lalia_api::api::voice::do_choose_way(session_id: u64, way: VoiceWayDto) -> Result<(), String>
 pub fn lalia_api::api::voice::do_hush(session_id: u64, join: u64, binding: u64, source: u8, press: u64) -> Result<(), String>
 pub fn lalia_api::api::voice::do_join_film(session_id: u64, chat_id_hex: String, film: FilmIdDto) -> Result<(), String>
@@ -2531,6 +2551,16 @@ pub lalia_api::api::Mirror::fn watch_rows(self: &Self) -> tokio::sync::watch::Re
 pub lalia_api::api::Mirror::fn write(self: &Self, m: &Mirrored, now_ms: i64) -> Result<bool, String>
 pub lalia_api::api::Mirror::fn write_page(self: &Self, all: &[Mirrored], now_ms: i64) -> Result<Vec<u64>, String>
 pub lalia_api::api::MovingPicture::fn next(self: &Self) -> Option<PictureDto>
+pub lalia_api::api::updates::Updates::async fn next(self: &Self, last_number: u64) -> Option<UpdateView>
+pub lalia_api::api::updates::Updates::fn answer(self: &Self, release: Vec<u8>)
+pub lalia_api::api::updates::Updates::fn busy(self: &Self, media: bool)
+pub lalia_api::api::updates::Updates::fn cancel(self: &Self)
+pub lalia_api::api::updates::Updates::fn closed(self: &Self, accepted: bool) -> Result<(), String>
+pub lalia_api::api::updates::Updates::fn load(self: &Self)
+pub lalia_api::api::updates::Updates::fn looking(self: &Self, now: bool)
+pub lalia_api::api::updates::Updates::fn no_release(self: &Self, reached: bool)
+pub lalia_api::api::updates::Updates::fn removed(self: &Self)
+pub lalia_api::api::updates::Updates::fn restart(self: &Self) -> bool
 pub mod lalia_api
 pub mod lalia_api::api
 pub mod lalia_api::api::extension_window
@@ -2538,6 +2568,7 @@ pub mod lalia_api::api::files
 pub mod lalia_api::api::folders
 pub mod lalia_api::api::search
 pub mod lalia_api::api::subtitles
+pub mod lalia_api::api::updates
 pub mod lalia_api::api::voice
 pub struct lalia_api::api::AlertDto
 pub struct lalia_api::api::AlertsDto
@@ -2653,6 +2684,8 @@ pub struct lalia_api::api::search::SearchPageDto
 pub struct lalia_api::api::search::SeenEditDto
 pub struct lalia_api::api::subtitles::SubtitleFileDto
 pub struct lalia_api::api::subtitles::SubtitleStreamDto
+pub struct lalia_api::api::updates::UpdateView
+pub struct lalia_api::api::updates::Updates
 pub struct lalia_api::api::voice::FilmIdDto
 pub struct lalia_api::api::voice::FilmStepDto
 pub struct lalia_api::api::voice::MyFilmDto

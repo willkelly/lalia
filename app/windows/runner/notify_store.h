@@ -6,6 +6,7 @@
 #include <cwchar>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace notify::setup {
 
@@ -35,6 +36,22 @@ inline bool LaliaPath(const std::wstring& path) {
     }
     start = end + 1;
   }
+}
+
+// A developer build has no starter. A download always keeps the same
+// target, including while two versions are open.
+inline std::wstring StartPath(const std::wstring& path) {
+  if (!LaliaPath(path)) return path;
+  const auto end = path.rfind(L'\\');
+  constexpr std::wstring_view versions = L"\\versions\\";
+  const auto at = path.rfind(versions, end);
+  if (at == path.npos || at + versions.size() >= end) return path;
+  const auto first = at + versions.size();
+  const auto number = path.substr(first, end - first);
+  if (number.find_first_not_of(L"0123456789") != number.npos ||
+      (number.size() > 1 && number.front() == L'0'))
+    return path;
+  return path.substr(0, at) + L"\\lalia.exe";
 }
 
 inline bool Owned(const Shortcut& shortcut) {

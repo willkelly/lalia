@@ -13,6 +13,67 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, RandomState};
 use test_common::{TestRosterBuilder, seed_aud, seed_dev};
 
+#[test]
+fn a_busy_path_stays_local_only_for_the_same_address_and_connection() {
+    use lalia_proto::link::{LocalPath, same_house};
+    use std::time::Duration;
+
+    let ip = "192.168.1.2".parse().unwrap();
+    let other = "192.168.1.3".parse().unwrap();
+    let fast = same_house(ip, &[], Some(Duration::from_millis(2)));
+    let busy = same_house(ip, &[], Some(Duration::from_millis(50)));
+    let mut path = LocalPath::default();
+    assert!(!path.observe(Some(ip), busy));
+    assert!(path.observe(Some(ip), fast));
+    assert!(path.observe(Some(ip), busy));
+    assert!(!LocalPath::default().observe(Some(ip), busy));
+    assert!(!path.observe(Some(other), busy));
+    assert!(!path.observe(Some(ip), busy));
+    assert!(path.observe(Some(ip), fast));
+    assert!(!path.observe(None, false));
+    assert!(!path.observe(Some(ip), busy));
+}
+
+#[test]
+fn the_house_estimate_needs_both_address_and_round_trip() {
+    use lalia_proto::link::same_house;
+    use std::time::Duration;
+
+    let own = ["10.2.3.4", "2600:1:2:3::456"].map(|s| s.parse().unwrap());
+    let fast = Some(Duration::from_micros(9_999));
+    for address in [
+        "10.0.0.2",
+        "172.31.1.2",
+        "192.168.1.2",
+        "169.254.1.2",
+        "::ffff:192.168.1.2",
+        "fd01::2",
+        "fe80::2",
+        "2600:1:2:3:ffff::1",
+    ] {
+        let ip = address.parse().unwrap();
+        assert!(same_house(ip, &own, fast), "{ip}");
+        assert!(!same_house(ip, &own, Some(Duration::from_millis(10))));
+        assert!(!same_house(ip, &own, None));
+    }
+    for address in [
+        "100.64.0.1",
+        "100.127.255.254",
+        "172.32.0.2",
+        "8.8.8.8",
+        "127.0.0.1",
+        "::1",
+        "2600:1:2:4::456",
+        "ff02::1",
+    ] {
+        assert!(
+            !same_house(address.parse().unwrap(), &own, fast),
+            "{address}"
+        );
+    }
+    assert!(!same_house("2600:1:2:3::1".parse().unwrap(), &[], fast));
+}
+
 const ROWS: [&str; 24] = [
     "candidate / head above by hash",
     "candidate / head above by version",

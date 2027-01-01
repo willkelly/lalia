@@ -162,6 +162,15 @@ void Changes() {
 }
 
 void Update() {
+  using notify::setup::StartPath;
+  Check(StartPath(L"Q:\\Test folder\\versions\\0\\lalia.exe") == current.target &&
+            StartPath(L"Q:\\Test folder\\versions\\17\\lalia.exe") == current.target,
+        "relaunch through the same starter for every version");
+  for (const std::wstring path : {L"Q:\\versions\\7.part\\lalia.exe",
+                                  L"Q:\\versions\\01\\lalia.exe",
+                                  L"Q:\\other\\7\\lalia.exe",
+                                  L"Q:\\versions\\7\\bin\\lalia.exe"})
+    Check(StartPath(path) == path, "only a version has a starter");
   Store store;
   store.executable = old.target;
   Check(store.Run(Action::enable) == Link::installed && store.file == old,

@@ -9,6 +9,7 @@
 //!
 //! A detached worker panic ends the test too. It can otherwise leave it waiting
 //! for a state change, or let it pass after a failed shutdown.
+use lalia_node::ChatStatus;
 use lalia_node::sync::{Node, Pulse, SignOfLife};
 use std::backtrace::Backtrace;
 use std::cell::RefCell;
@@ -333,6 +334,20 @@ fn owes(node: &Node) -> String {
         node.folders_due(),
         node.stalled_work(),
     );
+    // A rebuild can take many turns with an empty job queue and idle Links.
+    if let Ok(trust) = node.trust() {
+        let rooms = trust.roster().audience_ids();
+        for chat in rooms.into_iter().chain(trust.dm_ids()) {
+            if let Ok((status, _)) = node.chat_state(chat)
+                && matches!(
+                    status,
+                    ChatStatus::Preparing { .. } | ChatStatus::Stalled { .. }
+                )
+            {
+                write!(out, "\n  Rebuild {chat:?}: {status:?}").unwrap();
+            }
+        }
+    }
     node.inspect_sync(|keeper, trust, _, pairs| {
         for (&(peer, a), pair) in pairs {
             let (scope, synced) = (trust.session(peer, a), pair.in_sync(keeper, trust));

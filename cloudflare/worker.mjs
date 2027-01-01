@@ -4,7 +4,7 @@
 import { env } from "cloudflare:workers";
 import { base64url, digest, hex, same } from "./bytes.mjs";
 import { authorizeURL, visitor } from "./discord.mjs";
-import { file, newest, pass, passed } from "./downloads.mjs";
+import { file, newest, pass, passed, updates } from "./downloads.mjs";
 import { limited } from "./limit.mjs";
 import notices from "./notices.mjs";
 
@@ -143,7 +143,9 @@ async function ask(kind, request, env, ctx) {
     return json(400, { error: "invalid_request" });
   }
   const code = login ? { id: hex(await digest(input.code)), challenge: base64url(await digest(input.secret)) } : null;
-  return json(200, await network(env, ctx).ask(kind, code, message));
+  const answer = await network(env, ctx).ask(kind, code, message);
+  if (kind === "read" && !answer.refused && answer.roster) Object.assign(answer, await updates(env));
+  return json(200, answer);
 }
 
 // The question and both answers have the form that the relays know.

@@ -6,7 +6,8 @@ use std::task::{Context, Poll};
 
 use anyhow::Result;
 use iroh::endpoint::{
-    Connection, PathId, PathList, ReadError, RecvStream, SendStream, VarInt, WriteError,
+    Connection, LocalTransportAddr, PathId, PathList, ReadError, RecvStream, SendStream, VarInt,
+    WriteError,
 };
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
@@ -105,6 +106,13 @@ pub trait Socket: Send + Sync {
     fn remote(&self) -> DeviceId;
     fn route(&self) -> Route {
         Route::Unknown
+    }
+    fn same_house(&self) -> bool {
+        self.selected_ip().is_some_and(|(_, local)| local)
+    }
+    /// The selected direct path and its cost estimate from one snapshot.
+    fn selected_ip(&self) -> Option<(std::net::IpAddr, bool)> {
+        None
     }
     fn set_send_window(&self, _bytes: u64) {}
     /// The initial snapshot closes the gap between Hello and subscription.
@@ -258,6 +266,26 @@ async fn stream(conn: &Connection, outgoing: bool) -> Result<(SendStream, RecvSt
     })
 }
 
+pub(crate) fn file_route(
+    socket: &dyn Socket,
+    path: &mut lalia_proto::link::LocalPath,
+) -> lalia_proto::files::FileRoute {
+    use lalia_proto::files::FileRoute;
+    if let Some((ip, local)) = socket.selected_ip() {
+        if path.observe(Some(ip), local) {
+            FileRoute::Local
+        } else {
+            FileRoute::outside(ip)
+        }
+    } else {
+        path.observe(None, false);
+        match socket.route() {
+            Route::Relay(url) => FileRoute::Relay(url.to_string()),
+            Route::Unknown | Route::Direct => FileRoute::Unknown,
+        }
+    }
+}
+
 impl Socket for Connection {
     fn remote(&self) -> DeviceId {
         DeviceId::from_bytes(*self.remote_id().as_bytes())
@@ -265,6 +293,26 @@ impl Socket for Connection {
 
     fn route(&self) -> Route {
         selected(self.paths())
+    }
+
+    fn selected_ip(&self) -> Option<(std::net::IpAddr, bool)> {
+        let paths = self.paths();
+        let path = paths.iter().find(|p| p.is_selected())?;
+        let TransportAddr::Ip(remote) = path.remote_addr() else {
+            return None;
+        };
+        // The local IP on a direct path is the current interface address,
+        // unlike a public address reported by a relay.
+        let own = if let LocalTransportAddr::Ip(Some(ip)) = path.local_addr() {
+            std::slice::from_ref(ip)
+        } else {
+            &[]
+        };
+        let ip = remote.ip();
+        Some((
+            ip,
+            lalia_proto::link::same_house(ip, own, self.rtt(path.id())),
+        ))
     }
 
     fn set_send_window(&self, bytes: u64) {

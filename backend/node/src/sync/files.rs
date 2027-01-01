@@ -468,8 +468,12 @@ impl Files {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    fn exchange_changed(&self) {
+    fn wake_exchange(&self) {
         self.wake.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    fn exchange_changed(&self) {
+        self.wake_exchange();
         self.view_changed();
     }
 
@@ -483,7 +487,7 @@ impl Files {
         if self.exchange().set_wished(wished) {
             // Only the notes: this comes from the reading of the lists, which
             // every change of the view begins again.
-            self.wake.send_modify(|n| *n = n.wrapping_add(1));
+            self.wake_exchange();
         }
     }
 
@@ -1094,6 +1098,18 @@ impl Node {
     }
 
     pub(super) fn start_files(self: &Arc<Self>) -> Result<(), Ended> {
+        // A join or leave can change outstanding requests even while the
+        // file table waits for the writer. Ignore other changes to the call.
+        let calls = self.files.clone();
+        let mut voice = self.voice().view();
+        self.tasks.spawn(async move {
+            let mut joined = false;
+            while voice.wait_for(|v| v.mine.is_some() != joined).await.is_ok() {
+                joined = !joined;
+                calls.exchange().set_in_call(joined);
+                calls.wake_exchange();
+            }
+        });
         let weak = Arc::downgrade(self);
         let files = self.files.clone();
         files.node.set(weak.clone()).ok();
@@ -1239,7 +1255,7 @@ impl Files {
             // does not interrupt a transfer.
             let Ok(state) = node.state.lock() else { return };
             self.exchange()
-                .next_fetch(|peer| state.devices.route(peer) == Some(link_io::Route::Direct))
+                .next_fetch(|peer| state.devices.file_route(peer))
         } {
             self.start_fetch(node, fetch);
             started = true;

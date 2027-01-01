@@ -1,17 +1,17 @@
-//! Up to two devices prove the size. Only the first success supplies bytes.
+//! One download per hash. Small files race two proofs; larger ones share runs.
 use iroh_blobs::api::remote::GetProgressItem;
 use iroh_blobs::get::GetError;
 use iroh_blobs::get::fsm::DecodeError;
 use iroh_blobs::get::request::get_verified_size;
 use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, ERR_PERMISSION, GetRequest};
-use lalia_proto::files::Outcome;
+use lalia_proto::files::{Outcome, SMALL};
 use n0_future::StreamExt;
 use std::ops::Range;
 
 use super::*;
 
-/// What iroh-blobs proves and stores at once.
-pub(super) const PIECE: u64 = 16 << 10;
+pub(super) use lalia_proto::files::PIECE;
+mod many;
 
 /// An app that ends without notice loads at most this much again, or one
 /// percent of the file.
@@ -72,6 +72,8 @@ fn is_elsewhere(missing: &ChunkRanges, aim: u64, at: u64) -> bool {
 /// The attempt ended without the file.
 enum End {
     Source(Outcome),
+    /// The original source may have left while another one kept giving.
+    Failed(DeviceId, Outcome),
     Own(Fault),
 }
 
@@ -118,19 +120,42 @@ impl Drop for Dialled {
     }
 }
 
+async fn connect(transport: &dyn link_io::Transport, fetch: Fetch) -> Result<Dialled, End> {
+    let conn = transport.files(fetch.link.peer).await.map_err(|error| {
+        tracing::debug!(?error, "dial for a file");
+        End::Source(Outcome::Lost { progress: false })
+    })?;
+    let conn = Dialled(conn);
+    // The last piece proves the size before a byte is stored.
+    let (size, _) = get_verified_size(&conn.0, &blob(fetch.file.hash))
+        .await
+        .map_err(|error| judge(error, false))?;
+    if size != fetch.size {
+        return Err(End::Source(Outcome::Wrong));
+    }
+    Ok(conn)
+}
+
 impl Files {
     pub(super) fn start_fetch(self: &Arc<Self>, node: &Arc<Node>, fetch: Fetch) {
+        if fetch.helper {
+            // The first source started the driver for this file.
+            self.exchange_changed();
+            return;
+        }
         let files = self.clone();
         let weak = Arc::downgrade(node);
         node.tasks.spawn(async move {
-            let result = tokio::select! {
-                result = files.fetch(&weak, fetch) => result,
-                end = files.watch(&weak, fetch) => Err(end),
+            let result = files.fetch(&weak, fetch).await;
+            let peer = match &result {
+                Ok(winner) => winner.link.peer,
+                Err(End::Failed(peer, _)) => *peer,
+                Err(End::Source(_) | End::Own(_)) => fetch.link.peer,
             };
             let database_failed = matches!(result, Err(End::Own(Fault::Database(_))));
             let outcome = match result {
-                Ok(()) => Outcome::Done,
-                Err(End::Source(outcome)) => outcome,
+                Ok(_) => Outcome::Done,
+                Err(End::Source(outcome) | End::Failed(_, outcome)) => outcome,
                 Err(End::Own(Fault::Folder(error))) => {
                     tracing::error!(?error, "store a file");
                     if let Some(node) = weak.upgrade() {
@@ -151,13 +176,25 @@ impl Files {
             // Whoever sees that it has ended also sees that the driver has to
             // look.
             let mut exchange = files.exchange();
-            exchange.finished(fetch.link.peer, outcome);
+            if fetch.size > SMALL {
+                let remaining: Vec<_> = exchange.sources(fetch.file).collect();
+                for source in remaining {
+                    let why = if source.link.peer == peer {
+                        outcome
+                    } else {
+                        Outcome::Cancelled
+                    };
+                    exchange.finished(source.link.peer, why);
+                }
+            } else {
+                exchange.finished(fetch.link.peer, outcome);
+            }
             files.exchange_changed();
         });
     }
 
     async fn note_end(&self, node: &Weak<Node>, fetch: Fetch, outcome: Outcome) {
-        if !self.exchange().filling(fetch) {
+        if fetch.size <= SMALL && !self.exchange().filling(fetch) {
             return;
         }
         if outcome == Outcome::Done {
@@ -192,11 +229,19 @@ impl Files {
         let goes_on = || {
             let starts = locked(&self.view).faults.store.is_none()
                 && self.stopped.borrow().database.is_none();
-            (starts || self.house.is_none()) && self.exchange().goes_on(fetch, starts)
+            let exchange = self.exchange();
+            (starts || self.house.is_none())
+                && if fetch.size > SMALL {
+                    exchange
+                        .sources(fetch.file)
+                        .any(|source| exchange.goes_on(source, starts))
+                } else {
+                    exchange.goes_on(fetch, starts)
+                }
         };
         while goes_on() {
             let done = self.reached(fetch);
-            if done >= noted + NOTE_EACH && self.exchange().filling(fetch) {
+            if done >= noted + NOTE_EACH && (fetch.size > SMALL || self.exchange().filling(fetch)) {
                 noted = done;
                 if let Err(fault) = self.remember(node, fetch, done).await {
                     return End::Own(fault);
@@ -233,9 +278,9 @@ impl Files {
             .await
     }
 
-    async fn fetch(self: &Arc<Self>, node: &Weak<Node>, fetch: Fetch) -> Result<(), End> {
+    async fn fetch(self: &Arc<Self>, node: &Weak<Node>, fetch: Fetch) -> Result<Fetch, End> {
         let FileId { chat, hash } = fetch.file;
-        let load = {
+        let mut load = {
             let node = node.upgrade().context("closing")?;
             let reached = node
                 .file_input(move |s| s.store.file_reached(chat, hash))
@@ -251,12 +296,43 @@ impl Files {
                 .network(async move { files.dial_and_load(&*transport, fetch, reached).await })
         };
         // What has come in full is still saved without the Link.
-        tokio::select! {
+        let mut watch = std::pin::pin!(self.watch(node, fetch));
+        let result = tokio::select! {
             biased;
-            loaded = load => loaded??,
-            () = self.ended(fetch.link) => return Err(End::Source(Outcome::Cancelled)),
+            loaded = &mut load => Ok(loaded??),
+            () = self.ended(fetch.link), if fetch.size <= SMALL => Err(End::Source(Outcome::Cancelled)),
+            end = &mut watch => Err(end),
+        };
+        let fetch = match result {
+            Ok(fetch) => fetch,
+            Err(end) => {
+                load.abort();
+                drop(load.await);
+                return Err(end);
+            }
+        };
+        {
+            let mut exchange = self.exchange();
+            exchange.saves(fetch.link.peer);
+            if fetch.size > SMALL {
+                let others: Vec<_> = exchange
+                    .sources(fetch.file)
+                    .filter(|&s| s != fetch)
+                    .collect();
+                for source in others {
+                    exchange.finished(source.link.peer, Outcome::Cancelled);
+                }
+                self.exchange_changed();
+            }
         }
-        self.exchange().saves(fetch.link.peer);
+        tokio::select! {
+            end = watch => Err(end),
+            saved = self.arrive(node, fetch) => saved.map(|()| fetch),
+        }
+    }
+
+    async fn arrive(&self, node: &Weak<Node>, fetch: Fetch) -> Result<(), End> {
+        let FileId { chat, hash } = fetch.file;
         self.take_bytes()?;
         // First: if the app ends once the bytes are durable, they still count
         // for this chat. Without them this note gives nothing.
@@ -287,24 +363,21 @@ impl Files {
         transport: &dyn link_io::Transport,
         fetch: Fetch,
         reached: u64,
-    ) -> Result<(), End> {
+    ) -> Result<Fetch, End> {
         let channel = self.house.is_some()
             && locked(&self.view)
                 .rows
                 .iter()
                 .any(|row| row.key.feature == FeatureLabel::Chat && id(row) == fetch.file);
         // A film too large to race can be read even while the dial waits.
-        if self.exchange().filling(fetch) {
+        if fetch.size > SMALL {
             self.begin(fetch, reached).await?;
+            return self.many(transport, fetch, channel).await;
         }
         loop {
-            let conn = transport.files(fetch.link.peer).await.map_err(|error| {
-                tracing::debug!(?error, "dial for a file");
-                End::Source(Outcome::Lost { progress: false })
-            })?;
-            let conn = Dialled(conn);
+            let conn = connect(transport, fetch).await?;
             if self.load(&conn.0, fetch, channel, reached).await? {
-                return Ok(());
+                return Ok(fetch);
             }
         }
     }
@@ -318,13 +391,7 @@ impl Files {
         reached: u64,
     ) -> Result<bool, End> {
         let hash = blob(fetch.file.hash);
-        // The last piece proves the size before a byte is stored.
-        let (size, _) = get_verified_size(conn, &hash)
-            .await
-            .map_err(|error| judge(error, false))?;
-        if size != fetch.size {
-            return Err(End::Source(Outcome::Wrong));
-        }
+        let size = fetch.size;
         if !self.exchange().filling(fetch) {
             if !self.exchange().proved(fetch) {
                 return Err(End::Source(Outcome::Cancelled));
@@ -472,8 +539,209 @@ impl Files {
 mod tests {
     use super::*;
     use crate::sync::{input_tests, relays::tests::peers};
+    use iroh::{Endpoint, RelayMode, endpoint::presets, protocol::Router};
+    use iroh_blobs::{ALPN, BlobsProtocol};
     use lalia_proto::files::Note;
     use lalia_proto::ids::AUDIENCE_TAG_CHANNEL;
+
+    async fn endpoint() -> Endpoint {
+        Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .clear_ip_transports()
+            .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .bind()
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn two_range_requests_can_fill_one_store_entry_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = FsStore::load(dir.path().join("from")).await.unwrap();
+        let into = FsStore::load(dir.path().join("into")).await.unwrap();
+        let data = vec![7; (8 << 20) + 123];
+        let tag = from.blobs().add_slice(&data).await.unwrap();
+        let server = Router::builder(endpoint().await)
+            .accept(ALPN, BlobsProtocol::new(&from, None))
+            .spawn();
+        let client = endpoint().await;
+        let conn = client
+            .connect(server.endpoint().addr(), ALPN)
+            .await
+            .unwrap();
+        let get = |range: Range<u64>| {
+            let request = GetRequest::builder()
+                .root(ChunkRanges::bytes(range))
+                .build(tag.hash);
+            into.remote().execute_get(conn.clone(), request).stream()
+        };
+        let mut front = get(0..4 << 20);
+        let mut back = get(4 << 20..data.len() as u64);
+        // Neither request may depend on the other finishing first.
+        for stream in [&mut front, &mut back] {
+            loop {
+                match stream.next().await.unwrap() {
+                    GetProgressItem::Progress(0) => {}
+                    GetProgressItem::Progress(_) => break,
+                    GetProgressItem::Done(_) => panic!("finished without a first piece"),
+                    GetProgressItem::Error(error) => panic!("{error}"),
+                }
+            }
+        }
+        for stream in [&mut back, &mut front] {
+            loop {
+                match stream.next().await.unwrap() {
+                    GetProgressItem::Progress(_) => {}
+                    GetProgressItem::Done(_) => break,
+                    GetProgressItem::Error(error) => panic!("{error}"),
+                }
+            }
+        }
+        into.sync_db().await.unwrap();
+        assert_eq!(into.blobs().get_bytes(tag.hash).await.unwrap(), data);
+        client.close().await;
+        server.shutdown().await.unwrap(); // BlobsProtocol shuts down `from`.
+        into.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_bad_size_proof_leaves_the_other_giver_running() {
+        wrong_giver(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_bad_range_after_a_valid_size_proof_is_reassigned() {
+        wrong_giver(true).await;
+    }
+
+    async fn wrong_giver(prove_size: bool) {
+        use iroh::protocol::{AcceptError, ProtocolHandler};
+        use iroh_blobs::{api::Store, provider};
+        use link_io::{IoFuture, Socket, Transport};
+        use tokio::sync::Notify;
+
+        #[derive(Debug)]
+        struct Wrong {
+            size: u64,
+            proof: Option<Store>,
+            sent: Arc<Notify>,
+        }
+        impl ProtocolHandler for Wrong {
+            async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+                if let Some(store) = &self.proof {
+                    let pair = provider::StreamPair::accept(&conn, Default::default())
+                        .await
+                        .unwrap();
+                    provider::handle_stream(pair, store.clone()).await.unwrap();
+                }
+                let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+                recv.read_to_end(1024).await.unwrap();
+                // The expected length followed by a bad first parent.
+                send.write_all(&self.size.to_le_bytes()).await.unwrap();
+                send.write_all(&[0; 64]).await.unwrap();
+                send.finish().unwrap();
+                self.sent.notify_one();
+                conn.closed().await;
+                Ok(())
+            }
+        }
+
+        struct Pair(Endpoint, DeviceId, Router, Router, Arc<Notify>);
+        impl Transport for Pair {
+            fn dial(
+                &self,
+                _: lalia_proto::link::Handle,
+                _: Vec<iroh::TransportAddr>,
+            ) -> IoFuture<'_, Arc<dyn Socket>> {
+                unreachable!()
+            }
+
+            fn files(&self, peer: DeviceId) -> IoFuture<'_, Connection> {
+                Box::pin(async move {
+                    let server = if peer == self.1 {
+                        &self.2
+                    } else {
+                        // Let the bad giver start before the good one can
+                        // finish the entire file on loopback.
+                        self.4.notified().await;
+                        &self.3
+                    };
+                    Ok(self.0.connect(server.endpoint().addr(), ALPN).await?)
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let (node, chat) = members(dir.path()).await;
+        let files = Files::new(
+            Some(&dir.path().join("taker.db")),
+            peers::device(1),
+            node.files.exchange().access().clone(),
+        );
+        let from = FsStore::load(dir.path().join("from")).await.unwrap();
+        let data = vec![7; (20 << 20) + 123];
+        let size = data.len() as u64;
+        let tag = from.blobs().add_slice(&data).await.unwrap();
+        let file = FileId {
+            chat,
+            hash: BlobHash::from_bytes(*tag.hash.as_bytes()),
+        };
+        let (first, other) = {
+            let mut state = files.exchange();
+            state.set_wanted(vec![(file, size, Turn::First)]);
+            for n in [2, 3] {
+                let link = state.link_up(peers::device(n));
+                assert!(state.note(link, Note::Answer(file, true)));
+            }
+            let first = state
+                .next_fetch(|_| lalia_proto::files::FileRoute::Unknown)
+                .unwrap();
+            state.restored(first);
+            let other = state
+                .next_fetch(|_| lalia_proto::files::FileRoute::Local)
+                .unwrap();
+            (first, other)
+        };
+        let sent = Arc::new(Notify::new());
+        let wrong = Wrong {
+            size,
+            proof: prove_size.then(|| (*from).clone()),
+            sent: sent.clone(),
+        };
+        let bad = Router::builder(endpoint().await)
+            .accept(ALPN, wrong)
+            .spawn();
+        let good = Router::builder(endpoint().await)
+            .accept(ALPN, BlobsProtocol::new(&from, None))
+            .spawn();
+        let pair = Pair(endpoint().await, first.link.peer, bad, good, sent);
+        assert_eq!(files.many(&pair, first, true).await.ok(), Some(other));
+        assert_eq!(locked(&files.view).downloaded, size);
+        assert_eq!(
+            files
+                .store()
+                .await
+                .unwrap()
+                .blobs()
+                .get_bytes(tag.hash)
+                .await
+                .unwrap(),
+            data
+        );
+        {
+            let mut state = files.exchange();
+            state.finished(other.link.peer, Outcome::Cancelled);
+            state.link_down(other.link);
+            assert!(state.note(first.link, Note::Answer(file, true)));
+            assert_eq!(state.moment(file), Moment::Mismatch);
+        }
+        pair.0.close().await;
+        pair.2.shutdown().await.unwrap();
+        pair.3.shutdown().await.unwrap();
+        files.close_store().await;
+        node.shutdown().await.unwrap();
+    }
 
     async fn members(dir: &Path) -> (Arc<Node>, AudienceId) {
         let node = input_tests::open(&dir.join("store.db")).await;
@@ -488,6 +756,24 @@ mod tests {
         let mut channel = [1; 32];
         channel[0] = AUDIENCE_TAG_CHANNEL;
         (node, AudienceId::from_bytes(channel))
+    }
+
+    #[tokio::test]
+    async fn a_call_wakes_transfers_without_changing_an_idle_file_view() {
+        use crate::voice::Command;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (node, chat) = members(dir.path()).await;
+        node.files_rest().await.unwrap();
+        let mut wake = node.files.watch_exchange();
+        let view = node.watch_files();
+        for command in [Command::Join(chat.into()), Command::Leave] {
+            node.voice().send(command);
+            wake.changed().await.unwrap();
+            node.files_rest().await.unwrap();
+            assert!(!view.has_changed().unwrap());
+        }
+        node.shutdown().await.unwrap();
     }
 
     #[tokio::test]
@@ -546,7 +832,9 @@ mod tests {
             exchange.set_wanted(vec![(file, size, Turn::First)]);
             let link = exchange.link_up(peers::device(2));
             assert!(exchange.note(link, Note::Answer(file, true)));
-            exchange.next_fetch(|_| false).unwrap()
+            exchange
+                .next_fetch(|_| lalia_proto::files::FileRoute::Unknown)
+                .unwrap()
         };
         let silent = Silent(Notify::new());
         tokio::select! {
@@ -578,8 +866,12 @@ mod tests {
                     let link = exchange.link_up(peers::device(peer));
                     assert!(exchange.note(link, Note::Answer(file, true)));
                 }
-                let slow = exchange.next_fetch(|_| false).unwrap();
-                let fast = exchange.next_fetch(|_| false).unwrap();
+                let slow = exchange
+                    .next_fetch(|_| lalia_proto::files::FileRoute::Unknown)
+                    .unwrap();
+                let fast = exchange
+                    .next_fetch(|_| lalia_proto::files::FileRoute::Unknown)
+                    .unwrap();
                 assert!(exchange.proved(fast));
                 (slow, fast)
             };

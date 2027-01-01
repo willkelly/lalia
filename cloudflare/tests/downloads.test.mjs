@@ -1,6 +1,6 @@
 // The download page: who gets in, and that what comes out is the file.
 import assert from "node:assert/strict";
-import { hash, randomBytes } from "node:crypto";
+import { createHmac, hash, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,8 @@ import { after, before, test } from "node:test";
 import fc from "fast-check";
 import { Response } from "miniflare";
 import { publish } from "../publish.mjs";
-import { app, devices, origin, service, settings, signIn } from "./runtime.mjs";
+import { app, describe, devices, origin, service, settings, signIn } from "./runtime.mjs";
+import { updates } from "../downloads.mjs";
 
 // What Discord says about whoever signs in next.
 let who = { id: "2000", roles: [settings.DISCORD_ROLE_ID] };
@@ -24,6 +25,7 @@ before(async () => {
   const { code, secret, member: founder } = await signIn(own);
   const { body } = await own.post("/network/join", { code, secret, request: devices.join(0, founder, "founder") });
   assert.ok(body.roster);
+  assert.deepEqual(Object.keys(body), ["roster"]);
 });
 after(async () => {
   await mf.dispose();
@@ -48,6 +50,50 @@ async function enter(person) {
 }
 const member = { id: "2000", roles: ["1", settings.DISCORD_ROLE_ID] };
 const passOf = reply => pair(reply).find(c => c.startsWith("__Host-lalia-download="));
+
+test("a good read opens an update, also by parts, and still gives the same roster", async () => {
+  const bucket = await mf.getR2Bucket("RELEASES");
+  const read = async device => (await own.post("/network/read", { request: devices.read(device) })).body;
+  const first = await read(0);
+  assert.ok(first.pass);
+  assert.equal(first.release, undefined);
+  assert.ok(describe(first.roster));
+  const object = randomBytes(65536);
+  await bucket.put("release.txt", object);
+  await bucket.put(`${sha256}-update`, body);
+  const answer = await read(0);
+  assert.equal(answer.roster, first.roster);
+  assert.equal(answer.release, object.toString("base64"));
+  const route = `/download/${sha256}/update`;
+  const get = (pass, at = route) => mf.dispatchFetch(origin + at, {
+    headers: { Authorization: `Lalia ${pass}`, Range: "bytes=7-21" },
+  });
+  const part = await get(answer.pass);
+  assert.equal(part.status, 206);
+  assert.deepEqual(Buffer.from(await part.arrayBuffer()), body.subarray(7, 22));
+  const ends = 1000000000;
+  const mac = createHmac("sha256", Buffer.from(settings.MEMBER_KEY, "hex"))
+    .update(`lalia/download/v1\n${settings.NETWORK_ID}\n${ends}\n`).digest("base64url");
+  for (const pass of ["", answer.pass + "x", `${ends}.${mac}`]) assert.equal((await get(pass)).status, 403);
+  assert.equal((await get(answer.pass, "/download/release.txt")).status, 404);
+  assert.deepEqual(await read(19), { refused: "device_unknown" });
+  who = { id: "2002", roles: [settings.DISCORD_ROLE_ID] };
+  const { code, secret, member } = await signIn(own);
+  const joined = await own.post("/network/join", { code, secret, request: devices.join(19, member, "other") });
+  const version = describe(joined.body.roster).version;
+  assert.ok((await read(19)).pass);
+  const changed = await own.post("/network/change", { request: devices.remove(0, version, member) });
+  assert.deepEqual(Object.keys(changed.body), ["roster"]);
+  assert.deepEqual(await read(19), { refused: "person_removed" });
+  await bucket.put("release.txt", randomBytes(65537));
+  assert.deepEqual(Object.keys(await read(0)), ["roster"]);
+  await bucket.delete("release.txt");
+});
+
+test("a bucket fault leaves the answer to read alone", async () => {
+  const broken = { get() { throw new Error("bucket unavailable"); } };
+  assert.deepEqual(await updates({ ...settings, RELEASES: broken }), {});
+});
 
 test("only the role or the founder gets in, and the way back is always the page", async () => {
   for (const person of [member, { id: settings.FOUNDER_DISCORD_ID }]) {
@@ -192,6 +238,27 @@ test("what is published is what the page gives out, and a failed upload changes 
   assert.match(text, /Version 0\.0\.5[^]*Something new/);
   const link = /href="(\/download\/[^"]+)"/.exec(text)[1];
   assert.deepEqual(Buffer.from(await (await own.get(link, pass)).arrayBuffer()), body);
+  const object = randomBytes(200);
+  writeFileSync(join(release, "release.txt"), object);
+  const published = [];
+  const line = `${body.length} ${sha256}`;
+  const verify = bytes => {
+    assert.deepEqual(bytes, object);
+    return `0.0.5\n${line}\n`;
+  };
+  await assert.rejects(publish(release, () => assert.fail("uploaded"), () => {}, verify), /do not match/);
+  writeFileSync(join(release, "release.json"), JSON.stringify({ version: "0.0.5", news: "news.txt",
+    files: [{ system: "Linux", name, how: "Unpack it." }], updates: [name] }));
+  for (const wrong of ["", `0.0.6\n${line}`, "0.0.5", `0.0.5\n${line}\n${line}`,
+    `0.0.5\n1 ${sha256}`, `0.0.5\n${body.length} ${"1".repeat(64)}`]) {
+    await assert.rejects(publish(release, () => assert.fail("uploaded"), () => {}, () => wrong), /do not match/);
+  }
+  await publish(release, (key, file) => published.push([key, readFileSync(file)]), () => {}, verify);
+  assert.deepEqual(published.slice(1, 3), [[`${sha256}-update`, body], ["release.txt", object]]);
+  await assert.rejects(publish(release, key => {
+    if (key.endsWith("-update")) throw new Error("interrupted");
+    assert.notEqual(key, "release.txt");
+  }, () => {}, verify), /interrupted/);
   writeFileSync(join(release, "release.json"), JSON.stringify({ version: "0.0.6", news: "news.txt",
     files: [{ system: "Linux", name, how: "" }] }));
   await assert.rejects(publish(release, () => assert.fail("uploaded"), () => {}), /no name for 0\.0\.6/);

@@ -51,6 +51,7 @@ LEFT_OUT = {
     "deploy/peer/": "only for the computers at home",
     "tool/private-fonts.": "only for the private build",
     "tool/private-linux.py": "only for the private build",
+    "tool/private-windows.py": "only for the private build",
 }
 # Everything in doc/ and every Markdown file is refused until somebody has read it for the public and adds
 # it here. A private note looks like any other text, so no pattern finds it.
@@ -89,7 +90,8 @@ BINARY = re.compile(r"app/(android|ios|macos|web|windows)/.*\.(png|ico|jar)|app/
 FONTS = {"DejaVuSans", "DejaVuSansMono", "DejaVuSansMono-Bold", "NotoColorEmoji", "Roboto-Bold", "Roboto-Regular"}
 EXAMPLE_ADDRESSES = set("""192.168.1.20 10.0.0.20 192.168.1.5 192.168.2.1 10.1.2.3 172.16.3.4 10.0.0.1 10.0.0.2
     192.168.0.1 172.16.0.1 172.31.255.255 192.168.1.2 192.168.1.9 10.0.22000.0
-    169.254.1.1 169.254.4.5 10.0.0.0 172.16.0.0 192.168.0.0 10.0.2.2""".split())
+    169.254.1.1 169.254.4.5 10.0.0.0 172.16.0.0 192.168.0.0 10.0.2.2
+    192.168.1.3 10.2.3.4 172.31.1.2 169.254.1.2 100.64.0.1 100.127.255.254""".split())
 EXAMPLE_FOLDERS = {"a", "x", "me", "you", "alice", "anna", "ada", "Ada",
                    "/media/Calibre", "/media/Movies", "/media/TV", "/media/My",
                    "/media/backup", "/media/Backup", "/media/keys", "/mnt/big", "/mnt/disk", "/mnt/films",

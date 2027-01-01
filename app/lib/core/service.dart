@@ -42,6 +42,7 @@ Future<String?> askService(
   required Future<Asked> Function() ask,
   required Future<void> Function(Uint8List roster) take,
   required void Function() check,
+  void Function(Uint8List release)? offered,
 }) async {
   String? last;
   while (true) {
@@ -58,10 +59,29 @@ Future<String?> askService(
     }
     if (refused is String && refused != 'stale') return refused;
     // Without anything newer it would go round for ever.
-    if (roster is! String || (refused == 'stale' && roster == last)) {
+    if (roster is! String ||
+        (refused != null && refused is! String) ||
+        (refused == 'stale' && roster == last)) {
       throw const Unanswered('The service gave an unexpected answer.');
     }
-    if (refused == null) return null;
+    if (refused == null) {
+      // Only after the signed roster has been taken and this question is
+      // still current. A damaged extra field cannot spoil the roster.
+      final object = reply['release'];
+      if (what == 'read' &&
+          offered != null &&
+          object is String &&
+          object.length <= 87384) {
+        final Uint8List bytes;
+        try {
+          bytes = base64Decode(object);
+        } on FormatException {
+          return null;
+        }
+        offered(bytes);
+      }
+      return null;
+    }
     last = roster;
   }
 }

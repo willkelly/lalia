@@ -35,6 +35,7 @@ class FlutterWindow : public Win32Window {
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
   FlutterWindow(const flutter::DartProject& project, HRESULT identity);
   virtual ~FlutterWindow();
+  int ExitCode() const { return exit_code_; }
 
  protected:
   // Win32Window:
@@ -47,6 +48,7 @@ class FlutterWindow : public Win32Window {
   // Asks Lalia, which saves and says goodbye before it lets the window go.
   void AskToClose();
   CloseRule close_rule_;
+  int exit_code_ = 0;
   Taskbar taskbar_;
 
   // The project to run.

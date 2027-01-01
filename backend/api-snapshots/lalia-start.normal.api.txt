@@ -1,0 +1,27 @@
+  pub field lalia_start::Version.chosen: bool
+  pub field lalia_start::Version.number: u64
+  pub field lalia_start::Version.opened: bool
+impl Clone for lalia_start::Run
+impl Clone for lalia_start::Version
+impl Copy for lalia_start::Run
+impl Copy for lalia_start::Version
+impl Debug for lalia_start::Run
+impl Debug for lalia_start::Start
+impl Debug for lalia_start::Version
+impl Default for lalia_start::Start
+impl Eq for lalia_start::Run
+impl Eq for lalia_start::Version
+impl PartialEq for lalia_start::Run
+impl PartialEq for lalia_start::Version
+impl StructuralPartialEq for lalia_start::Run
+impl StructuralPartialEq for lalia_start::Version
+pub fn lalia_start::first(versions: impl IntoIterator<Item = Version>) -> Option<u64>
+pub lalia_start::Run::fn has_older(self: Self) -> bool
+pub lalia_start::Run::fn new(number: u64, versions: impl IntoIterator<Item = Version>) -> Self
+pub lalia_start::Run::fn watch(self: Self) -> bool
+pub lalia_start::Start::fn ended(self: &mut Self, run: Run, code: u32, told: bool, opened: bool) -> Option<u64>
+pub lalia_start::Start::fn failed(self: &Self) -> Option<&str>
+pub mod lalia_start
+pub struct lalia_start::Run
+pub struct lalia_start::Start
+pub struct lalia_start::Version

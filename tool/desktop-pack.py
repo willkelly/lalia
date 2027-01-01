@@ -44,9 +44,9 @@ SHARING = re.compile(r"libpipewire-0\.3\.so\.0")
 # C library inside them, would take the place of the same names of the system.
 SHOWN = re.compile(r"_Z(T[ISV])?N?K?St\w+|main|_end|_edata|__bss_start|_kDart\w+|url_launcher_\w+"
                    r"|frb_\w+|free_zero_copy_buffer_\w+|store_dart_post_cobject"
-                   # Dart retains and releases the opaque moving picture by name.
+                   # Dart retains and releases these opaque handles by name.
                    r"|frbgen_lalia_rust_arc_(?:increment|decrement)_strong_count_RustOpaque_"
-                   r"flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMovingPicture"
+                   r"flutter_rust_bridgefor_generatedRustAutoOpaqueInner(?:MovingPicture|Updates)"
                    # Flutter's engine, with the memory functions of C++.
                    r"|fl_\w+|InternalFlutter\w+|_Z(n[wa]|d[la])\w+|__(start|stop)___lcxx_override"
                    # GStreamer comes with the app, for the player and voice.
@@ -387,6 +387,8 @@ def oldest_macos(path):
 
 def check_macos(app, *, inspect=output, oldest=oldest_macos, run=subprocess.run):
     info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+    if info.get("CFBundleExecutable") != "Lalia" or not (app / "Contents/MacOS/Lalia").is_file():
+        refuse("the program in Info.plist must be Contents/MacOS/Lalia for updates")
     if (info.get("CFBundleShortVersionString"), info.get("CFBundleVersion")) != app_version(
             (ROOT / "app/pubspec.yaml").read_text("utf-8")):
         refuse("the version in Info.plist differs from app/pubspec.yaml")
@@ -455,6 +457,8 @@ def check_pins(library, pin):
         refuse(f"{library} has no pin for this worker")
     if b"inspection only for this component" in contents or b"Install cleanup:" in contents:
         refuse(f"{library} includes extension trial code")
+    if b"LALIA-UPDATE-TRIAL" in contents:
+        refuse(f"{library} contains a disposable update trial key")
     fixtures = {"picnic": "9d76a10133db30787f12101c2390dec4318d505542cdc2ab2350bbcfdec8cf67",
                 "picnic-only": "1eff02c58ce2dd760425f010b3d189ff8f34801f259297c9f69d49c4e633fb0d"}
     for header, body in [("friends", "friends"), ("list", "reducing-list"), ("reducing-list", "reducing-list")]:
@@ -621,6 +625,49 @@ def add_windows_share(app):
     shutil.copy(TARGET / "release/lalia-share.exe", app / "lalia-share.exe")
 
 
+def check_windows_start(app, number):
+    """The outer program needs no installed runtime, even on Windows N."""
+    starter = app / "lalia.exe"
+    for name, _ in imports(starter, x64=True):
+        if not WINDOWS.fullmatch(name):
+            refuse(f"the Windows starter needs a non-system DLL: {name}")
+    _, number_at, offset, directories = pe_tables(starter)
+    if number_at(directories - 112 + 68, 2) != 2:
+        refuse("the Windows starter must not open a console")
+    resources = offset(number_at(directories + 16))
+    count = number_at(resources + 12, 2) + number_at(resources + 14, 2)
+    kinds = {number_at(resources + 16 + 8 * i) for i in range(count)}
+    if not {3, 14, 16} <= kinds:  # RT_ICON, RT_GROUP_ICON, RT_VERSION
+        refuse("the Windows starter needs the runner's icon and version")
+    folder = app / "versions"
+    if (not (folder / number / "lalia.exe").is_file() or
+            {p.name for p in folder.iterdir()} != {number, f"{number}.chosen"} or
+            (folder / f"{number}.chosen").read_bytes()):
+        refuse("expected the chosen Windows version alone")
+
+
+def add_windows_start(app, version):
+    # Reuse the runner's compiled Runner.rc: exactly its icon and version.
+    resource, = (ROOT / "app/build/windows/x64/runner").rglob("Release/Runner.res")
+    msvc = "x86_64-pc-windows-msvc"
+    subprocess.run(["cargo", "rustc", "--locked", "--release", "--target", msvc,
+                    "--config", f'target.{msvc}.rustflags=["-C", "target-feature=+crt-static"]',
+                    "-p", "lalia-start", "--bin", "lalia-start", "--", "-C", f"link-arg={resource}"],
+                   cwd=ROOT, check=True)
+    shutil.copyfile(TARGET / msvc / "release/lalia-start.exe", app / "lalia.exe")
+    version.with_suffix(".chosen").touch()
+    check_windows_start(app, version.name)
+
+
+def archive_windows(app, archive):
+    with zipfile.ZipFile(archive, "x", zipfile.ZIP_DEFLATED) as target:
+        for path in sorted(app.rglob("*")):
+            if path.is_symlink():
+                refuse("a Windows download cannot contain a link")
+            if path.is_file():
+                target.write(path, path.relative_to(app.parent).as_posix())
+
+
 def anyone(entry):
     """The same owner and rights on every machine, whatever its umask is."""
     mode = 0o755 if entry.isdir() or entry.mode & 0o111 else 0o644
@@ -642,8 +689,8 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
     system = "windows" if desktop_notices.windows_has_voice(edition) else edition
     if edition == "macos-media":
         system = "macos"
-        if os.environ.get("LALIA_RELEASE") or os.environ.get("LALIA_FONT_PACK"):
-            refuse("the Mac media trial requires a public build without updates")
+        if os.environ.get("LALIA_FONT_PACK"):
+            refuse("the Mac build must have only the public fonts")
     build, check, suffix = {
         "linux": ("app/build/linux/x64/release/bundle", check_linux, ".tar.gz"),
         "windows": ("app/build/windows/x64/runner/Release", check_windows, ".zip"),
@@ -652,10 +699,10 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
     tools = out / "tools"
     tools.mkdir(parents=True)
     stage = out / "stage"
-    app = stage / ("Lalia.app" if system == "macos" else "lalia")
-    # Several versions stand beside each other on Linux. A build for developers is 0.
+    app = stage / {"macos": "Lalia.app", "windows": "Lalia", "linux": "lalia"}[system]
+    # Several versions stand beside each other. A build for developers is 0.
     number = os.environ.get("LALIA_RELEASE", "0").split()[0]
-    inner = app / "versions" / number if system == "linux" else app
+    inner = app / "versions" / number if system != "macos" else app
     # macOS bundles are full of links. Copy them as links.
     shutil.copytree(ROOT / build, inner, symlinks=True,
                     ignore=windows_build_files if system == "windows" else None)
@@ -676,12 +723,13 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
     worker_pair(TARGET, system, pin, stage=inner)
     check_worker(inner, system, pin)
     player = stage_player(inner, sdk) if edition == "windows-films" else {}
-    check_hooks(app, tools)
+    check_hooks(inner, tools)
     if edition == "macos-media":
         check = check_macos_media
     startup = check(inner, player) if system == "windows" else check(inner)
     if system == "windows":
         subprocess.run([sys.executable, "-B", ROOT / "tool/share-check.py", inner], check=True)
+        add_windows_start(app, inner)
     if system == "linux":
         add_start(app, inner, startup)
     shutil.copy(ROOT / f"tool/start/{system}.txt", (stage if system == "macos" else app) / "READ ME.txt")
@@ -698,9 +746,7 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
     elif system == "macos":
         subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", stage, archive], check=True)
     else:
-        with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as target:
-            for path in sorted(p for p in stage.rglob("*") if p.is_file()):
-                target.write(path, path.relative_to(stage).as_posix())
+        archive_windows(app, archive)
     shutil.rmtree(stage)
     write_sum(archive)
     with tempfile.TemporaryDirectory() as folder:
@@ -710,11 +756,14 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
         worker_pair(TARGET, system, pin, stage=extracted)
         check_worker(extracted, system, pin)
         if system == "windows":
-            check_windows_voice(unpacked / "lalia", ROOT / "target/libs/noise/noise", edition)
+            check_windows_start(unpacked / "Lalia", number)
+            subprocess.run([sys.executable, "-B", ROOT / "tool/start/windows-test.py",
+                            unpacked / "Lalia/lalia.exe"], check=True)
+            check_windows_voice(extracted, ROOT / "target/libs/noise/noise", edition)
         if edition == "windows-films":
-            check_player(unpacked / "lalia", player)
-            check_windows(unpacked / "lalia", player)
-            subprocess.run([sys.executable, "-B", ROOT / "tool/windows-player.py", unpacked / "lalia"], check=True)
+            check_player(extracted, player)
+            check_windows(extracted, player)
+            subprocess.run([sys.executable, "-B", ROOT / "tool/windows-player.py", extracted], check=True)
         elif edition == "macos-media":
             import player_checks
             check_fonts(unpacked / "Lalia.app")

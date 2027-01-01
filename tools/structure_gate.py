@@ -43,6 +43,7 @@ ALLOWED_INTERNAL_DEPS: Dict[str, Set[str]] = {
     "lalia-voice": set(),
     "lalia-screen": {"lalia-proto"},
     "lalia-release": set(),
+    "lalia-start": set(),
     "lalia-service": {"lalia-proto"},
     "lalia-bridge": {"lalia-node"},
     "lalia-test-fixtures": {"lalia-core", "lalia-proto"},

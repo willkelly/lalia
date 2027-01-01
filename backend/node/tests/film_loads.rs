@@ -196,11 +196,20 @@ fn key(device: &Device, chat: usize) -> Option<FileKey> {
 impl World {
     /// The other one has it too if `both`.
     async fn new(dir: &Path, both: bool, first: usize) -> Self {
+        Self::with_addresses(dir, both, first, [std::net::Ipv4Addr::LOCALHOST; 3]).await
+    }
+
+    async fn with_addresses(
+        dir: &Path,
+        both: bool,
+        first: usize,
+        ips: [std::net::Ipv4Addr; 3],
+    ) -> Self {
         let mut devices = Vec::new();
         for seed in 1..=3 {
             let dir = dir.join(seed.to_string());
             std::fs::create_dir(&dir).unwrap();
-            let device = Device::open(seed, &dir).await;
+            let device = Device::open_at(seed, &dir, ips[usize::from(seed - 1)]).await;
             device.apply(&roster(1, true)).await;
             devices.push(device);
         }
@@ -841,6 +850,201 @@ impl World {
 }
 
 const CAPTION: &[u8] = b"1\n00:00:02,000 --> 00:00:03,500\nThe bridge\n";
+
+// Linux routes the whole of 127/8 through loopback. Give the two sources
+// different addresses so they don't appear to share an outside line.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_givers_start_disjoint_ranges_before_either_delivers_a_piece() {
+    shared_film(None);
+}
+
+#[cfg(target_os = "linux")]
+enum Change {
+    Lose(usize),
+    Cancel,
+    Revoke,
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cancelling_after_many_seeks_stops_both_givers() {
+    shared_film(Some((18 << 20, Change::Cancel)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn leaving_the_chat_stops_both_givers() {
+    shared_film(Some((17 << 20, Change::Revoke)));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_seek_during_a_shared_download_survives_a_change_of_giver() {
+    Hegel::new(|tc| {
+        let offset = tc.draw(
+            gs::integers::<u64>()
+                .min_value(14 << 20)
+                .max_value(19 << 20),
+        );
+        let lost = usize::from(tc.draw(gs::booleans()));
+        shared_film(Some((offset, Change::Lose(lost))));
+    })
+    .settings(Settings::new().test_cases(6))
+    .run();
+}
+
+#[cfg(target_os = "linux")]
+fn shared_film(seek: Option<(u64, Change)>) {
+    let dir = tempfile::tempdir().unwrap();
+    worker::run(async {
+        let addresses = [1, 2, 3].map(|n| std::net::Ipv4Addr::new(127, 0, 0, n));
+        let mut w = World::with_addresses(dir.path(), false, 0, addresses).await;
+        let mut data = vec![0; (21 << 20) + 123];
+        blake3::Hasher::new().finalize_xof().fill(&mut data);
+        let row = post_file(&w.givers[0], dir.path(), "large.mkv", &data).await;
+        w.until("both peers see the film", |w| {
+            [&w.givers[1], &w.watcher]
+                .iter()
+                .all(|d| d.shown(row.key.chat).contains(&row.file.name))
+        })
+        .await;
+        let taker = w.watcher.node.clone();
+        let mut requests = taker.file_requests();
+        let asked = taker.want_file(row.key.clone(), None).await.unwrap();
+        assert_eq!(asked, Asked::Done);
+        let first =
+            requests.wait_for(|r| r.is_some_and(|(_, hash, at)| hash == row.file.hash && at == 0));
+        let (giver, _, _) = w.during("the first range", first).await.unwrap().unwrap();
+        assert_eq!(giver, w.givers[0].id);
+        // Permits belong to the whole taker. Open while only the first
+        // giver can spend them, so the prefix is certain to be here.
+        let player = if let Some((offset, change)) = seek {
+            taker.let_come(Some(3));
+            let open = taker.film_when_here(&row.key, 1);
+            let mut film = w
+                .during("open the shared film", open)
+                .await
+                .unwrap()
+                .unwrap();
+            taker.let_come(Some(0));
+            if matches!(change, Change::Cancel) {
+                // Interrupt more requests than a connection can answer.
+                // Each backwards jump needs a fresh request even within NEAR.
+                for i in 1..=65 {
+                    let at = (4 << 20) - i * PIECE;
+                    w.during("a backwards jump", async {
+                        tokio::select! {
+                            _ = film.read(at, 1) => panic!("unexpected data at {at}"),
+                            r = requests.wait_for(|r| r.is_some_and(|(_, _, pos)| pos == at)) => drop(r.unwrap()),
+                        }
+                    }).await;
+                }
+                assert!(*w.watcher.file_connections.borrow() > 1);
+            }
+            Some((film, offset, change))
+        } else {
+            None
+        };
+        // The second offer comes after a request for the whole gap.
+        let other = w.givers[1].node.clone();
+        let asked = other.want_file(row.key.clone(), None).await.unwrap();
+        assert_eq!(asked, Asked::Done);
+        w.until("a second whole copy", |_| {
+            other
+                .files(&chats())
+                .iter()
+                .any(|(r, s)| r.key == row.key && *s == FileState::Here)
+        })
+        .await;
+        let later = requests
+            .wait_for(|r| r.is_some_and(|(peer, hash, _)| hash == row.file.hash && peer != giver));
+        let (helper, _, at) = w
+            .during("a range from the new giver", later)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(at % PIECE, 0);
+        let (first, done) = w.giving().unwrap();
+        if player.is_none() {
+            assert_eq!(done, 0);
+            assert!(at > 0);
+            assert_eq!(*w.watcher.file_connections.borrow(), 2);
+        }
+        assert_ne!(helper, w.givers[first].id);
+        let mut pending = None;
+        let lost = if let Some((mut film, offset, change)) = player {
+            let mut read =
+                Box::pin(async move { film.read(offset, 1).await.map(|bytes| bytes.as_ref()[0]) });
+            let wanted = offset / PIECE * PIECE;
+            w.during("a new request at the seek", async {
+                tokio::select! {
+                    _ = &mut read => panic!("unexpected data at {offset}"),
+                    r = requests.wait_for(|r| r.is_some_and(|(_, _, pos)| pos == wanted)) => drop(r.unwrap()),
+                }
+            }).await;
+            match change {
+                Change::Lose(lost) => {
+                    pending = Some((read, offset));
+                    lost
+                }
+                Change::Cancel | Change::Revoke => {
+                    if matches!(change, Change::Cancel) {
+                        taker.cancel_file(row.key.clone()).await.unwrap();
+                    } else {
+                        w.watcher.apply(&roster(2, false)).await;
+                    }
+                    w.during("the read ends without its bytes", read)
+                        .await
+                        .unwrap_err();
+                    w.during("both requests end without a permit", taker.files_rest())
+                        .await
+                        .unwrap();
+                    assert!(!w.is_here());
+                    for device in w.givers.iter().chain([&w.watcher]) {
+                        worker::shutdown(&device.node, "device").await;
+                    }
+                    return;
+                }
+            }
+        } else {
+            first
+        };
+        // The first connection owns no special part of the remaining job.
+        w.away = Some(lost);
+        w.givers[lost].restart().await;
+        let gone = taker.files_unlinked(w.givers[lost].id);
+        w.during("the old Link has ended", gone).await.unwrap();
+        w.until("only one giver remains", |w| {
+            w.giving().is_some_and(|(n, _)| n != lost)
+        })
+        .await;
+        taker.let_come(None);
+        if let Some((read, offset)) = pending {
+            let byte = w.during("read after losing a giver", read).await.unwrap();
+            assert_eq!(byte, data[offset as usize]);
+        }
+        w.until("one giver fills every gap", |_| {
+            taker
+                .files(&chats())
+                .iter()
+                .any(|(r, s)| r.key == row.key && *s == FileState::Here)
+        })
+        .await;
+        let mut film = taker.film_when_here(&row.key, 1).await.unwrap().unwrap();
+        for (i, part) in data.chunks(1 << 20).enumerate() {
+            let bytes = film
+                .read((i as u64) << 20, u32::try_from(part.len()).unwrap())
+                .await
+                .unwrap();
+            assert!(bytes.as_ref() == part);
+        }
+        drop(film);
+        for device in w.givers.iter().chain([&w.watcher]) {
+            worker::shutdown(&device.node, "device").await;
+        }
+    });
+}
 
 async fn post_file(device: &Device, dir: &Path, name: &str, bytes: &[u8]) -> FileRow {
     let chat = chats()[0];

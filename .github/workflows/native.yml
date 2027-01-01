@@ -9,11 +9,11 @@ on:
       release:
         description: Number and version of a release, like "7 0.3.0". Empty for a build without updates.
       windows_voice:
-        description: Windows voice and films. Build only this x64 trial and leave release empty.
+        description: Windows voice and films. Build only this x64 app.
         type: boolean
         default: false
       macos_media:
-        description: Build only the experimental Mac voice and film app. Leave release empty and Windows voice off.
+        description: Build only the Mac voice and film app. Leave Windows voice off.
         type: boolean
         default: false
       windows_screens:
@@ -126,7 +126,8 @@ jobs:
           echo "CARGO_PROFILE_RELEASE_DEBUG=line-tables-only" >> "$GITHUB_ENV"
           echo "LALIA_WINDOWS_SYMBOLS=$(cygpath -m "$PWD/out/symbols")" >> "$GITHUB_ENV"
       # Only so that our own build of the release can be compared with this one.
-      - name: Say which release this is
+      - &release
+        name: Say which release this is
         if: inputs.release != ''
         env:
           RELEASE: ${{ inputs.release }}
@@ -299,13 +300,10 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 120
     steps:
-      - name: Require an x64 trial without updates
-        env:
-          RELEASE: ${{ inputs.release }}
-        run: |
-          test "$RUNNER_ARCH" = X64
-          test -z "$RELEASE" || { echo "::error::Leave release empty for the Windows trial"; exit 1; }
+      - name: Require x64
+        run: test "$RUNNER_ARCH" = X64
       - *checkout
+      - *release
       - name: Check WASAPI with the Windows SDK before fetching dependencies
         run: python3 tool/parts/sound/wasapi-fault.py control
       - name: Check the voice worker with MSVC
@@ -406,7 +404,8 @@ jobs:
 
           with ZipFile("out/lalia-windows-films.zip") as pack:
               for name in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
-                  (Path("target/speaker/Release") / name).write_bytes(pack.read("lalia/" + name))
+                  member, = (p for p in pack.namelist() if p.startswith("Lalia/versions/") and p.endswith("/" + name))
+                  (Path("target/speaker/Release") / name).write_bytes(pack.read(member))
           PY
           sha256sum target/speaker/Release/{speaker_trial,speaker_fault}.exe
           sha256sum target/speaker/Release/{msvcp140,vcruntime140,vcruntime140_1}.dll
@@ -425,10 +424,10 @@ jobs:
         if: ${{ !cancelled() && hashFiles('out/lalia-windows-films.zip') != '' }}
         run: |
           python3 tool/desktop-pack.py --unpack out unpacked
-          python3 tool/two-copies.py unpacked/lalia/lalia.exe out/tools/lalia-profile.exe result
+          python3 tool/two-copies.py unpacked/Lalia/lalia.exe out/tools/lalia-profile.exe result
       - name: Close 40 first windows at different times and wait for each process
-        if: ${{ !cancelled() && hashFiles('unpacked/lalia/lalia.exe') != '' }}
-        run: python3 tool/two-copies.py unpacked/lalia/lalia.exe out/tools/lalia-profile.exe result/closes --close-series
+        if: ${{ !cancelled() && hashFiles('unpacked/Lalia/lalia.exe') != '' }}
+        run: python3 tool/two-copies.py unpacked/Lalia/lalia.exe out/tools/lalia-profile.exe result/closes --close-series
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && hashFiles('result/**') != ''
         with:
@@ -452,14 +451,13 @@ jobs:
     timeout-minutes: 180
     env: *mac-target
     steps:
-      - name: Require a separate trial without updates
+      - name: Require a separate Mac build
         env:
-          RELEASE: ${{ inputs.release }}
           WINDOWS: ${{ inputs.windows_voice }}
         run: |
-          test -z "$RELEASE" || { echo "::error::Leave release empty for the Mac trial"; exit 1; }
           test "$WINDOWS" != true || { echo "::error::Dispatch the two trials separately"; exit 1; }
       - *checkout
+      - *release
       - name: Require the public snapshot
         run: |
           grep -qx dedcae88c backend/api/tests/omitted-profiles.txt
@@ -489,6 +487,7 @@ jobs:
           key=$(shasum -a 256 "$RUNNER_TEMP/inputs")
           echo "key=mac-trial-${key%% *}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: inputs.release == ''
         id: kept
         with: &mac-native
           path: ${{ runner.temp }}/native.tar
@@ -530,7 +529,7 @@ jobs:
           lipo -create target/{aarch64,x86_64}-apple-darwin/release/liblalia_voice.a \
             -output target/liblalia_voice.a
       - name: Keep just the native inputs to the app and its notices
-        if: steps.kept.outputs.cache-hit != 'true'
+        if: inputs.release == '' && steps.kept.outputs.cache-hit != 'true'
         run: |
           echo "native parts built new for key ${{ steps.native.outputs.key }}"
           tar cf "$RUNNER_TEMP/native.tar" \
@@ -541,7 +540,7 @@ jobs:
           tar tf "$RUNNER_TEMP/native.tar" > "$RUNNER_TEMP/files"
           if grep -Ei '\.(tt[fc]|ot[fc]|woff2?|dfont|pf[ab]|pack)$' "$RUNNER_TEMP/files"; then exit 1; fi
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.kept.outputs.cache-hit != 'true'
+        if: inputs.release == '' && steps.kept.outputs.cache-hit != 'true'
         with: *mac-native
       - name: Build the media app without starting it
         working-directory: app
@@ -716,7 +715,7 @@ jobs:
               xvfb-run -a -s "-screen 0 1280x800x24" \
                 python3 tool/start/linux-app-test.py got/lalia-linux/lalia-linux.tar.gz "$tool" result/starter ;;
             windows)
-              python3 tool/two-copies.py unpacked/lalia/lalia.exe "$tool.exe" result ;;
+              python3 tool/two-copies.py unpacked/Lalia/lalia.exe "$tool.exe" result ;;
             macos)
               chmod +x "$tool"
               python3 tool/two-copies.py unpacked/Lalia.app/Contents/MacOS/Lalia "$tool" result ;;

@@ -2,7 +2,8 @@ Lalia for Windows
 
 1. Right-click the downloaded zip file, choose "Extract All", and open the
    new folder. Do not start Lalia from inside the zip file.
-2. Start lalia.exe.
+2. Start lalia.exe in the Lalia folder. Keep the versions folder beside it.
+   If you make a shortcut, point it at this lalia.exe.
 
 Windows will probably say "Windows protected your PC". It does so for every
 program that few people have downloaded and that carries no paid signature.

@@ -251,6 +251,9 @@ def describe(path, app, player, mac=None):
     # Only files traced to the pinned kit by stage_player(), never an
     # arbitrary DLL with a similar name already in the app.
     name = path.relative_to(app).as_posix()
+    if name == "lalia.exe" and (app / "versions").is_dir():
+        return "The Windows starter of Lalia, with the Rust standard library.", [LALIA, RUST]
+    name = re.sub(r"^versions/[0-9]+/", "", name)
     if name in player:
         if name == "lalia_player.dll":
             return "Lalia's film player, including Rubber Band.", [LALIA, BAND]
@@ -502,7 +505,7 @@ def texts_in(folder, system=None, *, player=(), sdk=None):
         check_libraries(folder / "lalia", header, entries, linux_licenses(), text_of(GPL3))
     elif windows_has_voice(system):
         reviewed = linux_licenses()
-        check_libraries(folder / "lalia", header, entries, {name: reviewed[name] for name in VOICE}, player=player)
+        check_libraries(folder / "Lalia", header, entries, {name: reviewed[name] for name in VOICE}, player=player)
     if system in ("windows-films", "macos-media"):
         if FONT_CREDIT not in header:
             refuse("missing FreeType credit")
@@ -518,7 +521,7 @@ def texts_in(folder, system=None, *, player=(), sdk=None):
         if hashlib.sha256(lgpl.encode()).hexdigest() != LGPL21_SHA:
             refuse(f"{LGPL21}: changed LGPL 2.1 text")
         expected = {**extra, BAND: known[BAND], WINDOWS_GST: (hashlib.sha256(text.encode()).hexdigest(), terms)}
-        check_libraries(folder / "lalia", header, entries, expected, text_of(WINDOWS_GPL3), player)
+        check_libraries(folder / "Lalia", header, entries, expected, text_of(WINDOWS_GPL3), player)
     elif system == "macos-media":
         app = folder / "Lalia.app"
         reviewed = {name: known[name] for name in (*VOICE, BAND, *extra)}
@@ -562,7 +565,7 @@ def unnamed(folder, parts, system=None, *, player=(), sdk=None):
     parts = set(parts)
     mac = mac_parts(folder / "Lalia.app") if system == "macos-media" else None
     for path in programs(folder):
-        parts.update(describe(path, folder / "lalia" if player else folder, player, mac)[1])
+        parts.update(describe(path, folder / "Lalia" if player else folder, player, mac)[1])
     texts = texts_in(folder, system, player=player, sdk=sdk)
     places = sources_in(folder, system)
     fonts = {path.name.removesuffix("-LICENSE.txt"): path.read_text("utf-8") for path in folder.rglob("*-LICENSE.txt")}

@@ -357,7 +357,7 @@ class Libraries(unittest.TestCase):
             self.assertEqual(dict(notices.library_sources("windows-voice", root)), voice)
             places = dict(notices.library_sources("windows-films", root))
             self.assertEqual(places, voice | notices.FILM_SOURCES)
-            app = root / "unpacked/lalia"
+            app = root / "unpacked/Lalia"
             app.mkdir(parents=True)
             self.check_kit_sources(app, places)
             (app / "LICENSE.txt").write_text("Lalia")
@@ -431,9 +431,10 @@ class Names(unittest.TestCase):
             contents = app / "Contents"
             contents.mkdir(parents=True)
             version, build = packing.app_version((ROOT / "app/pubspec.yaml").read_text("utf-8"))
-            info = {"CFBundleShortVersionString": version, "CFBundleVersion": build}
+            info = {"CFBundleShortVersionString": version, "CFBundleVersion": build, "CFBundleExecutable": "Lalia"}
             (contents / "Info.plist").write_bytes(plistlib.dumps(info))
-            runner, core = contents / "Lalia", contents / "liblalia_api.dylib"
+            runner, core = contents / "MacOS/Lalia", contents / "liblalia_api.dylib"
+            runner.parent.mkdir()
             for path in (runner, core):
                 path.write_bytes(b"\xca\xfe\xba\xbe")
             checked, slices = [], []
@@ -496,13 +497,14 @@ class Names(unittest.TestCase):
         shown.remove("lalia_take_picked_sound")
         bindings = (ROOT / "app/lib/core/frb/frb_generated.io.dart").read_text()
         for operation in ("increment", "decrement"):
-            name = (f"frbgen_lalia_rust_arc_{operation}_strong_count_RustOpaque_"
-                    "flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMovingPicture")
-            self.assertIn(name, shown)
-            self.assertIn(f"'{name}'", bindings)
-            self.assertIsNone(packing.SHOWN.fullmatch(name + "_extra"))
-            self.assertIsNone(packing.SHOWN.fullmatch(name.replace("MovingPicture", "Picture")))
-            self.assertIsNone(packing.SHOWN.fullmatch(name.replace(operation, "reset")))
+            for handle in ("MovingPicture", "Updates"):
+                name = (f"frbgen_lalia_rust_arc_{operation}_strong_count_RustOpaque_"
+                        f"flutter_rust_bridgefor_generatedRustAutoOpaqueInner{handle}")
+                self.assertIn(name, shown)
+                self.assertIn(f"'{name}'", bindings)
+                self.assertIsNone(packing.SHOWN.fullmatch(name + "_extra"))
+                self.assertIsNone(packing.SHOWN.fullmatch(name.replace(handle, "Picture")))
+                self.assertIsNone(packing.SHOWN.fullmatch(name.replace(operation, "reset")))
         self.assertEqual([name for name in sorted(shown) if not packing.SHOWN.fullmatch(name)], [],
                          "hide it, or add it to SHOWN in desktop-pack.py if the app takes it by this name")
 
@@ -672,6 +674,50 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    @unittest.skipUnless((ROOT / "tool/private-windows.py").is_file(), "only in the private checkout")
+    def test_the_windows_starter_is_independent_and_both_archives_hold_the_same_app(self):
+        private = importlib.import_module("private-windows")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            app = out / "Lalia"
+            version = app / "versions/4"
+            version.mkdir(parents=True)
+            (version / "lalia.exe").write_bytes(b"the window")
+            (version / "typefaces.pack").write_bytes(b"synthetic")
+            version.with_suffix(".chosen").touch()
+            starter = app / "lalia.exe"
+            starter.write_bytes(windows_program([], ["vcruntime140.dll"]))
+            with self.assertRaisesRegex(SystemExit, "non-system"):
+                packing.check_windows_start(app, "4")
+            data = bytearray(windows_program(["user32.dll"], []))
+            starter.write_bytes(data)
+            with self.assertRaisesRegex(SystemExit, "console"):
+                packing.check_windows_start(app, "4")
+            data[0x58 + 68] = 2
+            data[0x58 + 112 + 16:0x58 + 112 + 20] = (0x1500).to_bytes(4, "little")
+            data[0x1500 + 14] = 3
+            for i, kind in enumerate([3, 14, 16]):
+                data[0x1500 + 16 + i * 8] = kind
+            starter.write_bytes(data)
+            packing.check_windows_start(app, "4")
+            with self.assertRaisesRegex(SystemExit, "chosen"):
+                packing.check_windows_start(app, "5")
+            commit, keys = "d" * 40, b"synthetic public list\n"
+            library = f"lalia release build 4 0.0.4 {commit}\n".encode() + keys + b"end of release build\n"
+            private.release(library, "4", "0.0.4", commit, keys)
+            for other in [library + b"LALIA-UPDATE-TRIAL", library * 2, b"developer"]:
+                with self.assertRaisesRegex(ValueError, "Wrong release"):
+                    private.release(other, "4", "0.0.4", commit, keys)
+            (version / "lalia_api.dll").write_bytes(library)
+            update = private.archives(app, "4", "0.0.4", out)
+            with tarfile.open(update) as archive:
+                self.assertEqual({item.name for item in archive if item.isfile()},
+                                 {"lalia/versions/4/" + p.name for p in version.iterdir()})
+            with tarfile.open(update, "w:gz") as archive:
+                archive.add(version / "lalia.exe", "lalia/versions/4/lalia.exe")
+            with self.assertRaisesRegex(ValueError, "Incomplete Windows update"):
+                private.compare(out / "lalia-windows-0.0.4.zip", update, app, "4")
+
     def test_the_release_matches_both_parts_of_the_app_version(self):
         pubspec = "name: lalia\nversion: 0.3.0+7\n"
         self.assertEqual(packing.app_version(pubspec, ["7", "0.3.0"]), ("0.3.0", "7"))
@@ -733,6 +779,9 @@ class Archive(unittest.TestCase):
                         library.write_bytes(clean + marker)
                         with self.assertRaisesRegex(SystemExit, "trial code"):
                             packing.worker_pair(target, system, pin, save=True)
+                    library.write_bytes(clean + b"LALIA-UPDATE-TRIAL")
+                    with self.assertRaisesRegex(SystemExit, "update trial key"):
+                        packing.worker_pair(target, system, pin, save=True)
                     for fixture in ("34f0615e55a0f7569f57656344ee293af06d938243579dbf41cb3a9933a1f1aa",
                                     "5793cdf1e9ac657d69a45ddf3d41dfab2329e790fa379a835fb713b79a2c7675",
                                     "8f846ade45f6514267f8bbcde387165d9b2e9bd4061a10716328feee4a31c98b",

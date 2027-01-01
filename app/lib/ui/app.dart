@@ -14,7 +14,7 @@ import 'package:flutter/services.dart';
 import '../core/core.dart' show CoreFailure, DiskIoFailure;
 import '../core/line_core.dart' show HistoryRecovery, RecoveryStatus;
 import '../core/network_pairing.dart' show FriendProfile;
-import '../core/open_io.dart' show closeWindow, leaveApp;
+import '../core/open_io.dart' show closeWindow, endOf, finishUpdate, leaveApp;
 import '../core/voice.dart' show VoiceCore;
 import '../core/protocol.dart'
     show
@@ -418,13 +418,21 @@ class ShellState extends State<Shell> {
     final wasClosing = _closing;
     if (!wasClosing) _stopInput();
     try {
-      if (await store.requestExit(closeWindow: _closeWindow)) {
+      if (await store.requestExit(
+        closeWindow: () => closeWindow(store.core, () => _window('drain')),
+      )) {
+        await finishUpdate(store.core);
+        if (endOf(store.core) case final code? when _windows) {
+          await _window('exitCode', code);
+        }
         leaveApp(store.core);
         return AppExitResponse.exit;
       }
       if (mounted && !wasClosing) _resumeInput();
       return AppExitResponse.cancel;
     } on Object catch (error, stack) {
+      // Saving or starting the new version can fail after the window hid.
+      await _window('show');
       _failedClose(error, stack);
       return AppExitResponse.cancel;
     }
@@ -647,16 +655,6 @@ class ShellState extends State<Shell> {
       ).invokeMethod<void>(method, count);
     } on PlatformException {
       // Keep the window visible until normal shutdown on an older runner.
-    }
-  }
-
-  Future<void> _closeWindow() async {
-    try {
-      await closeWindow(store.core, () => _window('drain'));
-    } on Object {
-      // The reason must be seen, so the window comes back.
-      await _window('show');
-      rethrow;
     }
   }
 

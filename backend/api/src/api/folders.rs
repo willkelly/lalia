@@ -353,7 +353,27 @@ pub struct LeftOutDto {
     pub unread: u64,
 }
 
-pub(super) fn view(node: &Node) -> FoldersDto {
+pub(super) type Shares = Result<Option<Vec<SharedFolderDto>>, String>;
+
+pub(super) fn view(
+    node: &Node,
+    shares: Shares,
+    previous: Option<&FoldersDto>,
+) -> Result<FoldersDto, Ended> {
+    let shared = match shares {
+        Ok(shared) => shared,
+        Err(error) => {
+            if let Some(ended) = node.ended() {
+                return Err(ended);
+            }
+            tracing::error!(error, "read the shared folders");
+            // A failed read cannot tell us that a share has gone away.
+            if let Some(previous) = previous {
+                return Ok(previous.clone());
+            }
+            None
+        }
+    };
     let [asked, waited] = node.files_asked_for();
     let spots = |files: BTreeSet<(ShareKey, String)>| {
         let spot = |(key, path)| FolderSpotDto {
@@ -362,11 +382,7 @@ pub(super) fn view(node: &Node) -> FoldersDto {
         };
         files.into_iter().map(spot).collect()
     };
-    let shared = shared(node).unwrap_or_else(|error| {
-        tracing::error!(error, "read the shared folders");
-        None
-    });
-    FoldersDto {
+    Ok(FoldersDto {
         known: shared.is_some(),
         can: FoldersCanDto {
             // Only where the walk checks identity and location on open handles.
@@ -381,11 +397,11 @@ pub(super) fn view(node: &Node) -> FoldersDto {
         chosen: node.first_look().map(chosen),
         asked: spots(asked),
         waited: spots(waited),
-    }
+    })
 }
 
 /// Every folder that is shared now. None until that is known.
-fn shared(node: &Node) -> Result<Option<Vec<SharedFolderDto>>, String> {
+pub(super) fn shared(node: &Node) -> Shares {
     let Some(shares) = node.shares_in_order().map_err(|e| format!("{e:#}"))? else {
         return Ok(None);
     };

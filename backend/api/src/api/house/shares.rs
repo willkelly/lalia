@@ -394,6 +394,45 @@ fn house_shares_the_disk_mounted_by_the_operator() {
 }
 
 #[test]
+fn a_failed_read_cannot_remove_a_share_from_a_frame() {
+    let temp = prepare();
+    let root = temp.path();
+    let library = root.join(CALIBRE);
+    fs::create_dir(&library).unwrap();
+    fs::write(library.join("book.epub"), contents(CALIBRE, 0)).unwrap();
+    let (session, node) = start_folders(root);
+    let id = session.session_id;
+    share(&session, &node, root, CALIBRE, 1);
+    wait(node.looks_end()).unwrap();
+    wait(node.lists_read()).unwrap();
+    let rt = get_session(id).unwrap();
+    let mut reader = Reader::default();
+    let failed = |_: &Node| Err("disk".to_owned());
+    let first = rt.frame_with(&mut reader, 0, failed).unwrap().unwrap();
+    assert!(!first.folders.unwrap().known);
+    let frame = rt.frame(&mut reader, 0).unwrap().unwrap();
+    let folders = frame.folders.unwrap();
+    assert_eq!(folders.shared.len(), 1);
+    assert_eq!(folders.shared[0].name, CALIBRE);
+
+    // A lost frame needs the whole view, even if the disk now fails.
+    let again = rt.frame_with(&mut reader, 0, failed).unwrap().unwrap();
+    assert_eq!(again.folders.as_ref(), Some(&folders));
+    show_windows(id, 1, vec![], vec![]).unwrap();
+    let end = rt.frame_with(&mut reader, again.number, |node| {
+        let poison =
+            || node.inspect_sync(|_, _, _, _| std::panic::resume_unwind(Box::new("planted")));
+        assert!(std::panic::catch_unwind(AssertUnwindSafe(poison)).is_err());
+        folders::shared(node)
+    });
+    assert_eq!(end.unwrap_err(), Ended::Fault);
+    assert_eq!(reader.folders, folders);
+    drop(rt);
+    drop(node);
+    close_session(id).unwrap();
+}
+
+#[test]
 fn changing_metadata_does_not_hold_up_books() {
     let temp = prepare();
     let root = temp.path();

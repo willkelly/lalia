@@ -980,6 +980,66 @@ void main() {
     expect(port.asked, [null, null, null, null, null]);
   });
 
+  test('only the current accepted read hands a release to the app', () async {
+    final port = _Screen();
+    final seen = <String>[];
+    final devices = Devices(
+      port,
+      looking: (now) => seen.add(now ? 'looking' : 'done'),
+      noRelease: (reached) => seen.add(reached ? 'nothing' : 'offline'),
+      offered: (bytes) => seen.add('release ${bytes.single}'),
+      removed: () => seen.add('removed'),
+    );
+    final good = {'roster': 'Ag==', 'release': 'Aw==', 'pass': 'private'};
+    port.replies.addAll([
+      {...good, 'refused': 'stale', 'release': 'BA=='},
+      good,
+      {...good, 'release': '%%%'},
+      {'roster': 'Ag=='},
+      {...good, 'refused': false},
+      {...good, 'refused': 'device_removed'},
+    ]);
+    for (var i = 0; i < 5; i++) {
+      devices.refresh();
+      await devices.ended;
+    }
+    port.silent = true;
+    devices.refresh();
+    await devices.ended;
+    port.silent = false;
+    port.replies.add(good);
+    port.hold = Completer();
+    port.decided = Completer();
+    devices.refresh();
+    await port.decided!.future;
+    final ended = devices.close();
+    port.hold!.complete();
+    await ended;
+    expect(port.taken, [2, 2, 2, 2, 2, 2]);
+    expect(seen, [
+      'looking',
+      'release 3',
+      'done',
+      'looking',
+      'nothing',
+      'done',
+      'looking',
+      'nothing',
+      'done',
+      'looking',
+      'offline',
+      'done',
+      'looking',
+      'removed',
+      'done',
+      'looking',
+      'offline',
+      'done',
+      'looking',
+      'done',
+    ]);
+  });
+
   test('a refusal while something else runs is asked about later', () async {
     final port = _Screen();
     final devices = Devices(port);
@@ -1327,6 +1387,8 @@ class _Screen implements Core, DevicesPort {
   bool admin = false;
   bool? house;
   final List<DeviceAct?> asked = [];
+  final replies = <Map<String, Object?>>[];
+  final taken = <int>[];
   String? refused;
 
   /// What the service says to whoever asks for the newest roster.
@@ -1426,15 +1488,17 @@ class _Screen implements Core, DevicesPort {
     final word = ask.act == null ? gone : refused;
     if (decided case final d? when !d.isCompleted) d.complete();
     await hold?.future;
-    return (request: null, refused: word);
+    return (request: replies.isEmpty ? null : Uint8List(1), refused: word);
   }
 
   @override
-  Future<Map<String, Object?>> post(String what, Map<String, String> body) =>
-      throw UnimplementedError();
+  Future<Map<String, Object?>> post(
+    String what,
+    Map<String, String> body,
+  ) async => replies.removeAt(0);
 
   @override
-  Future<void> take(Uint8List roster) => throw UnimplementedError();
+  Future<void> take(Uint8List roster) async => taken.add(roster.single);
 
   @override
   void abort() {}

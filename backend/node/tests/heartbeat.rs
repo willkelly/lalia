@@ -106,7 +106,12 @@ fn a_word_that_nobody_says_is_waited_for_in_vain() {
 /// looked for it and before the test as a whole does.
 #[test]
 fn the_wait_inside_says_what_it_lacks() {
-    let why = fails(FAST, async |_node| {
+    let chat = profile::personal();
+    let why = fails(FAST, async |node| {
+        node.apply_roster(profile::roster(&[chat], 1, |_| false))
+            .await
+            .unwrap();
+        node.rebuild(chat).await.unwrap();
         let missing = || "nobody says it".into();
         let word = worker::waits_or("a word", missing, pending::<()>());
         tokio::join!(word, async { worker::give_up() });
@@ -116,6 +121,10 @@ fn the_wait_inside_says_what_it_lacks() {
         "{why}"
     );
     assert!(why.contains("nobody says it"), "{why}");
+    assert!(
+        why.contains(&format!("Rebuild {chat:?}: Preparing")),
+        "{why}"
+    );
 }
 
 #[test]

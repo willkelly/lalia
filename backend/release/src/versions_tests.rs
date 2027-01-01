@@ -257,3 +257,205 @@ fn a_way_back_is_closed_only_when_the_mark_is_there() {
     // A test does not lie in a download.
     crate::no_way_back().unwrap();
 }
+
+#[test]
+fn only_complete_checked_updates_survive_a_restart() {
+    use crate::signature_tests::{PLAIN, keys, signing};
+    use crate::update::Offer;
+    let place = Place::new();
+    let versions = place.versions();
+    let built = crate::Built {
+        keys: keys(),
+        number: 7,
+        version: "0.0.7".into(),
+        commit: [0; 20],
+    };
+    let bytes = archive(8);
+    let system = "linux-x64";
+    let mut manifest = crate::Manifest::read(include_bytes!("../vectors/release.txt")).unwrap();
+    manifest.number = 8;
+    manifest.files.insert(system.into(), file(&bytes));
+    let signed = signing(PLAIN).object(&manifest.write().unwrap());
+    let offer = Offer::check(&built, None, system, signed.into_bytes()).unwrap();
+    let waiting = || versions.waiting(&built, system).unwrap();
+    for n in [6, 7] {
+        assert!(
+            versions
+                .load(n, offer.file(), &bytes[..], |_| panic!("older"))
+                .is_err()
+        );
+    }
+    assert!(versions.choose(8).is_err());
+    // Cancel at each entry and just before the final rename.
+    for cut in 0..8 {
+        let steps = std::cell::Cell::new(0);
+        let load = versions.load_offer(
+            &offer,
+            &bytes[..],
+            |_| {},
+            || {
+                steps.set(steps.get() + 1);
+                steps.get() <= cut
+            },
+        );
+        assert!(load.is_err());
+        assert_eq!(place.names(), ["7"]);
+        assert_eq!(waiting(), None);
+    }
+    versions
+        .load_offer(&offer, &bytes[..], |_| {}, || true)
+        .unwrap();
+    assert_eq!(place.names(), ["7", "8"]);
+    assert_eq!(waiting().as_ref(), Some(&offer));
+    versions.choose(8).unwrap();
+    assert_eq!(place.names(), ["7", "8", "8.chosen"]);
+    fs::rename(place.at("versions/8.chosen"), place.at("versions/8.failed")).unwrap();
+    assert_eq!(waiting(), None);
+    assert!(versions.choose(8).is_err());
+    fs::remove_file(place.at("versions/8.failed")).unwrap();
+    fs::write(place.at("versions/8/.release"), "broken").unwrap();
+    assert_eq!(waiting(), None);
+    let repair = || versions.load_offer(&offer, &bytes[..], |_| {}, || true);
+    let other = Versions::of(&place.at("versions/8/lalia-app")).unwrap();
+    let running = other.tidy().unwrap();
+    assert!(matches!(repair(), Err(Failed::Busy)));
+    drop(running);
+    place.mark("8.chosen");
+    assert!(matches!(repair(), Err(Failed::Busy)));
+    fs::remove_file(place.at("versions/8.chosen")).unwrap();
+    repair().unwrap();
+    assert_eq!(waiting().as_ref(), Some(&offer));
+    fs::remove_file(place.at("versions/8/.release")).unwrap();
+    repair().unwrap();
+    assert_eq!(waiting().as_ref(), Some(&offer));
+    fs::remove_file(place.at("versions/8/.release")).unwrap();
+    place.mark("8.opened");
+    versions
+        .load_offer(&offer, Broken(&[]), |_| panic!("opened"), || true)
+        .unwrap();
+    assert!(!place.at("versions/8/.release").exists());
+}
+
+#[test]
+fn the_archive_cannot_replace_a_file_or_write_through_a_link() {
+    for kind in [
+        tar::EntryType::Regular,
+        tar::EntryType::Symlink,
+        tar::EntryType::Link,
+        tar::EntryType::Char,
+        tar::EntryType::Block,
+        tar::EntryType::Fifo,
+    ] {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            vec![],
+            flate2::Compression::fast(),
+        ));
+        for (path, entry) in [
+            ("start.sh", tar::EntryType::Regular),
+            ("a", tar::EntryType::Regular),
+            (if kind.is_file() { "a" } else { "unique" }, kind),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            header.set_mode(0o755);
+            header.set_entry_type(entry);
+            if entry.is_symlink() || entry.is_hard_link() {
+                header.set_link_name("../../7/start.sh").unwrap();
+            }
+            tar.append_data(&mut header, format!("lalia/versions/8/{path}"), io::empty())
+                .unwrap();
+        }
+        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        let place = Place::new();
+        assert!(
+            place
+                .versions()
+                .load(8, &file(&bytes), &bytes[..], |_| {})
+                .is_err()
+        );
+        assert_eq!(place.names(), ["7"]);
+        assert_eq!(fs::read(place.at("versions/7/start.sh")).unwrap(), b"start");
+    }
+    for name in [
+        "con", "COM2.txt", "Lpt¹", "foo:bar", "prn .txt", "a.", "b ", "a\\b",
+    ] {
+        assert!(!crate::versions::windows_name(name), "{name}");
+    }
+    assert!(crate::versions::windows_name("console.exe"));
+}
+
+#[test]
+fn only_a_bundle_can_link_to_its_own_files() {
+    let place = Place::new();
+    let program = "Lalia.app/Contents/MacOS/Lalia";
+    let framework = "Lalia.app/Contents/Frameworks/FlutterMacOS.framework";
+    let unpack = |name: &str, bundle, extra: &[(&str, &str)]| {
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            tempfile::tempfile().unwrap(),
+            flate2::Compression::fast(),
+        ));
+        for (path, target) in [
+            (
+                format!("{framework}/Resources"),
+                "Versions/Current/Resources",
+            ),
+            (
+                format!("{framework}/FlutterMacOS"),
+                "Versions/Current/FlutterMacOS",
+            ),
+            (format!("{framework}/Versions/Current"), "A"),
+            ("Lalia.app/Contents/MacOS/data".into(), "../Resources"),
+        ]
+        .into_iter()
+        .chain(extra.iter().map(|(p, t)| (p.to_string(), *t)))
+        {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o777);
+            header.set_size(0);
+            header.set_entry_type(tar::EntryType::Symlink);
+            tar.append_link(&mut header, format!("lalia/versions/8/{path}"), target)
+                .unwrap();
+        }
+        for path in [
+            program.into(),
+            format!("{framework}/Versions/A/FlutterMacOS"),
+            format!("{framework}/Versions/A/Resources/asset"),
+            "Lalia.app/Contents/Resources/data".into(),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o755);
+            header.set_size(3);
+            tar.append_data(&mut header, format!("lalia/versions/8/{path}"), &b"app"[..])
+                .unwrap();
+        }
+        let mut file = tar.into_inner().unwrap().finish().unwrap();
+        std::io::Seek::rewind(&mut file).unwrap();
+        let app = place.at(name);
+        fs::create_dir(&app).unwrap();
+        crate::versions::unpack(file, 8, &app, &|| true, program, bundle)
+    };
+    fs::write(place.at("outside"), "untouched").unwrap();
+    unpack("mac", true, &[]).unwrap();
+    assert_eq!(
+        fs::read(place.at(&format!("mac/{framework}/Resources/asset"))).unwrap(),
+        b"app"
+    );
+    assert_eq!(
+        fs::read_link(place.at(&format!("mac/{framework}/Versions/Current"))).unwrap(),
+        PathBuf::from("A")
+    );
+    assert!(unpack("linux", false, &[]).is_err());
+    assert!(unpack("parent", true, &[("out", "../outside")]).is_err());
+    assert!(unpack("absolute", true, &[("out", "/")]).is_err());
+    assert!(
+        unpack(
+            "chain",
+            true,
+            &[("a", "Lalia.app/.."), ("b", "a/../outside")]
+        )
+        .is_err()
+    );
+    assert!(unpack("duplicate", true, &[(program, "Lalia")]).is_err());
+    assert!(unpack("ancestor", true, &[("Lalia.app", "..")]).is_err());
+    assert_eq!(fs::read(place.at("outside")).unwrap(), b"untouched");
+}

@@ -70,6 +70,7 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   {
     const auto window = GetHandle();
+    notify::Relaunch(window);
     notifications_ = std::make_unique<notify::Channel>(
         flutter_controller_->engine()->messenger(),
         notify::Desktop{
@@ -111,6 +112,11 @@ bool FlutterWindow::OnCreate() {
       const auto* value = std::get_if<int32_t>(call.arguments());
       if (!value || *value < 0) return result->Error("invalid");
       taskbar_.Set(GetHandle(), *value);
+      result->Success();
+    } else if (call.method_name() == "exitCode") {
+      const auto* code = std::get_if<int32_t>(call.arguments());
+      if (!code) return result->Error("invalid");
+      exit_code_ = *code;
       result->Success();
     } else if (call.method_name() == "drain") {
       if (notifications_) notifications_->Detach();

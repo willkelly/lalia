@@ -8,13 +8,14 @@ import 'package:lalia/ui/version_setting.dart';
 
 void main() {
   late Directory top;
+  final program = Platform.isWindows ? 'lalia.exe' : 'start.sh';
   final said = <String>[];
   File file(String name) => File('${top.path}/versions/$name');
   setUp(() {
     top = Directory.systemTemp.createTempSync('lalia-mark-');
     said.clear();
     for (final version in [7, 8]) {
-      file('$version/start.sh').createSync(recursive: true);
+      file('$version/$program').createSync(recursive: true);
     }
     file('8.chosen').createSync();
   });
@@ -101,7 +102,7 @@ void main() {
   testWidgets('the settings offer the highest one that was put aside', (
     tester,
   ) async {
-    for (final name in ['9/start.sh', '9.failed', '10.failed', '6.failed']) {
+    for (final name in ['9/$program', '9.failed', '10.failed', '6.failed']) {
       file(name).createSync(recursive: true);
     }
     file('8.failed').createSync(); // It is chosen again as well.
@@ -131,15 +132,21 @@ void main() {
 
   test('a mark that cannot be written does not stop the app', () {
     // Nobody can write here, not even root: the name leads into a file.
-    Link(file('7.opened').path).createSync(file('7/start.sh/x').path);
+    Link(file('7.opened').path).createSync(file('7/$program/x').path);
     seven('8:1').opened(said.add);
     expect(said, [startsWith('versions not marked ')]);
   });
 
   test('a reason outside of the version asks for another try', () {
+    for (final code in [39, 112]) {
+      final reason = 'Not enough space (os error $code)';
+      expect(codeOf(reason, windows: true), tryAgainCode);
+      expect(codeOf(reason, windows: false), 1);
+    }
     for (final reason in [
       'Could not start Lalia: No space left on device (os error 28)',
       'Permission denied (os error 13)',
+      'Access is denied. (os error 5)',
       'database or disk is full',
       'attempt to write a readonly database',
       DiskFull.message,

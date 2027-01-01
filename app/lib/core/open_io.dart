@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:ui' show AppExitType;
 
+import 'package:flutter/services.dart' show ServicesBinding;
 import 'package:flutter/widgets.dart' show WidgetsBinding;
 
 import 'app_log.dart';
 import 'core.dart';
+import 'devices.dart';
 import 'drain.dart';
 import 'frb/api.dart'
     show StartStateDto, isNewerProfile, isProfileInUse, logLine, waitForProfile;
+import 'frb/api/updates.dart';
 import 'frb_core.dart';
 import 'locked.dart';
 import 'private_files.dart' show ensurePrivateProfiles;
@@ -274,6 +278,7 @@ Future<void> _worksHere(AppLog log) async {
   if (_versions case final versions?) {
     await WidgetsBinding.instance.waitUntilFirstFrameRasterized;
     versions.opened(log.line);
+    if (!_judged.isCompleted) _judged.complete();
   }
 }
 
@@ -298,6 +303,70 @@ void _logRoutes(Core core, AppLog log) {
 void onTerminate(Future<void> Function() close) {
   if (Platform.isLinux) {
     ProcessSignal.sigterm.watch().listen((_) => unawaited(onSystemExit(close)));
+  }
+}
+
+// A fallback must put a failed version aside before looking for ready copies.
+final _judged = Completer<void>();
+
+Future<Updates?> _updates(FrbCore core) async {
+  if (_versions != null) await _judged.future;
+  return openUpdates(sessionId: core.opened.sessionId, service: signInService);
+}
+
+/// Report in order without delaying the roster or turning an update error
+/// into a network failure.
+Devices watchDevices(Core core, DevicesPort port) {
+  if (core is! FrbCore) return Devices(port);
+  final handle = core.updates ??= _updates(core);
+  var reported = Future<void>.value();
+  void report(Future<void> Function(Updates) send) {
+    reported = reported
+        .then((_) async {
+          if (await handle case final updates?) await send(updates);
+        })
+        .catchError((Object _) {
+          _appLog?.line('could not report the update check');
+        });
+  }
+
+  return Devices(
+    port,
+    looking: (now) => report((u) => u.looking(now: now)),
+    noRelease: (reached) => report((u) => u.noRelease(reached: reached)),
+    offered: (bytes) => report((u) => u.answer(release: bytes)),
+    removed: () => report((u) => u.removed()),
+  );
+}
+
+/// The ordinary exit can be refused. Only finishUpdate, after saving, commits
+/// this choice. Always forget a click that did not get that far.
+Future<void> restartForUpdate(Core core) async {
+  if (core is! FrbCore) return;
+  final handle = await core.updates;
+  if (handle == null || !await handle.restart()) return;
+  core.restarting = handle;
+  try {
+    await ServicesBinding.instance.exitApplication(AppExitType.cancelable);
+  } finally {
+    core.restarting = null;
+    await handle.closed(accepted: false);
+  }
+}
+
+void updateMedia(Core core, bool busy) {
+  if (core is FrbCore) {
+    unawaited(core.updates?.then((u) => u?.busy(media: busy)));
+  }
+}
+
+Future<void> finishUpdate(Core core) async {
+  if (core is FrbCore && core.restarting != null) {
+    try {
+      await core.restarting!.closed(accepted: !terminating);
+    } on String catch (reason) {
+      throw CoreFailure(reason);
+    }
   }
 }
 

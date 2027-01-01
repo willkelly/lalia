@@ -47,5 +47,5 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // Also revoke our running factory if the loop ended without WM_DESTROY.
   if (window.GetHandle()) window.Destroy();
   ::OleUninitialize();
-  return EXIT_SUCCESS;
+  return window.ExitCode();
 }

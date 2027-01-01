@@ -581,7 +581,11 @@ fn signed_erase_converges_with_an_offline_reader_and_an_unrelated_post() {
             let signed = erase(&mut h, i, room, target, foreign).await;
             let erased = entry_envelope_hash(&signed);
             h.connect().await;
-            stream::settle(&h, |_| true).await;
+            // Finishing a walk can queue a proof after the last manual step.
+            stream::settle(&h, |h| {
+                h.peers.iter().all(|p| p.node.jobs(0).unwrap().is_empty())
+            })
+            .await;
             for peer in &h.peers {
                 lalia_test_fixtures::check_erased_bodies(peer.core.path.as_deref().unwrap())
                     .unwrap();

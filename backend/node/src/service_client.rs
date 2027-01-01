@@ -1,4 +1,4 @@
-//! Asks the service at sign-in over HTTPS, for a program without the app:
+//! Asks the service at sign-in over HTTPS, for the updater and programs without the app:
 //! doc/design/bridge-service.md, "HTTPS in Rust".
 use crate::sync::Node;
 use crate::sync::profile::{Ask, Refusal};
@@ -79,6 +79,49 @@ pub struct ServiceClient {
     address: String,
     host: String,
     http: reqwest::Client,
+    patience: Duration,
+}
+
+/// Kept only for the read that began a load. Neither the pass nor a request
+/// error (which can include the URL) may be printed or sent to the window.
+pub struct Download {
+    service: ServiceClient,
+    authorization: header::HeaderValue,
+    pub release: Vec<u8>,
+}
+
+pub struct Body(reqwest::Response);
+
+impl Download {
+    pub async fn get(self, sha256: [u8; 32]) -> std::io::Result<Body> {
+        let url = format!(
+            "{}/download/{}/update",
+            self.service.address,
+            hex::encode(sha256)
+        );
+        let reply = self
+            .service
+            .http
+            .get(url)
+            .header(header::AUTHORIZATION, self.authorization)
+            .send()
+            .await
+            .map_err(|_| std::io::ErrorKind::NotConnected)?;
+        if reply.status() != StatusCode::OK {
+            return Err(std::io::ErrorKind::NotConnected.into());
+        }
+        Ok(Body(reply))
+    }
+}
+
+impl Body {
+    pub async fn next(&mut self) -> std::io::Result<Option<Vec<u8>>> {
+        self.0
+            .chunk()
+            .await
+            .map(|part| part.map(|b| b.to_vec()))
+            .map_err(|_| std::io::ErrorKind::ConnectionReset.into())
+    }
 }
 
 impl ServiceClient {
@@ -92,13 +135,15 @@ impl ServiceClient {
             .https_only(address.starts_with("https://"))
             .redirect(redirect::Policy::none())
             .no_proxy()
-            .timeout(patience)
+            .connect_timeout(patience)
+            .read_timeout(patience)
             .build()?;
         let host = address.split_once("://").map_or(address, |(_, host)| host);
         Ok(Self {
             address: address.to_owned(),
             host: host.to_owned(),
             http,
+            patience,
         })
     }
 
@@ -108,12 +153,22 @@ impl ServiceClient {
 
     /// `what` is `read` or `change`, and `request` is signed.
     pub async fn post(&self, what: &str, request: &[u8]) -> Result<Reply, Unanswered> {
+        Ok(self.request(what, request, false).await?.0)
+    }
+
+    async fn request(
+        &self,
+        what: &str,
+        request: &[u8],
+        updates: bool,
+    ) -> Result<(Reply, Option<Download>), Unanswered> {
         let unreached = |_| Unanswered::Unreached(self.host.clone());
         let unexpected = || Unanswered::Unexpected(self.host.clone());
         let body = serde_json::json!({ "request": STANDARD.encode(request) });
         let sent = self
             .http
             .post(format!("{}/network/{what}", self.address))
+            .timeout(self.patience)
             .header(header::CONTENT_TYPE, "application/json")
             .body(body.to_string());
         let mut answer = sent.send().await.map_err(unreached)?;
@@ -147,10 +202,35 @@ impl ServiceClient {
         if refused.is_none() && roster.is_none() {
             return Err(unexpected());
         }
-        Ok(Reply {
-            refused,
-            roster: roster.transpose()?,
-        })
+        let download = || {
+            let pass = field("pass")?;
+            if pass.len() > 64
+                || !pass
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                return None;
+            }
+            let mut authorization = header::HeaderValue::from_str(&format!("Lalia {pass}")).ok()?;
+            authorization.set_sensitive(true);
+            Some(Download {
+                service: self.clone(),
+                authorization,
+                release: STANDARD.decode(field("release")?).ok()?,
+            })
+        };
+        let update = if updates && refused.is_none() {
+            download()
+        } else {
+            None
+        };
+        Ok((
+            Reply {
+                refused,
+                roster: roster.transpose()?,
+            },
+            update,
+        ))
     }
 }
 
@@ -163,6 +243,23 @@ impl Node {
         service: &ServiceClient,
         ask: Ask,
     ) -> Result<Option<String>, AskError> {
+        Ok(self.ask_with(service, ask, false).await?.0)
+    }
+
+    /// Only the app asks for the extra fields, on an explicit click.
+    pub async fn read_update(
+        &self,
+        service: &ServiceClient,
+    ) -> Result<(Option<String>, Option<Download>), AskError> {
+        self.ask_with(service, Ask::Read, true).await
+    }
+
+    async fn ask_with(
+        &self,
+        service: &ServiceClient,
+        ask: Ask,
+        updates: bool,
+    ) -> Result<(Option<String>, Option<Download>), AskError> {
         let what = if matches!(ask, Ask::Read) {
             "read"
         } else {
@@ -172,7 +269,8 @@ impl Node {
         let mut last = None;
         loop {
             let request = self.ask(ask.clone()).await?;
-            let Reply { refused, roster } = service.post(what, &request).await?;
+            let (Reply { refused, roster }, update) =
+                service.request(what, &request, updates).await?;
             let stale = refused.as_deref() == Some("stale");
             if let Some(roster) = &roster {
                 // Looked at first: later a fault of this disk looks the same.
@@ -185,7 +283,7 @@ impl Node {
                 self.apply_roster(roster.clone()).await?;
             }
             if !stale {
-                return Ok(refused);
+                return Ok((refused, update));
             }
             // Without anything newer it would go round for ever.
             if roster.is_none() || roster == last {

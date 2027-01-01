@@ -29,6 +29,8 @@
   lalia_node::link_io::Socket::fn remote(self: &Self) -> DeviceId
   lalia_node::link_io::Socket::fn route(self: &Self) -> Route
   lalia_node::link_io::Socket::fn routes(self: &Self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>>
+  lalia_node::link_io::Socket::fn same_house(self: &Self) -> bool
+  lalia_node::link_io::Socket::fn selected_ip(self: &Self) -> Option<(std::net::IpAddr, bool)>
   lalia_node::link_io::Socket::fn send_datagram(self: &Self, _raw: Vec<u8>) -> bool
   lalia_node::link_io::Socket::fn send_datagram_behind(self: &Self, _raw: Vec<u8>, _waiting: usize)
   lalia_node::link_io::Socket::fn set_send_window(self: &Self, _bytes: u64)
@@ -57,6 +59,7 @@
   pub field lalia_node::film::subtitles::Picture.start_ns: u64
   pub field lalia_node::link_io::AudienceStream.recv: Box<dyn RecvHalf>
   pub field lalia_node::link_io::AudienceStream.send: Box<dyn SendHalf>
+  pub field lalia_node::service_client::Download.release: Vec<u8>
   pub field lalia_node::service_client::Reply.refused: Option<String>
   pub field lalia_node::service_client::Reply.roster: Option<lalia_proto::wire::SignedEnvelope>
   pub field lalia_node::sync::ReaderReport.chats: std::collections::BTreeMap<lalia_proto::ids::AudienceId, RecoveredDm>
@@ -1109,6 +1112,8 @@ pub lalia_node::film::FilmIndex::async fn tracks(self: &Self) -> Option<Vec<Trac
 pub lalia_node::film::Loaded::fn ahead(self: &Self, size: u64) -> std::ops::Range<u64>
 pub lalia_node::film::Loaded::fn all() -> Self
 pub lalia_node::film::subtitles::Dvd::fn at(self: &Self, id: u8, place: u64) -> Option<Picture<'_>>
+pub lalia_node::service_client::Body::async fn next(self: &mut Self) -> std::io::Result<Option<Vec<u8>>>
+pub lalia_node::service_client::Download::async fn get(self: Self, sha256: [u8; 32]) -> std::io::Result<Body>
 pub lalia_node::service_client::ServiceClient::async fn post(self: &Self, what: &str, request: &[u8]) -> Result<Reply, Unanswered>
 pub lalia_node::service_client::ServiceClient::fn host(self: &Self) -> &str
 pub lalia_node::service_client::ServiceClient::fn new(address: &str, patience: Duration) -> anyhow::Result<Self>
@@ -1190,6 +1195,7 @@ pub lalia_node::sync::Node::async fn posted_bytes(self: &Arc<Self>, key: FileKey
 pub lalia_node::sync::Node::async fn posted_name(self: &Self, key: &FileKey) -> anyhow::Result<Option<String>>
 pub lalia_node::sync::Node::async fn preflight_reader(self: &Self, signer: Option<SigningKey>, member: MemberId) -> Result<(), Refusal>
 pub lalia_node::sync::Node::async fn prepare_folders(self: &Self, downloads: String, chosen_by: ChosenBy) -> Result<Vec<ShareKey>>
+pub lalia_node::sync::Node::async fn read_update(self: &Self, service: &ServiceClient) -> Result<(Option<String>, Option<Download>), AskError>
 pub lalia_node::sync::Node::async fn rebuild(self: &Self, a: AudienceId) -> Result<()>
 pub lalia_node::sync::Node::async fn remaining_readers(self: &Self) -> usize
 pub lalia_node::sync::Node::async fn remove_draft_file(self: &Self, number: u32) -> Result<()>
@@ -1466,6 +1472,8 @@ pub struct lalia_node::film::subtitles::Choice<'a>
 pub struct lalia_node::film::subtitles::Dvd
 pub struct lalia_node::film::subtitles::Picture<'a>
 pub struct lalia_node::link_io::AudienceStream
+pub struct lalia_node::service_client::Body
+pub struct lalia_node::service_client::Download
 pub struct lalia_node::service_client::Reply
 pub struct lalia_node::service_client::ServiceClient
 pub struct lalia_node::sync::AccessWatch

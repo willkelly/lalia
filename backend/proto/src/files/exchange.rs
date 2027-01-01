@@ -112,10 +112,18 @@ pub const MAX_OPEN: usize = 4096;
 /// its way behind a new one.
 const MAX_ASKED: usize = 2 * MAX_OPEN;
 
-#[derive(Clone, Copy, Debug)]
+mod runs;
+use runs::Work;
+pub use runs::{FileRoute, Grant, PIECE};
+
+#[derive(Debug)]
 struct Running {
     fetch: Fetch,
     phase: Phase,
+    route: FileRoute,
+    work: Work,
+    /// Last piece credited since admission, including earlier connections.
+    progress: Option<u64>,
     /// The device has said "yes" since the start, so a refusal is outdated.
     renewed: bool,
     /// The disk of the device has not answered it.
@@ -142,6 +150,8 @@ pub struct Fetch {
     pub link: LinkId,
     pub file: FileId,
     pub size: u64,
+    /// A spare source of a large file, after restoring the prefix.
+    pub helper: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -223,6 +233,7 @@ pub struct Exchange<A> {
     /// fetched, whatever the answer (`doc/design/folders.md` 5.6).
     wished: BTreeSet<(DeviceId, FileId)>,
     fetching: BTreeMap<DeviceId, Running>,
+    in_call: bool,
     /// Asked for since the last look, and answered with no.
     refused: BTreeSet<BlobHash>,
 }
@@ -238,6 +249,7 @@ impl<A: Access> Exchange<A> {
             wanted: Vec::new(),
             wished: BTreeSet::new(),
             fetching: BTreeMap::new(),
+            in_call: false,
             refused: BTreeSet::new(),
         }
     }
@@ -511,9 +523,8 @@ impl<A: Access> Exchange<A> {
         })
     }
 
-    /// Start one fetch per file first. A spare device may race to prove the
-    /// size of a small file. No two devices ever fill in the same bytes.
-    pub fn next_fetch(&mut self, direct: impl Fn(DeviceId) -> bool) -> Option<Fetch> {
+    /// Give each file a first turn before adding a proof or a range.
+    pub fn next_fetch(&mut self, route: impl Fn(DeviceId) -> FileRoute) -> Option<Fetch> {
         let first = self.wanted.iter().filter(|w| !self.fetching(w.0.hash));
         let second = self.wanted.iter().filter(|w| {
             let (file, size, _) = **w;
@@ -521,15 +532,23 @@ impl<A: Access> Exchange<A> {
                 .fetching
                 .values()
                 .filter(|r| r.fetch.file.hash == file.hash);
-            size <= SMALL
-                && same.next().is_some_and(|r| {
-                    r.phase == Phase::Proving && r.fetch.file == file && r.fetch.size == size
-                })
-                && same.next().is_none()
+            let Some(r) = same.next() else { return false };
+            if r.fetch.file != file || r.fetch.size != size {
+                return false;
+            }
+            if size <= SMALL {
+                return r.phase == Phase::Proving && same.next().is_none();
+            }
+            r.work.restored
+                && self
+                    .group(file)
+                    .all(|other| (!other.work.last || other.waits) && !other.saves)
+                && self.group(file).count() < runs::SOURCES
         });
-        let fetch = first.chain(second).find_map(|&(file, size, _)| {
+        let (fetch, route) = first.chain(second).find_map(|&(file, size, _)| {
+            let helper = size > SMALL && self.fetching(file.hash);
             let candidates = self.links.iter().filter_map(|(&link, linked)| {
-                if self.fetching.contains_key(&link.peer) {
+                if self.fetching.contains_key(&link.peer) || helper && self.unattended(link.peer) {
                     return None;
                 }
                 let failed = match linked.sources.get(&file)? {
@@ -542,17 +561,30 @@ impl<A: Access> Exchange<A> {
                     file,
                     size,
                     attempt: self.next,
+                    helper,
                 };
+                let path = route(link.peer);
+                if helper
+                    && (self.yields_to_call(fetch, &path)
+                        || self.fetching.values().any(|r| path.competes(&r.route)))
+                {
+                    return None;
+                }
                 // Starting what would step aside at once can loop forever.
-                self.goes_on(fetch, true).then_some((failed, fetch))
+                self.goes_on(fetch, true).then_some((failed, fetch, path))
             });
             candidates
-                .min_by_key(|(failed, f)| (*failed, !direct(f.link.peer)))
-                .map(|(_, f)| f)
+                .min_by_key(|(failed, _, path)| {
+                    (path != &FileRoute::Local, *failed, !path.direct())
+                })
+                .map(|(_, f, path)| (f, path))
         })?;
         let running = Running {
             fetch,
-            phase: if fetch.size > SMALL {
+            route,
+            work: Work::new(fetch.helper),
+            progress: None,
+            phase: if fetch.size > SMALL && !fetch.helper {
                 Phase::Filling
             } else {
                 Phase::Proving
@@ -566,8 +598,7 @@ impl<A: Access> Exchange<A> {
         Some(fetch)
     }
 
-    /// The size proof succeeded. Only its first success may start writing.
-    /// A new connection for more ranges keeps that same right.
+    /// Only the first proof wins a small file. Larger files share the work.
     #[must_use]
     pub fn proved(&mut self, fetch: Fetch) -> bool {
         if !self.is_up(fetch.link) || !self.goes_on(fetch, false) {
@@ -577,6 +608,12 @@ impl<A: Access> Exchange<A> {
             return false;
         };
         running.phase = Phase::Filling;
+        if fetch.size > SMALL {
+            running.work.proof = Some(self.next);
+            self.next += 1;
+            self.share(fetch);
+            return true;
+        }
         for other in self.fetching.values_mut() {
             if other.fetch.file == fetch.file && other.fetch != fetch {
                 other.phase = Phase::Cancelled;
@@ -585,7 +622,7 @@ impl<A: Access> Exchange<A> {
         true
     }
 
-    /// Only this fetch may record progress or save the file.
+    /// This fetch is past the proof race or restoring a large file.
     pub fn filling(&self, fetch: Fetch) -> bool {
         self.fetching
             .get(&fetch.link.peer)
@@ -674,6 +711,7 @@ impl<A: Access> Exchange<A> {
             fetch,
             renewed,
             phase,
+            progress,
             ..
         }) = self.fetching.remove(&peer)
         else {
@@ -682,6 +720,8 @@ impl<A: Access> Exchange<A> {
         let file = fetch.file;
         let outcome = if phase == Phase::Cancelled {
             Outcome::Cancelled
+        } else if progress.is_some() && matches!(outcome, Outcome::Lost { .. }) {
+            Outcome::Lost { progress: true }
         } else {
             outcome
         };
@@ -737,7 +777,8 @@ impl<A: Access> Exchange<A> {
             .fetching
             .values()
             .filter(|r| r.fetch.file == file && r.phase != Phase::Cancelled)
-            .min_by_key(|r| r.fetch.attempt)
+            // Keep showing progress while a helper can fill the file.
+            .min_by_key(|r| (r.waits || !r.work.active(), r.fetch.attempt))
         {
             return Moment::Fetching(r.fetch.link.peer);
         }

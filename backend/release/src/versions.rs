@@ -4,9 +4,20 @@ use std::path::{Component, Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::manifest::File;
+use crate::manifest::{File, MAX_LEN};
+use crate::update::Offer;
+use crate::{Built, Manifest};
 
-/// The folder `versions` of the Linux download: one folder for each version, and beside it its
+const PROGRAM: &str = if cfg!(windows) {
+    "lalia.exe"
+} else if cfg!(target_os = "macos") {
+    "Lalia.app/Contents/MacOS/Lalia"
+} else {
+    "start.sh"
+};
+const RECEIPT: &str = ".release";
+
+/// The folder `versions` of the download: one folder for each version, and beside it its
 /// marks. The rules of the starter are in `doc/design/releases.md`.
 #[derive(Clone, Debug)]
 pub struct Versions {
@@ -40,7 +51,7 @@ impl Versions {
         let version = program.parent()?;
         let folder = version.parent()?;
         let own = number(version)?;
-        (folder.file_name()? == "versions" && version.join("start.sh").exists()).then(|| Self {
+        (folder.file_name()? == "versions" && version.join(PROGRAM).is_file()).then(|| Self {
             folder: folder.to_owned(),
             own,
         })
@@ -48,11 +59,88 @@ impl Versions {
 
     /// The program that every start goes through.
     pub fn starter(&self) -> PathBuf {
-        self.folder.with_file_name("lalia")
+        self.folder
+            .with_file_name(if cfg!(windows) { "lalia.exe" } else { "lalia" })
     }
 
     pub fn is_ready(&self, version: u64) -> bool {
-        self.at(version, "/start.sh").exists()
+        self.at(version, "").join(PROGRAM).is_file()
+    }
+
+    pub fn number(&self) -> u64 {
+        self.own
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn failed(&self, number: u64) -> bool {
+        self.at(number, ".failed").exists() && !self.at(number, ".chosen").exists()
+    }
+
+    fn receipt(&self, number: u64) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        fs::File::open(self.at(number, "").join(RECEIPT))
+            .ok()?
+            .take(MAX_LEN as u64 + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        Some(bytes)
+    }
+
+    pub fn installed(&self, built: &Built) -> Option<Manifest> {
+        let release = crate::open(&self.receipt(self.own)?, &built.keys).ok()?;
+        (release.number == self.own && release.commit == built.commit).then_some(release)
+    }
+
+    /// A directory alone (for example a half-finished manual copy) is no
+    /// evidence of a completed update. Recheck the signed receipt inside it.
+    pub fn waiting(&self, built: &Built, system: &str) -> io::Result<Option<Offer>> {
+        let installed = self.installed(built);
+        let mut ready: Option<Offer> = None;
+        for entry in fs::read_dir(&self.folder)? {
+            let Some(n) = number(&entry?.path()) else {
+                continue;
+            };
+            if n <= self.own || self.failed(n) || !self.is_ready(n) {
+                continue;
+            }
+            if let Some(bytes) = self.receipt(n)
+                && let Ok(offer) = Offer::check(built, installed.as_ref(), system, bytes)
+                && offer.number() == n
+                && ready.as_ref().is_none_or(|r| n > r.number())
+            {
+                ready = Some(offer);
+            }
+        }
+        Ok(ready)
+    }
+
+    fn choice(&self, number: u64) -> io::Result<PathBuf> {
+        if number <= self.own || !self.is_ready(number) || self.failed(number) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        Ok(self.at(number, ".chosen"))
+    }
+
+    /// Discover a read-only or full folder while the window can stay open.
+    /// The starter ignores this name, even if the process dies here.
+    pub fn try_choice(&self, number: u64) -> io::Result<()> {
+        let chosen = self.choice(number)?;
+        if chosen.try_exists()? {
+            fs::File::options().write(true).open(chosen)?;
+        }
+        let probe = self.at(number, &format!(".try-{}", std::process::id()));
+        let written = fs::File::create_new(&probe)?.sync_all();
+        fs::remove_file(probe)?;
+        written?;
+        self.sync()
+    }
+
+    pub fn choose(&self, number: u64) -> io::Result<()> {
+        fs::File::create(self.choice(number)?)?.sync_all()?;
+        self.sync()
     }
 
     /// The running version works here. From now on the starter never goes back, so this comes
@@ -71,19 +159,103 @@ impl Versions {
         source: impl Read,
         progress: impl FnMut(u64),
     ) -> Result<(), Failed> {
+        self.stage(version, file, source, progress, None, || true)
+    }
+
+    pub fn load_offer(
+        &self,
+        offer: &Offer,
+        source: impl Read,
+        progress: impl FnMut(u64),
+        wanted: impl Fn() -> bool,
+    ) -> Result<(), Failed> {
+        self.stage(
+            offer.number(),
+            offer.file(),
+            source,
+            progress,
+            Some(offer.object()),
+            wanted,
+        )
+    }
+
+    fn stage(
+        &self,
+        version: u64,
+        file: &File,
+        source: impl Read,
+        progress: impl FnMut(u64),
+        receipt: Option<&[u8]>,
+        wanted: impl Fn() -> bool,
+    ) -> Result<(), Failed> {
+        if version <= self.own || self.failed(version) {
+            return Err(Failed::Damaged);
+        }
         let part = self.at(version, ".part");
         match fs::create_dir(&part) {
+            Err(why)
+                if why.kind() == io::ErrorKind::AlreadyExists
+                    && !part.symlink_metadata()?.is_dir() =>
+            {
+                return Err(why.into());
+            }
             Err(why) if why.kind() != io::ErrorKind::AlreadyExists => return Err(why.into()),
             _ => {}
         }
         // It ends with this process, however that ends.
-        let lock = match fs::File::open(&part) {
+        let lock = match lock_file(&part) {
             // Another copy has just finished with it.
             Err(why) if why.kind() == io::ErrorKind::NotFound => return Err(Failed::Busy),
             opened => opened?,
         };
         lock.try_lock().map_err(busy)?;
-        let done = self.load_in(&part, version, file, source, progress);
+        let done = (|| {
+            // Another copy may have finished while this one was starting.
+            if self.is_ready(version)
+                && (receipt.is_none()
+                    || self.receipt(version).as_deref() == receipt
+                    || self.at(version, ".opened").try_exists()?)
+            {
+                return Ok(());
+            }
+            for old in fs::read_dir(&part)? {
+                remove(&old?)?;
+            }
+            let archive = fetch(&part.join("archive"), file, source, progress)?;
+            let app = part.join("app");
+            fs::create_dir(&app)?;
+            unpack(
+                archive,
+                version,
+                &app,
+                &wanted,
+                PROGRAM,
+                cfg!(target_os = "macos"),
+            )?;
+            if let Some(bytes) = receipt {
+                fs::File::create_new(app.join(RECEIPT))?.write_all(bytes)?;
+            }
+            sync_all(&app)?;
+            if !wanted() {
+                return Err(Failed::Source(io::ErrorKind::Interrupted.into()));
+            }
+            // Repair a partial manual copy or a damaged receipt, but never
+            // replace a running program or one the starter can already pick.
+            let destination = self.at(version, "");
+            if destination.try_exists()? {
+                let existing = lock_file(&destination)?;
+                existing.try_lock().map_err(busy)?;
+                if self.at(version, ".opened").try_exists()?
+                    || self.at(version, ".chosen").try_exists()?
+                {
+                    return Err(Failed::Busy);
+                }
+                fs::remove_dir_all(&destination)?;
+            }
+            fs::rename(&app, destination)?;
+            self.sync()?;
+            Ok(())
+        })();
         // If this fails, the next start does it.
         let removed = fs::remove_dir_all(&part);
         done?;
@@ -94,43 +266,12 @@ impl Versions {
         }
     }
 
-    fn load_in(
-        &self,
-        part: &Path,
-        version: u64,
-        file: &File,
-        source: impl Read,
-        progress: impl FnMut(u64),
-    ) -> Result<(), Failed> {
-        // Asked only now, because another copy may have just finished.
-        if self.is_ready(version) {
-            return Ok(());
-        }
-        // Whoever was here before may have left something.
-        for old in fs::read_dir(part)? {
-            remove(&old?)?;
-        }
-        let archive = fetch(&part.join("archive"), file, source, progress)?;
-        let app = part.join("app");
-        fs::create_dir(&app)?;
-        unpack(archive, version, &app)?;
-        sync_all(&app)?;
-        // One without start.sh, as after unpacking by hand that stopped half way.
-        match fs::remove_dir_all(self.at(version, "")) {
-            Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why.into()),
-            _ => {}
-        }
-        fs::rename(&app, self.at(version, ""))?;
-        self.sync()?;
-        Ok(())
-    }
-
     /// Removes what no start needs any more: the older versions, once this one has opened, and
     /// what an ended app had loaded in part. Whatever a running app holds stays.
     ///
     /// The answer holds this version for the running app. Keep it until the end.
     pub fn tidy(&self) -> io::Result<fs::File> {
-        let own = fs::File::open(self.at(self.own, ""))?;
+        let own = lock_file(&self.at(self.own, ""))?;
         own.lock_shared()?;
         let opened = self.at(self.own, ".opened").exists();
         for entry in fs::read_dir(&self.folder)? {
@@ -138,13 +279,23 @@ impl Versions {
             let path = entry.path();
             let part = path.extension().is_some_and(|e| e == "part");
             // Of a mark it is the number of its version.
-            let version = number(&path.with_extension(""));
+            let version = if part {
+                number(&path.with_extension(""))
+            } else {
+                number(&path)
+            };
+            if version.is_none() || !entry.file_type()?.is_dir() {
+                continue;
+            }
             let older = opened && version.is_some_and(|version| version < self.own);
-            if !part && !older || !path.is_dir() {
+            if !part && !older {
                 continue;
             }
             // Held until it is gone.
-            let lock = fs::File::open(&path)?;
+            let lock = match lock_file(&path) {
+                Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
+                file => file?,
+            };
             if lock.try_lock().is_err() {
                 continue;
             }
@@ -166,8 +317,30 @@ impl Versions {
     }
 
     fn sync(&self) -> io::Result<()> {
-        fs::File::open(&self.folder)?.sync_all()
+        sync_folder(&self.folder)
     }
+}
+
+// On Windows a file handle on a directory cannot be locked or flushed.
+// Keep one permanent lock file beside each folder: unlinking it after
+// unlock would let two handles lock different files for the same name.
+fn lock_file(folder: &Path) -> io::Result<fs::File> {
+    #[cfg(windows)]
+    return fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.with_added_extension("lock"));
+    #[cfg(not(windows))]
+    fs::File::open(folder)
+}
+
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    if !cfg!(windows) {
+        fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// [`Versions::mark_opened`] for the running program, wherever it lies.
@@ -201,13 +374,18 @@ fn remove(entry: &DirEntry) -> io::Result<()> {
 fn sync_all(folder: &Path) -> io::Result<()> {
     for entry in fs::read_dir(folder)? {
         let entry = entry?;
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             sync_all(&entry.path())?;
-        } else {
-            fs::File::open(entry.path())?.sync_all()?;
+        } else if kind.is_file() {
+            fs::File::options()
+                .read(true)
+                .write(cfg!(windows))
+                .open(entry.path())?
+                .sync_all()?;
         }
     }
-    fs::File::open(folder)?.sync_all()
+    sync_folder(folder)
 }
 
 /// Writes the archive and gives it back only if it is the one of the manifest.
@@ -246,26 +424,96 @@ fn fetch(
 }
 
 /// The content of `lalia/versions/N` in the archive. The starter and the marks stay as they are.
-fn unpack(archive: fs::File, version: u64, app: &Path) -> io::Result<()> {
+pub(super) fn unpack(
+    archive: fs::File,
+    version: u64,
+    app: &Path,
+    wanted: &impl Fn() -> bool,
+    program: &str,
+    bundle: bool,
+) -> io::Result<()> {
     let inside = format!("lalia/versions/{version}");
     let mut found = false;
+    #[cfg(unix)]
+    let mut links = Vec::new();
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     for entry in archive.entries()? {
+        if !wanted() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
+        let kind = entry.header().entry_type();
+        if !(kind.is_dir() || kind.is_file() || (cfg!(unix) && bundle && kind.is_symlink())) || path.components().any(|c| {
+            !matches!(c, Component::Normal(name) if !cfg!(windows) || name.to_str().is_some_and(windows_name))
+        }) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         let Ok(path) = path.strip_prefix(&inside) else {
             continue;
         };
-        if path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            return Err(io::ErrorKind::InvalidData.into());
+        if path == Path::new("") && kind.is_dir() {
+            continue;
         }
-        found |= path == Path::new("start.sh");
-        if path != Path::new("") {
-            entry.unpack(app.join(path))?;
+        let out = app.join(path);
+        if kind.is_dir() {
+            fs::create_dir_all(out)?;
+        } else {
+            fs::create_dir_all(out.parent().ok_or(io::ErrorKind::InvalidData)?)?;
+            #[cfg(unix)]
+            if kind.is_symlink() {
+                let target = entry.link_name()?.ok_or(io::ErrorKind::InvalidData)?;
+                if target.is_absolute() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                links.push((out, target.into_owned()));
+                continue;
+            }
+            found |= path == Path::new(program);
+            let mut file = fs::File::create_new(out)?;
+            io::copy(&mut entry, &mut file)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = entry.header().mode()? & 0o777;
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
+            }
+        }
+    }
+    // All parents are real directories at this point. Creating a link
+    // cannot replace a file, a directory or an earlier link. Resolve the
+    // whole chain before making the version visible to the starter.
+    #[cfg(unix)]
+    if !links.is_empty() {
+        let root = app.canonicalize()?;
+        for (path, target) in &links {
+            std::os::unix::fs::symlink(target, path)?;
+        }
+        for (path, _) in links {
+            if !path.canonicalize()?.starts_with(&root) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
         }
     }
     found.then_some(()).ok_or(io::ErrorKind::InvalidData.into())
+}
+
+pub(super) fn windows_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !name.ends_with(['.', ' '])
+        && !name.contains([':', '\\', '<', '>', '"', '|', '?', '*'])
+        && !name.chars().any(char::is_control)
+        && !matches!(
+            stem.as_str(),
+            "CON" | "NUL" | "PRN" | "AUX" | "CONIN$" | "CONOUT$"
+        )
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix)
+                .is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
+        })
 }

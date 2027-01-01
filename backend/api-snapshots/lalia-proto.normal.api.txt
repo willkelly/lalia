@@ -47,6 +47,7 @@
   pub field lalia_proto::chat::TimelineOrderKey.device: crate::ids::DeviceId
   pub field lalia_proto::chat::TimelineOrderKey.event_id: crate::ids::EventId
   pub field lalia_proto::files::Fetch.file: super::notes::FileId
+  pub field lalia_proto::files::Fetch.helper: bool
   pub field lalia_proto::files::Fetch.link: LinkId
   pub field lalia_proto::files::Fetch.size: u64
   pub field lalia_proto::files::FileId.chat: crate::ids::AudienceId
@@ -55,6 +56,10 @@
   pub field lalia_proto::files::FolderFile.hash: Option<crate::ids::BlobHash>
   pub field lalia_proto::files::FolderFile.path: String
   pub field lalia_proto::files::FolderFile.size: u64
+  pub field lalia_proto::files::Grant.end: u64
+  pub field lalia_proto::files::Grant.fetch: Fetch
+  pub field lalia_proto::files::Grant.last: bool
+  pub field lalia_proto::files::Grant.start: u64
   pub field lalia_proto::files::LinkId.peer: crate::ids::DeviceId
   pub field lalia_proto::files::ListedFile.file: FolderFile
   pub field lalia_proto::files::ListedFile.newer: bool
@@ -418,6 +423,11 @@
   variant lalia_proto::files::Change::Added
   variant lalia_proto::files::Change::Changed
   variant lalia_proto::files::Change::Gone
+  variant lalia_proto::files::FileRoute::Local
+  variant lalia_proto::files::FileRoute::Relay(String)
+  variant lalia_proto::files::FileRoute::Unknown
+  variant lalia_proto::files::FileRoute::V4(std::net::Ipv4Addr)
+  variant lalia_proto::files::FileRoute::V6([u8; 8])
   variant lalia_proto::files::Moment::Fetching(crate::ids::DeviceId)
   variant lalia_proto::files::Moment::Mismatch
   variant lalia_proto::files::Moment::NobodyHasIt
@@ -899,7 +909,9 @@ impl Clone for lalia_proto::dm::EnrollmentError
 impl Clone for lalia_proto::files::Change
 impl Clone for lalia_proto::files::Fetch
 impl Clone for lalia_proto::files::FileId
+impl Clone for lalia_proto::files::FileRoute
 impl Clone for lalia_proto::files::FolderFile
+impl Clone for lalia_proto::files::Grant
 impl Clone for lalia_proto::files::LinkId
 impl Clone for lalia_proto::files::ListedFile
 impl Clone for lalia_proto::files::Moment
@@ -1101,6 +1113,7 @@ impl Copy for lalia_proto::dm::EnrollmentError
 impl Copy for lalia_proto::files::Change
 impl Copy for lalia_proto::files::Fetch
 impl Copy for lalia_proto::files::FileId
+impl Copy for lalia_proto::files::Grant
 impl Copy for lalia_proto::files::LinkId
 impl Copy for lalia_proto::files::Moment
 impl Copy for lalia_proto::files::Note
@@ -1216,7 +1229,9 @@ impl Debug for lalia_proto::dm::HmacSecretOutput
 impl Debug for lalia_proto::files::Change
 impl Debug for lalia_proto::files::Fetch
 impl Debug for lalia_proto::files::FileId
+impl Debug for lalia_proto::files::FileRoute
 impl Debug for lalia_proto::files::FolderFile
+impl Debug for lalia_proto::files::Grant
 impl Debug for lalia_proto::files::LinkId
 impl Debug for lalia_proto::files::ListedFile
 impl Debug for lalia_proto::files::Moment
@@ -1249,6 +1264,7 @@ impl Debug for lalia_proto::link::Frame
 impl Debug for lalia_proto::link::FrameError
 impl Debug for lalia_proto::link::Handle
 impl Debug for lalia_proto::link::Keeper
+impl Debug for lalia_proto::link::LocalPath
 impl Debug for lalia_proto::link::Path
 impl Debug for lalia_proto::link::Snapshot
 impl Debug for lalia_proto::link::State
@@ -1504,8 +1520,10 @@ impl Decode<'bytes, Ctx> for lalia_proto::trust::Left
 impl Decode<'bytes, Ctx> for lalia_proto::wire::EnvelopeFields
 impl Decode<'bytes, Ctx> for lalia_proto::wire::RecordTooLarge
 impl Default for lalia_proto::chat::PostLabel
+impl Default for lalia_proto::files::FileRoute
 impl Default for lalia_proto::files::Outbox
 impl Default for lalia_proto::link::Backoff
+impl Default for lalia_proto::link::LocalPath
 impl Default for lalia_proto::link::Path
 impl Default for lalia_proto::live::SoundOffer
 impl Default for lalia_proto::live::Wanted
@@ -1643,7 +1661,9 @@ impl Eq for lalia_proto::dm::EnrollmentError
 impl Eq for lalia_proto::files::Change
 impl Eq for lalia_proto::files::Fetch
 impl Eq for lalia_proto::files::FileId
+impl Eq for lalia_proto::files::FileRoute
 impl Eq for lalia_proto::files::FolderFile
+impl Eq for lalia_proto::files::Grant
 impl Eq for lalia_proto::files::LinkId
 impl Eq for lalia_proto::files::ListedFile
 impl Eq for lalia_proto::files::Moment
@@ -1877,6 +1897,7 @@ impl Ord for lalia_proto::chat::MessageRef
 impl Ord for lalia_proto::chat::RawOrderKey
 impl Ord for lalia_proto::chat::TimelineOrderKey
 impl Ord for lalia_proto::files::FileId
+impl Ord for lalia_proto::files::FileRoute
 impl Ord for lalia_proto::files::LinkId
 impl Ord for lalia_proto::files::Turn
 impl Ord for lalia_proto::ids::AudienceId
@@ -1932,7 +1953,9 @@ impl PartialEq for lalia_proto::dm::EnrollmentError
 impl PartialEq for lalia_proto::files::Change
 impl PartialEq for lalia_proto::files::Fetch
 impl PartialEq for lalia_proto::files::FileId
+impl PartialEq for lalia_proto::files::FileRoute
 impl PartialEq for lalia_proto::files::FolderFile
+impl PartialEq for lalia_proto::files::Grant
 impl PartialEq for lalia_proto::files::LinkId
 impl PartialEq for lalia_proto::files::ListedFile
 impl PartialEq for lalia_proto::files::Moment
@@ -2117,6 +2140,7 @@ impl PartialOrd for lalia_proto::chat::MessageRef
 impl PartialOrd for lalia_proto::chat::RawOrderKey
 impl PartialOrd for lalia_proto::chat::TimelineOrderKey
 impl PartialOrd for lalia_proto::files::FileId
+impl PartialOrd for lalia_proto::files::FileRoute
 impl PartialOrd for lalia_proto::files::LinkId
 impl PartialOrd for lalia_proto::files::Turn
 impl PartialOrd for lalia_proto::ids::AudienceId
@@ -2172,7 +2196,9 @@ impl StructuralPartialEq for lalia_proto::dm::EnrollmentError
 impl StructuralPartialEq for lalia_proto::files::Change
 impl StructuralPartialEq for lalia_proto::files::Fetch
 impl StructuralPartialEq for lalia_proto::files::FileId
+impl StructuralPartialEq for lalia_proto::files::FileRoute
 impl StructuralPartialEq for lalia_proto::files::FolderFile
+impl StructuralPartialEq for lalia_proto::files::Grant
 impl StructuralPartialEq for lalia_proto::files::LinkId
 impl StructuralPartialEq for lalia_proto::files::ListedFile
 impl StructuralPartialEq for lalia_proto::files::Moment
@@ -2369,6 +2395,7 @@ pub const lalia_proto::files::MAX_FOLDER_FILES: usize
 pub const lalia_proto::files::MAX_LIST_BYTES: usize
 pub const lalia_proto::files::MAX_NAME_BYTES: usize
 pub const lalia_proto::files::MAX_OPEN: usize
+pub const lalia_proto::files::PIECE: u64
 pub const lalia_proto::files::SMALL: u64
 pub const lalia_proto::ids::AUDIENCE_TAG_CHANNEL: u8
 pub const lalia_proto::ids::AUDIENCE_TAG_DIRECT_DM: u8
@@ -2427,6 +2454,7 @@ pub enum lalia_proto::dm::DmError
 pub enum lalia_proto::dm::DmRecoveryError
 pub enum lalia_proto::dm::EnrollmentError
 pub enum lalia_proto::files::Change
+pub enum lalia_proto::files::FileRoute
 pub enum lalia_proto::files::Moment
 pub enum lalia_proto::files::Note
 pub enum lalia_proto::files::Outcome
@@ -2540,6 +2568,7 @@ pub fn lalia_proto::files::read_list(bytes: &[u8]) -> Option<Vec<ListedFile>>
 pub fn lalia_proto::files::write_list(files: &[FolderFile]) -> Result<Vec<u8>, TooMuch>
 pub fn lalia_proto::folders::read(payload: &[u8]) -> Result<Read, crate::wire::WireError>
 pub fn lalia_proto::ids::derive_channel_id(network_id: NetworkId, seed: [u8; 32]) -> AudienceId
+pub fn lalia_proto::link::same_house(remote: std::net::IpAddr, own: &[std::net::IpAddr], rtt: Option<std::time::Duration>) -> bool
 pub fn lalia_proto::live::shows(width: u32, height: u32) -> bool
 pub fn lalia_proto::live::slept_between(before: std::time::Duration, after: std::time::Duration) -> bool
 pub fn lalia_proto::mirror::mirrored_channel(network: crate::ids::NetworkId, discord: u64) -> crate::ids::AudienceId
@@ -2610,12 +2639,15 @@ pub lalia_proto::dm::HmacSecretOutput::fn from_bytes(bytes: [u8; 32]) -> Self
 pub lalia_proto::dm::HmacSecretOutput::fn from_zeroizing(bytes: Zeroizing<[u8; 32]>) -> Self
 pub lalia_proto::files::Exchange::fn access(self: &Self) -> &A
 pub lalia_proto::files::Exchange::fn chats_for(self: &Self, peer: DeviceId, hash: BlobHash) -> Vec<AudienceId>
+pub lalia_proto::files::Exchange::fn credit(self: &mut Self, grant: Grant, end: u64, elapsed: Duration) -> bool
 pub lalia_proto::files::Exchange::fn disk_waits(self: &Self, peer: DeviceId) -> bool
+pub lalia_proto::files::Exchange::fn end_run(self: &mut Self, grant: Grant)
 pub lalia_proto::files::Exchange::fn fetching(self: &Self, hash: BlobHash) -> bool
 pub lalia_proto::files::Exchange::fn filling(self: &Self, fetch: Fetch) -> bool
 pub lalia_proto::files::Exchange::fn finished(self: &mut Self, peer: DeviceId, outcome: Outcome)
 pub lalia_proto::files::Exchange::fn gives(self: &Self, peer: DeviceId, hash: BlobHash) -> bool
 pub lalia_proto::files::Exchange::fn goes_on(self: &Self, fetch: Fetch, starts: bool) -> bool
+pub lalia_proto::files::Exchange::fn grant(self: &mut Self, file: FileId, missing: &[Range<u64>], aim: Option<u64>) -> Option<Grant>
 pub lalia_proto::files::Exchange::fn has_outlived(self: &Self) -> bool
 pub lalia_proto::files::Exchange::fn is_linked(self: &Self, peer: DeviceId) -> bool
 pub lalia_proto::files::Exchange::fn is_missed(self: &Self, hash: BlobHash) -> bool
@@ -2625,23 +2657,33 @@ pub lalia_proto::files::Exchange::fn link_up(self: &mut Self, peer: DeviceId) ->
 pub lalia_proto::files::Exchange::fn missed(self: &Self) -> Vec<(DeviceId, FileId)>
 pub lalia_proto::files::Exchange::fn moment(self: &Self, file: FileId) -> Moment
 pub lalia_proto::files::Exchange::fn new(local: DeviceId, access: A) -> Self
-pub lalia_proto::files::Exchange::fn next_fetch(self: &mut Self, direct: impl Fn(DeviceId) -> bool) -> Option<Fetch>
+pub lalia_proto::files::Exchange::fn next_fetch(self: &mut Self, route: impl Fn(DeviceId) -> FileRoute) -> Option<Fetch>
 pub lalia_proto::files::Exchange::fn note(self: &mut Self, link: LinkId, note: Note) -> bool
 pub lalia_proto::files::Exchange::fn outgoing(self: &mut Self, link: LinkId) -> Option<Note>
 pub lalia_proto::files::Exchange::fn proved(self: &mut Self, fetch: Fetch) -> bool
+pub lalia_proto::files::Exchange::fn redial(self: &mut Self, fetch: Fetch) -> bool
+pub lalia_proto::files::Exchange::fn release(self: &Self, fetch: Fetch) -> bool
+pub lalia_proto::files::Exchange::fn restored(self: &mut Self, fetch: Fetch)
 pub lalia_proto::files::Exchange::fn rests(self: &Self) -> bool
 pub lalia_proto::files::Exchange::fn retry(self: &mut Self)
+pub lalia_proto::files::Exchange::fn routed(self: &mut Self, fetch: Fetch, route: FileRoute) -> bool
+pub lalia_proto::files::Exchange::fn run_end(self: &Self, grant: Grant) -> Option<u64>
 pub lalia_proto::files::Exchange::fn running(self: &Self) -> usize
 pub lalia_proto::files::Exchange::fn saves(self: &mut Self, peer: DeviceId)
 pub lalia_proto::files::Exchange::fn say_disk(self: &mut Self, peer: DeviceId, hash: BlobHash, waits: bool)
+pub lalia_proto::files::Exchange::fn seek(self: &mut Self, file: FileId, at: u64)
 pub lalia_proto::files::Exchange::fn set_access(self: &mut Self, access: A)
 pub lalia_proto::files::Exchange::fn set_here(self: &mut Self, here: BTreeSet<FileId>) -> bool
+pub lalia_proto::files::Exchange::fn set_in_call(self: &mut Self, joined: bool)
 pub lalia_proto::files::Exchange::fn set_wanted(self: &mut Self, wanted: Vec<(FileId, u64, Turn)>) -> bool
 pub lalia_proto::files::Exchange::fn set_wished(self: &mut Self, wished: BTreeSet<(DeviceId, FileId)>) -> bool
+pub lalia_proto::files::Exchange::fn sources(self: &Self, file: FileId) -> impl Iterator<Item = Fetch> + '_
 pub lalia_proto::files::Exchange::fn take_refused(self: &mut Self) -> BTreeSet<BlobHash>
 pub lalia_proto::files::Exchange::fn unsent(self: &Self, link: LinkId) -> usize
 pub lalia_proto::files::Exchange::fn wanted(self: &Self) -> &[(FileId, u64, Turn)]
 pub lalia_proto::files::Exchange::fn withdraw(self: &mut Self, hash: BlobHash)
+pub lalia_proto::files::Exchange::fn yields(self: &Self, fetch: Fetch) -> bool
+pub lalia_proto::files::FileRoute::fn outside(ip: IpAddr) -> Self
 pub lalia_proto::files::Note::fn decode(body: &[u8]) -> Result<Option<Self>, FrameError>
 pub lalia_proto::files::Note::fn encode(self: Self) -> impl Encode<()>
 pub lalia_proto::files::Outbox::fn drop_answer(self: &mut Self, file: FileId)
@@ -2717,6 +2759,7 @@ pub lalia_proto::link::Keeper::fn snapshot(self: &Self, device: DeviceId, now: u
 pub lalia_proto::link::Keeper::fn state(self: &Self, device: DeviceId, now: u64) -> State
 pub lalia_proto::link::Keeper::fn stop(self: &mut Self) -> Vec<Handle>
 pub lalia_proto::link::Keeper::fn take_ready(self: &mut Self, now: u64) -> Vec<Handle>
+pub lalia_proto::link::LocalPath::fn observe(self: &mut Self, remote: Option<IpAddr>, local: bool) -> bool
 pub lalia_proto::live::AppSound::fn decode(raw: &'a [u8]) -> Option<Self>
 pub lalia_proto::live::AppSound::fn encode(self: &Self) -> Vec<u8>
 pub lalia_proto::live::Film::fn here(self: &Self) -> Step
@@ -3027,6 +3070,7 @@ pub struct lalia_proto::files::Exchange<A>
 pub struct lalia_proto::files::Fetch
 pub struct lalia_proto::files::FileId
 pub struct lalia_proto::files::FolderFile
+pub struct lalia_proto::files::Grant
 pub struct lalia_proto::files::LinkId
 pub struct lalia_proto::files::ListedFile
 pub struct lalia_proto::files::Outbox
@@ -3048,6 +3092,7 @@ pub struct lalia_proto::link::Backoff
 pub struct lalia_proto::link::Capabilities
 pub struct lalia_proto::link::Handle
 pub struct lalia_proto::link::Keeper
+pub struct lalia_proto::link::LocalPath
 pub struct lalia_proto::link::Snapshot<'a>
 pub struct lalia_proto::live::App
 pub struct lalia_proto::live::AppSound<'a>
@@ -3156,7 +3201,9 @@ pub use lalia_proto::files::Change (= list::Change)
 pub use lalia_proto::files::Exchange (= exchange::Exchange)
 pub use lalia_proto::files::Fetch (= exchange::Fetch)
 pub use lalia_proto::files::FileId (= notes::FileId)
+pub use lalia_proto::files::FileRoute (= exchange::FileRoute)
 pub use lalia_proto::files::FolderFile (= list::FolderFile)
+pub use lalia_proto::files::Grant (= exchange::Grant)
 pub use lalia_proto::files::LinkId (= exchange::LinkId)
 pub use lalia_proto::files::ListedFile (= list::ListedFile)
 pub use lalia_proto::files::MAX_FOLDER_FILES (= list::MAX_FOLDER_FILES)
@@ -3167,6 +3214,7 @@ pub use lalia_proto::files::Moment (= exchange::Moment)
 pub use lalia_proto::files::Note (= notes::Note)
 pub use lalia_proto::files::Outbox (= notes::Outbox)
 pub use lalia_proto::files::Outcome (= exchange::Outcome)
+pub use lalia_proto::files::PIECE (= exchange::PIECE)
 pub use lalia_proto::files::SMALL (= exchange::SMALL)
 pub use lalia_proto::files::TooMuch (= list::TooMuch)
 pub use lalia_proto::files::Turn (= exchange::Turn)

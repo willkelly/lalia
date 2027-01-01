@@ -81,6 +81,7 @@ class LaliaStart extends StatefulWidget {
 class _LaliaStartState extends State<LaliaStart> {
   Store? _store;
   Devices? _devices;
+  bool _usingMedia = false;
   SignIn? _signIn;
   LockedCore? _locked;
 
@@ -128,9 +129,10 @@ class _LaliaStartState extends State<LaliaStart> {
             : null,
         filmLog: logFilm,
       )..addListener(_showDevices);
+      _usingMedia = false;
       _devices = switch (widget.devices(core)) {
         null => null,
-        final port => Devices(port),
+        final port => watchDevices(core, port),
       };
     }
   }
@@ -140,6 +142,10 @@ class _LaliaStartState extends State<LaliaStart> {
       // Not while the store still tells everybody else.
       scheduleMicrotask(_lock);
       return;
+    }
+    if (_usingMedia != _store!.usingMedia) {
+      _usingMedia = _store!.usingMedia;
+      updateMedia(_store!.core, _usingMedia);
     }
     final view = _store!.state.core;
     _devices?.show(

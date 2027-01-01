@@ -536,9 +536,19 @@ String? _gone(String? word) => switch (word) {
 /// no clock: a wait
 /// ends by an answer, an error, or the person.
 class Devices {
-  Devices(this._port);
+  Devices(
+    this._port, {
+    this.offered,
+    this.removed,
+    this.looking,
+    this.noRelease,
+  });
 
   final DevicesPort _port;
+  final void Function(Uint8List release)? offered;
+  final VoidCallback? removed;
+  final void Function(bool now)? looking;
+  final void Function(bool reached)? noRelease;
   final state = ValueNotifier(const DevicesState());
   int _run = 0;
   bool _online = false;
@@ -638,6 +648,7 @@ class Devices {
   void refresh() {
     if (state.value.job?.step == DeviceStep.running) return;
     _go((run) async {
+      looking?.call(true);
       try {
         final word = await _ask(run, (act: null, target: null, seen: const []));
         _check(run);
@@ -645,10 +656,13 @@ class Devices {
         _told = _relayRefusals > 0;
       } on Unanswered {
         // It goes on with what it knows, and asks again when online.
+        if (run == _run) noRelease?.call(false);
       } on _Over {
         rethrow;
       } on Object catch (e) {
         debugPrint('The newest roster was not taken: $e');
+      } finally {
+        looking?.call(false);
       }
     });
   }
@@ -810,13 +824,27 @@ class Devices {
     if (run != _run) throw const _Over();
   }
 
-  Future<String?> _ask(int run, NetworkAsk ask) => askService(
-    _port,
-    ask.act == null ? 'read' : 'change',
-    ask: () => _port.ask(ask),
-    take: _port.take,
-    check: () => _check(run),
-  );
+  Future<String?> _ask(int run, NetworkAsk ask) async {
+    var received = false;
+    final word = await askService(
+      _port,
+      ask.act == null ? 'read' : 'change',
+      ask: () => _port.ask(ask),
+      take: _port.take,
+      check: () => _check(run),
+      offered: (bytes) {
+        received = true;
+        offered?.call(bytes);
+      },
+    );
+    _check(run);
+    if (_gone(word) != null) {
+      removed?.call();
+    } else if (ask.act == null && !received) {
+      noRelease?.call(true);
+    }
+    return word;
+  }
 }
 
 /// A newer action has taken over.

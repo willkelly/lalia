@@ -8,16 +8,18 @@ const tryAgainCode = 75;
 
 /// How an app ends that could not open because of [reason]. A full disk,
 /// missing rights and a faulty disk are not the fault of this version.
-int codeOf(String reason) =>
-    RegExp(
-      r'\(os error (5|13|28|30|122)\)|disk is full|disk I/O error'
-      '|readonly database|unable to open database file|read or write',
-    ).hasMatch(reason)
+int codeOf(String reason, {bool? windows}) =>
+    (windows ?? Platform.isWindows) &&
+            RegExp(r'\(os error (39|112)\)').hasMatch(reason) ||
+        RegExp(
+          r'\(os error (5|13|28|30|122)\)|disk is full|disk I/O error'
+          '|readonly database|unable to open database file|read or write',
+        ).hasMatch(reason)
     ? tryAgainCode
     : 1;
 
-/// The marks of the versions in the Linux download, which its starter
-/// (tool/start/linux.c) goes by. The rules are in doc/design/releases.md. A
+/// The marks of the versions in the Linux and Windows downloads, which their
+/// starters go by. The rules are in doc/design/releases.md. A
 /// program that lies anywhere else has none, and marks nothing.
 class VersionMarks {
   VersionMarks._(this._versions, this._own, Map<String, String> environment)
@@ -33,14 +35,17 @@ class VersionMarks {
 
   static VersionMarks? of(String program, Map<String, String> environment) {
     final version = File(program).parent;
-    final own = int.tryParse(version.path.split('/').last);
-    if (own == null || !File('${version.path}/start.sh').existsSync()) {
+    final own = int.tryParse(version.path.split(Platform.pathSeparator).last);
+    if (own == null ||
+        version.parent.path.split(Platform.pathSeparator).last != 'versions' ||
+        !File('${version.path}/$_program').existsSync()) {
       return null;
     }
     return VersionMarks._(version.parent.path, own, environment);
   }
 
   final String _versions;
+  static final _program = Platform.isWindows ? 'lalia.exe' : 'start.sh';
   final int _own;
 
   /// The newer versions that ended badly just before this one started, and how.
@@ -118,7 +123,7 @@ class VersionMarks {
         if (entry.uri.pathSegments.last.split('.') case [final name, 'failed'])
           if (int.tryParse(name) case final version? when version > _own)
             if (!_mark(version, 'chosen').existsSync() &&
-                File('$_versions/$version/start.sh').existsSync())
+                File('$_versions/$version/$_program').existsSync())
               version,
     ]..sort();
     return failed.isEmpty ? null : _didNotStart(failed.last);

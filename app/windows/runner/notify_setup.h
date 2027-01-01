@@ -3,7 +3,7 @@
 
 #include <cstdint>
 #ifdef _WIN32
-#include <guiddef.h>
+#include <windows.h>
 #endif
 
 namespace notify {
@@ -52,6 +52,9 @@ bool FindPrograms(Action action, Store& store) {
 
 // Call with COM initialized. This checks registration, not permission.
 Link Setup(Action action, Problem& problem) noexcept;
+#ifdef _WIN32
+void Relaunch(HWND window) noexcept;
+#endif
 
 }  // namespace notify
 

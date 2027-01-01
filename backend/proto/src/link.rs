@@ -7,6 +7,8 @@ pub use keeper::{Attempt, Backoff, Failure, Handle, Keeper, Snapshot, State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
+use std::net::IpAddr;
+use std::time::Duration;
 
 use minicbor::{Decode, Decoder, Encoder, bytes::ByteArray};
 
@@ -141,6 +143,40 @@ pub enum Path {
     PublicRelay,
     OwnRelay,
     Direct,
+}
+
+/// Estimate the upload cost of a selected direct path, for calls and files.
+/// This is never evidence of identity or permission. Take the address and
+/// round trip from the same path, without starting a probe.
+pub fn same_house(remote: IpAddr, own: &[IpAddr], rtt: Option<Duration>) -> bool {
+    if !rtt.is_some_and(|t| t < Duration::from_millis(10)) {
+        return false;
+    }
+    match remote.to_canonical() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        IpAddr::V6(ip) => {
+            ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || (ip.segments()[0] & 0xe000 == 0x2000
+                    && own.iter().any(|addr| {
+                        matches!(addr, IpAddr::V6(local) if local.octets()[..8] == ip.octets()[..8])
+                    }))
+        }
+    }
+}
+
+/// Upload cost on one connection. Our own traffic can push the round trip
+/// over the threshold. Remember a positive estimate until the IP changes
+/// or the connection switches away from a direct path.
+#[derive(Debug, Default)]
+pub struct LocalPath(Option<IpAddr>);
+
+impl LocalPath {
+    pub fn observe(&mut self, remote: Option<IpAddr>, local: bool) -> bool {
+        let remote = remote.map(|ip| ip.to_canonical());
+        self.0 = remote.filter(|ip| local || self.0 == Some(*ip));
+        self.0.is_some()
+    }
 }
 
 impl Frame {

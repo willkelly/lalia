@@ -143,7 +143,7 @@ class Programs {
     if (!length) throw Problem{Step::executable, GetLastError()};
     if (length >= MAX_PATH - 1)
       throw Problem{Step::executable, ERROR_INSUFFICIENT_BUFFER};
-    return {exe, length};
+    return setup::StartPath({exe, length});
   }
 
   void Find(Folder how) {
@@ -236,6 +236,29 @@ class Programs {
 Link Setup(Action action, Problem& problem) noexcept {
   Programs store;
   return setup::Apply(action, store, problem);
+}
+
+// Windows copies the window properties when the person pins it. Set the
+// relaunch properties before the explicit app id and before the first show.
+void Relaunch(HWND window) noexcept {
+  try {
+    const auto exe = Programs().Executable();
+    if (!setup::LaliaPath(exe)) return;
+    ComPtr<IPropertyStore> properties;
+    Require(SHGetPropertyStoreForWindow(
+                window, IID_PPV_ARGS(properties.GetAddressOf())) == S_OK);
+    auto set = [&](const PROPERTYKEY& key, const std::wstring& value) {
+      Property prop;
+      Require(InitPropVariantFromString(value.c_str(), &prop.value) == S_OK);
+      Require(properties->SetValue(key, prop.value) == S_OK);
+    };
+    set(PKEY_AppUserModel_RelaunchCommand, L"\"" + exe + L"\"");
+    set(PKEY_AppUserModel_RelaunchDisplayNameResource, L"@" + exe + L",-101");
+    set(PKEY_AppUserModel_RelaunchIconResource, exe + L",0");
+    set(PKEY_AppUserModel_ID, kApp);
+  } catch (...) {
+    // A shell without pinning must still let the window open.
+  }
 }
 
 }  // namespace notify

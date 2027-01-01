@@ -14,13 +14,34 @@ async function seal(env, ends) {
   return base64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, data)));
 }
 
-export async function pass(env) {
+async function ticket(env) {
   const ends = Math.floor(Date.now() / 1000) + halfDay;
-  return `${cookieName}=${ends}.${await seal(env, ends)}; Path=/; Max-Age=${halfDay}; Secure; HttpOnly; SameSite=Lax`;
+  return `${ends}.${await seal(env, ends)}`;
+}
+
+export async function pass(env) {
+  return `${cookieName}=${await ticket(env)}; Path=/; Max-Age=${halfDay}; Secure; HttpOnly; SameSite=Lax`;
+}
+
+// Only after the rules have accepted a read. Even a broken bucket must
+// never keep a device from learning who has left the network.
+export async function updates(env) {
+  try {
+    const object = await env.RELEASES.get("release.txt");
+    if (object && object.size > 65536) {
+      await object.body.cancel();
+      return {};
+    }
+    const release = object && new Uint8Array(await object.arrayBuffer()).toBase64();
+    return { pass: await ticket(env), ...object && { release } };
+  } catch {
+    return {};
+  }
 }
 
 export async function passed(request, env) {
-  const value = request.headers.get("Cookie")?.split("; ")
+  const authorization = request.headers.get("Authorization");
+  const value = authorization !== null ? /^Lalia (.+)$/.exec(authorization)?.[1] : request.headers.get("Cookie")?.split("; ")
     .find(part => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1) ?? "";
   const [, ends, mac] = /^(\d{1,12})\.([\w-]{43})$/.exec(value) ?? [];
   return Boolean(ends) && Number(ends) * 1000 > Date.now() && same(mac, await seal(env, ends));

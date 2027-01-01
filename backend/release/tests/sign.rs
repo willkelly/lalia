@@ -134,6 +134,27 @@ fn a_finished_app_becomes_a_release_that_apps_open() {
     assert_eq!(file.sha256[..], Sha256::digest(&uploaded)[..]);
     assert_eq!(file.size, uploaded.len() as u64);
 
+    fs::write(desk.at("keys.txt"), desk.keys(1)).unwrap();
+    let verify = |bytes: &[u8]| {
+        fs::write(desk.at("input"), bytes).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_verify-release"))
+            .arg(desk.at("keys.txt"))
+            .stdin(fs::File::open(desk.at("input")).unwrap())
+            .output()
+            .unwrap()
+    };
+    let checked = verify(&object);
+    assert!(checked.status.success());
+    assert_eq!(
+        checked.stdout,
+        format!("0.3.0\n{} {}\n", file.size, hex::encode(file.sha256)).as_bytes()
+    );
+    let mut changed = object.clone();
+    changed[0] ^= 1;
+    let refused = verify(&changed);
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+
     // The next one must be higher.
     desk.refuses(
         "owner",

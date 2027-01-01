@@ -149,6 +149,10 @@ impl Socket for Lossy {
         self.conn.route()
     }
 
+    fn selected_ip(&self) -> Option<(std::net::IpAddr, bool)> {
+        self.conn.selected_ip()
+    }
+
     fn routes(&self) -> Pin<Box<dyn Stream<Item = Route> + Send + '_>> {
         self.conn.routes()
     }
@@ -233,11 +237,16 @@ impl AsyncWrite for Limited {
 }
 
 pub async fn endpoint(seed: u8) -> Endpoint {
+    loopback(seed, Ipv4Addr::LOCALHOST).await
+}
+
+async fn loopback(seed: u8, ip: Ipv4Addr) -> Endpoint {
+    assert!(ip.is_loopback());
     Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .secret_key(SecretKey::from_bytes(&seed_sk(seed).to_bytes()))
         .clear_ip_transports()
-        .bind_addr((Ipv4Addr::LOCALHOST, 0))
+        .bind_addr((ip, 0))
         .unwrap()
         .bind()
         .await
@@ -262,7 +271,11 @@ pub struct Device {
 
 impl Device {
     pub async fn open(seed: u8, dir: &Path) -> Self {
-        let endpoint = endpoint(seed).await;
+        Self::open_at(seed, dir, Ipv4Addr::LOCALHOST).await
+    }
+
+    pub async fn open_at(seed: u8, dir: &Path, ip: Ipv4Addr) -> Self {
+        let endpoint = loopback(seed, ip).await;
         let time = Arc::new(Time::default());
         let wall = Arc::new(ManualClock::new(NOW));
         let (tx, dials) = mpsc::unbounded_channel();

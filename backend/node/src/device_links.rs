@@ -145,6 +145,17 @@ impl Links {
             .cloned()
     }
 
+    pub(crate) fn file_route(&self, peer: DeviceId) -> lalia_proto::files::FileRoute {
+        self.keeper
+            .snapshot(peer, 0)
+            .into_iter()
+            .flat_map(|snapshot| snapshot.links.keys().copied())
+            .filter_map(|handle| self.socket(handle))
+            .map(|socket| crate::link_io::file_route(&*socket, &mut Default::default()))
+            .max()
+            .unwrap_or_default()
+    }
+
     pub(crate) fn set_route(&mut self, handle: Handle, route: Route) {
         if let Some(task) = self.tasks.get_mut(&handle) {
             task.route = route;

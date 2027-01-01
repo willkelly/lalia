@@ -15,6 +15,7 @@ import 'frb/api.dart';
 import 'frb/api/files.dart';
 import 'frb/api/search.dart';
 import 'frb/api/subtitles.dart';
+import 'frb/api/updates.dart';
 import 'frb/api/voice.dart';
 import 'frb/api/folders.dart';
 import 'frb/frb_generated.dart';
@@ -1616,6 +1617,8 @@ class FrbCore
   /// Where files go that the person asks for. Null is their Downloads.
   final String? downloads;
   final SessionOpenDto opened;
+  Future<Updates?>? updates;
+  Updates? restarting;
   @override
   late final extensionWindow = ExtensionWindow(opened.sessionId);
   List<FileDto> _extensionFiles = const [];

@@ -3138,6 +3138,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "lalia-start"
+version = "0.2.0"
+
+[[package]]
 name = "lalia-test-fixtures"
 version = "0.2.0"
 dependencies = [

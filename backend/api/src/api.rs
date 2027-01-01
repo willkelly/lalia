@@ -59,6 +59,7 @@ pub use bridge::{
 pub mod files;
 pub mod search;
 pub mod subtitles;
+pub mod updates;
 pub mod voice;
 use commands::{edit_command, post_command, request_of, run, run_on};
 use files::attachments;
@@ -1255,6 +1256,15 @@ impl SessionRuntime {
         reader: &mut Reader,
         last_number: u64,
     ) -> Result<Option<SessionFrameDto>, Ended> {
+        self.frame_with(reader, last_number, folders::shared)
+    }
+
+    fn frame_with(
+        &self,
+        reader: &mut Reader,
+        last_number: u64,
+        read_shares: impl FnOnce(&Node) -> folders::Shares,
+    ) -> Result<Option<SessionFrameDto>, Ended> {
         let show = self.show_tx.borrow().clone();
         // Any other number: a new program, or one that lost the last answer.
         let taken = last_number != 0 && last_number == reader.number;
@@ -1303,7 +1313,8 @@ impl SessionRuntime {
             })
             .collect();
         let same_reading = taken && reader.reading == reading;
-        let folders = folders::view(&self.node);
+        let previous = (reader.number != 0).then_some(&reader.folders);
+        let folders = folders::view(&self.node, read_shares(&self.node), previous)?;
         let answers = self.node.folder_answers();
         let same_folders = taken && reader.folders == folders;
         let same_answers = taken && folders::same(&reader.answers, &answers);
