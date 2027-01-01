@@ -119,10 +119,16 @@
   pub field lalia_proto::live::FilmId.part: u32
   pub field lalia_proto::live::Here.audience: Option<crate::ids::AudienceId>
   pub field lalia_proto::live::Here.film: Option<Box<Showing>>
+  pub field lalia_proto::live::Here.forward: Option<bool>
   pub field lalia_proto::live::Here.mic: bool
   pub field lalia_proto::live::Here.muted: bool
   pub field lalia_proto::live::Here.number: u64
   pub field lalia_proto::live::Here.offer: Option<Offer>
+  pub field lalia_proto::live::Here.over: Option<Box<super::forward::Epoch>>
+  pub field lalia_proto::live::Here.ready: Option<Box<super::forward::Epoch>>
+  pub field lalia_proto::live::Here.speaking: Option<Box<super::forward::Speaking>>
+  pub field lalia_proto::live::Here.via: Option<Box<super::forward::Via>>
+  pub field lalia_proto::live::Here.voices: Option<bool>
   pub field lalia_proto::live::Here.watching: Option<(crate::ids::DeviceId, u64)>
   pub field lalia_proto::live::Mine.film: Option<Film>
   pub field lalia_proto::live::Mine.mic: Mic
@@ -144,6 +150,9 @@
   pub field lalia_proto::live::Press.playing: bool
   pub field lalia_proto::live::Press.position_ms: u64
   pub field lalia_proto::live::Press.speed_milli: u32
+  pub field lalia_proto::live::Progress.counter: u64
+  pub field lalia_proto::live::Progress.epoch: super::forward::Epoch
+  pub field lalia_proto::live::Progress.listener: u64
   pub field lalia_proto::live::Share.offer: SoundOffer
   pub field lalia_proto::live::Share.size: Option<(u32, u32)>
   pub field lalia_proto::live::Share.sound: Option<ShareSound>
@@ -177,12 +186,44 @@
   pub field lalia_proto::live::Voice.sequence: u32
   pub field lalia_proto::live::Wanted.capture: Option<u64>
   pub field lalia_proto::live::Wanted.engine: Option<u64>
+  pub field lalia_proto::live::Wanted.forward: forward::Plan
   pub field lalia_proto::live::Wanted.mic: Option<u64>
   pub field lalia_proto::live::Wanted.pictures: std::collections::BTreeSet<crate::link::Handle>
   pub field lalia_proto::live::Wanted.quality: Option<Quality>
   pub field lalia_proto::live::Wanted.sound: Option<u64>
   pub field lalia_proto::live::Wanted.tell: std::collections::BTreeMap<crate::link::Handle, Option<Here>>
   pub field lalia_proto::live::Wanted.voice: std::collections::BTreeSet<crate::link::Handle>
+  pub field lalia_proto::live::forward::Carries.gives: std::collections::BTreeMap<super::Route, std::collections::BTreeMap<crate::ids::DeviceId, Status>>
+  pub field lalia_proto::live::forward::Carries.number: u64
+  pub field lalia_proto::live::forward::Carries.takes: std::collections::BTreeMap<super::Source, Status>
+  pub field lalia_proto::live::forward::Connection.device: crate::ids::DeviceId
+  pub field lalia_proto::live::forward::Epoch.number: u64
+  pub field lalia_proto::live::forward::Epoch.route: super::Route
+  pub field lalia_proto::live::forward::Give.route: super::Route
+  pub field lalia_proto::live::forward::Give.viewers: std::collections::BTreeSet<crate::ids::DeviceId>
+  pub field lalia_proto::live::forward::Media.epoch: u64
+  pub field lalia_proto::live::forward::Media.group: u64
+  pub field lalia_proto::live::forward::Media.source: super::Source
+  pub field lalia_proto::live::forward::Plan.dial: Option<(super::Route, u64)>
+  pub field lalia_proto::live::forward::Plan.need_keys: bool
+  pub field lalia_proto::live::forward::Plan.take: Option<(super::Source, super::Via)>
+  pub field lalia_proto::live::forward::Plan.upload: Option<(super::Give, super::Via)>
+  pub field lalia_proto::live::forward::Route.join: u64
+  pub field lalia_proto::live::forward::Route.number: u64
+  pub field lalia_proto::live::forward::Route.server: u8
+  pub field lalia_proto::live::forward::Route.stream: u64
+  pub field lalia_proto::live::forward::Source.giver: crate::ids::DeviceId
+  pub field lalia_proto::live::forward::Source.route: Route
+  pub field lalia_proto::live::forward::Speaking.epoch: Epoch
+  pub field lalia_proto::live::forward::Speaking.key: Option<VoiceKey>
+  pub field lalia_proto::live::forward::Speaking.listener: u64
+  pub field lalia_proto::live::forward::Speaking.previous: Option<u64>
+  pub field lalia_proto::live::forward::Tells.gives: std::collections::BTreeMap<super::Route, std::collections::BTreeSet<crate::ids::DeviceId>>
+  pub field lalia_proto::live::forward::Tells.takes: std::collections::BTreeSet<super::Source>
+  pub field lalia_proto::live::forward::Via.epoch: u64
+  pub field lalia_proto::live::forward::Via.group: u64
+  pub field lalia_proto::live::forward::Via.keys: Option<Keys>
+  pub field lalia_proto::live::forward::Via.route: Route
   pub field lalia_proto::notes::Change.note: crate::chat::MessageRef
   pub field lalia_proto::notes::Change.out: Option<Vec<Out>>
   pub field lalia_proto::notes::Change.put: Option<Put>
@@ -493,6 +534,7 @@
   variant lalia_proto::live::Event::Asked(crate::link::Handle, Ask)
   variant lalia_proto::live::Event::DeviceChanged { chosen: bool }
   variant lalia_proto::live::Event::FilmDeleted
+  variant lalia_proto::live::Event::Forward(forward::Change)
   variant lalia_proto::live::Event::Heard(crate::link::Handle, Told)
   variant lalia_proto::live::Event::Join { place: Place, now_ms: u64, now_us: i64 }
   variant lalia_proto::live::Event::Leave
@@ -569,6 +611,21 @@
   variant lalia_proto::live::What::Leave
   variant lalia_proto::live::What::Mute
   variant lalia_proto::live::What::Unknown(u8)
+  variant lalia_proto::live::forward::Change::Connected { route: super::Route, group: u64 }
+  variant lalia_proto::live::forward::Change::Disconnected(u64)
+  variant lalia_proto::live::forward::Change::Failed { route: super::Route, now_ms: u64, jitter: u8 }
+  variant lalia_proto::live::forward::Change::Flows(Epoch, std::collections::BTreeSet<crate::ids::DeviceId>)
+  variant lalia_proto::live::forward::Change::Group { epoch: Epoch, group: u64, regular: bool, now_ms: u64, jitter: u8 }
+  variant lalia_proto::live::forward::Change::Opened { source: super::Source, connection: u64, epoch: u64, group: u64 }
+  variant lalia_proto::live::forward::Change::Pair { source: super::Source, connection: u64, status: super::Status }
+  variant lalia_proto::live::forward::Change::Path(crate::link::Handle, crate::link::Path, bool)
+  variant lalia_proto::live::forward::Declaration::Applied
+  variant lalia_proto::live::forward::Declaration::Stale
+  variant lalia_proto::live::forward::Declaration::TooLarge
+  variant lalia_proto::live::forward::Status::Flows
+  variant lalia_proto::live::forward::Status::Full
+  variant lalia_proto::live::forward::Status::Pending
+  variant lalia_proto::live::forward::Status::TooFast
   variant lalia_proto::note::Kind::Files
   variant lalia_proto::note::Kind::Live
   variant lalia_proto::note::Kind::Pictures
@@ -960,6 +1017,7 @@ impl Clone for lalia_proto::live::Offer
 impl Clone for lalia_proto::live::Pictures
 impl Clone for lalia_proto::live::Place
 impl Clone for lalia_proto::live::Press
+impl Clone for lalia_proto::live::Progress
 impl Clone for lalia_proto::live::Quality
 impl Clone for lalia_proto::live::Relayed
 impl Clone for lalia_proto::live::Share
@@ -978,6 +1036,22 @@ impl Clone for lalia_proto::live::Waits
 impl Clone for lalia_proto::live::Wanted
 impl Clone for lalia_proto::live::Way
 impl Clone for lalia_proto::live::What
+impl Clone for lalia_proto::live::forward::Carries
+impl Clone for lalia_proto::live::forward::Change
+impl Clone for lalia_proto::live::forward::Connection
+impl Clone for lalia_proto::live::forward::Declaration
+impl Clone for lalia_proto::live::forward::Epoch
+impl Clone for lalia_proto::live::forward::Give
+impl Clone for lalia_proto::live::forward::Keys
+impl Clone for lalia_proto::live::forward::Media
+impl Clone for lalia_proto::live::forward::Plan
+impl Clone for lalia_proto::live::forward::Route
+impl Clone for lalia_proto::live::forward::Source
+impl Clone for lalia_proto::live::forward::Speaking
+impl Clone for lalia_proto::live::forward::Status
+impl Clone for lalia_proto::live::forward::Tells
+impl Clone for lalia_proto::live::forward::Via
+impl Clone for lalia_proto::live::forward::VoiceKey
 impl Clone for lalia_proto::note::Kind
 impl Clone for lalia_proto::notes::Change
 impl Clone for lalia_proto::notes::Character
@@ -1146,6 +1220,7 @@ impl Copy for lalia_proto::live::Notice
 impl Copy for lalia_proto::live::Pictures
 impl Copy for lalia_proto::live::Place
 impl Copy for lalia_proto::live::Press
+impl Copy for lalia_proto::live::Progress
 impl Copy for lalia_proto::live::Quality
 impl Copy for lalia_proto::live::Relayed
 impl Copy for lalia_proto::live::Sign
@@ -1159,6 +1234,13 @@ impl Copy for lalia_proto::live::Voice
 impl Copy for lalia_proto::live::Waits
 impl Copy for lalia_proto::live::Way
 impl Copy for lalia_proto::live::What
+impl Copy for lalia_proto::live::forward::Connection
+impl Copy for lalia_proto::live::forward::Declaration
+impl Copy for lalia_proto::live::forward::Epoch
+impl Copy for lalia_proto::live::forward::Media
+impl Copy for lalia_proto::live::forward::Route
+impl Copy for lalia_proto::live::forward::Source
+impl Copy for lalia_proto::live::forward::Status
 impl Copy for lalia_proto::note::Kind
 impl Copy for lalia_proto::notes::Character
 impl Copy for lalia_proto::notes::Place
@@ -1285,6 +1367,7 @@ impl Debug for lalia_proto::live::Offer
 impl Debug for lalia_proto::live::Pictures
 impl Debug for lalia_proto::live::Place
 impl Debug for lalia_proto::live::Press
+impl Debug for lalia_proto::live::Progress
 impl Debug for lalia_proto::live::Quality
 impl Debug for lalia_proto::live::Relayed
 impl Debug for lalia_proto::live::Share
@@ -1303,6 +1386,22 @@ impl Debug for lalia_proto::live::Waits
 impl Debug for lalia_proto::live::Wanted
 impl Debug for lalia_proto::live::Way
 impl Debug for lalia_proto::live::What
+impl Debug for lalia_proto::live::forward::Carries
+impl Debug for lalia_proto::live::forward::Change
+impl Debug for lalia_proto::live::forward::Connection
+impl Debug for lalia_proto::live::forward::Declaration
+impl Debug for lalia_proto::live::forward::Epoch
+impl Debug for lalia_proto::live::forward::Give
+impl Debug for lalia_proto::live::forward::Keys
+impl Debug for lalia_proto::live::forward::Media
+impl Debug for lalia_proto::live::forward::Plan
+impl Debug for lalia_proto::live::forward::Route
+impl Debug for lalia_proto::live::forward::Source
+impl Debug for lalia_proto::live::forward::Speaking
+impl Debug for lalia_proto::live::forward::Status
+impl Debug for lalia_proto::live::forward::Tells
+impl Debug for lalia_proto::live::forward::Via
+impl Debug for lalia_proto::live::forward::VoiceKey
 impl Debug for lalia_proto::note::Kind
 impl Debug for lalia_proto::notes::Change
 impl Debug for lalia_proto::notes::Character
@@ -1484,6 +1583,14 @@ impl Decode<'bytes, Ctx> for lalia_proto::live::Offer
 impl Decode<'bytes, Ctx> for lalia_proto::live::Showing
 impl Decode<'bytes, Ctx> for lalia_proto::live::Step
 impl Decode<'bytes, Ctx> for lalia_proto::live::Told
+impl Decode<'bytes, Ctx> for lalia_proto::live::forward::Epoch
+impl Decode<'bytes, Ctx> for lalia_proto::live::forward::Keys
+impl Decode<'bytes, Ctx> for lalia_proto::live::forward::Route
+impl Decode<'bytes, Ctx> for lalia_proto::live::forward::Source
+impl Decode<'bytes, Ctx> for lalia_proto::live::forward::Speaking
+impl Decode<'bytes, Ctx> for lalia_proto::live::forward::Status
+impl Decode<'bytes, Ctx> for lalia_proto::live::forward::Via
+impl Decode<'bytes, Ctx> for lalia_proto::live::forward::VoiceKey
 impl Decode<'bytes, Ctx> for lalia_proto::notes::Change
 impl Decode<'bytes, Ctx> for lalia_proto::notes::Character
 impl Decode<'bytes, Ctx> for lalia_proto::notes::Create
@@ -1528,6 +1635,10 @@ impl Default for lalia_proto::link::Path
 impl Default for lalia_proto::live::SoundOffer
 impl Default for lalia_proto::live::Wanted
 impl Default for lalia_proto::live::Way
+impl Default for lalia_proto::live::forward::LinkKeys
+impl Default for lalia_proto::live::forward::Plan
+impl Default for lalia_proto::live::forward::Server
+impl Default for lalia_proto::live::forward::Tells
 impl Default for lalia_proto::origin::Changing
 impl Default for lalia_proto::origin::Fixed
 impl Default for lalia_proto::sync::RecordBatch
@@ -1548,6 +1659,8 @@ impl Display for lalia_proto::service::BridgeLine
 impl Display for lalia_proto::service::HouseLine
 impl Display for lalia_proto::wire::RecordTooLarge
 impl Display for lalia_proto::wire::WireError
+impl Drop for lalia_proto::live::forward::Keys
+impl Drop for lalia_proto::live::forward::VoiceKey
 impl Drop for lalia_proto::sender_keys::SymmetricKey
 impl Drop for lalia_proto::sender_keys::X25519Secret
 impl Encode<C> for lalia_proto::chat::ChatPayload
@@ -1600,6 +1713,14 @@ impl Encode<Ctx> for lalia_proto::live::Offer
 impl Encode<Ctx> for lalia_proto::live::Showing
 impl Encode<Ctx> for lalia_proto::live::Step
 impl Encode<Ctx> for lalia_proto::live::Told
+impl Encode<Ctx> for lalia_proto::live::forward::Epoch
+impl Encode<Ctx> for lalia_proto::live::forward::Keys
+impl Encode<Ctx> for lalia_proto::live::forward::Route
+impl Encode<Ctx> for lalia_proto::live::forward::Source
+impl Encode<Ctx> for lalia_proto::live::forward::Speaking
+impl Encode<Ctx> for lalia_proto::live::forward::Status
+impl Encode<Ctx> for lalia_proto::live::forward::Via
+impl Encode<Ctx> for lalia_proto::live::forward::VoiceKey
 impl Encode<Ctx> for lalia_proto::notes::Change
 impl Encode<Ctx> for lalia_proto::notes::Character
 impl Encode<Ctx> for lalia_proto::notes::Create
@@ -1711,6 +1832,7 @@ impl Eq for lalia_proto::live::Offer
 impl Eq for lalia_proto::live::Pictures
 impl Eq for lalia_proto::live::Place
 impl Eq for lalia_proto::live::Press
+impl Eq for lalia_proto::live::Progress
 impl Eq for lalia_proto::live::Quality
 impl Eq for lalia_proto::live::Relayed
 impl Eq for lalia_proto::live::Share
@@ -1729,6 +1851,22 @@ impl Eq for lalia_proto::live::Waits
 impl Eq for lalia_proto::live::Wanted
 impl Eq for lalia_proto::live::Way
 impl Eq for lalia_proto::live::What
+impl Eq for lalia_proto::live::forward::Carries
+impl Eq for lalia_proto::live::forward::Change
+impl Eq for lalia_proto::live::forward::Connection
+impl Eq for lalia_proto::live::forward::Declaration
+impl Eq for lalia_proto::live::forward::Epoch
+impl Eq for lalia_proto::live::forward::Give
+impl Eq for lalia_proto::live::forward::Keys
+impl Eq for lalia_proto::live::forward::Media
+impl Eq for lalia_proto::live::forward::Plan
+impl Eq for lalia_proto::live::forward::Route
+impl Eq for lalia_proto::live::forward::Source
+impl Eq for lalia_proto::live::forward::Speaking
+impl Eq for lalia_proto::live::forward::Status
+impl Eq for lalia_proto::live::forward::Tells
+impl Eq for lalia_proto::live::forward::Via
+impl Eq for lalia_proto::live::forward::VoiceKey
 impl Eq for lalia_proto::note::Kind
 impl Eq for lalia_proto::notes::Change
 impl Eq for lalia_proto::notes::Character
@@ -1916,6 +2054,9 @@ impl Ord for lalia_proto::live::FilmId
 impl Ord for lalia_proto::live::Place
 impl Ord for lalia_proto::live::Quality
 impl Ord for lalia_proto::live::Sign
+impl Ord for lalia_proto::live::forward::Connection
+impl Ord for lalia_proto::live::forward::Route
+impl Ord for lalia_proto::live::forward::Source
 impl Ord for lalia_proto::notes::Character
 impl Ord for lalia_proto::personal::AlertLevel
 impl Ord for lalia_proto::roster::AudienceKind
@@ -2003,6 +2144,7 @@ impl PartialEq for lalia_proto::live::Offer
 impl PartialEq for lalia_proto::live::Pictures
 impl PartialEq for lalia_proto::live::Place
 impl PartialEq for lalia_proto::live::Press
+impl PartialEq for lalia_proto::live::Progress
 impl PartialEq for lalia_proto::live::Quality
 impl PartialEq for lalia_proto::live::Relayed
 impl PartialEq for lalia_proto::live::Share
@@ -2021,6 +2163,22 @@ impl PartialEq for lalia_proto::live::Waits
 impl PartialEq for lalia_proto::live::Wanted
 impl PartialEq for lalia_proto::live::Way
 impl PartialEq for lalia_proto::live::What
+impl PartialEq for lalia_proto::live::forward::Carries
+impl PartialEq for lalia_proto::live::forward::Change
+impl PartialEq for lalia_proto::live::forward::Connection
+impl PartialEq for lalia_proto::live::forward::Declaration
+impl PartialEq for lalia_proto::live::forward::Epoch
+impl PartialEq for lalia_proto::live::forward::Give
+impl PartialEq for lalia_proto::live::forward::Keys
+impl PartialEq for lalia_proto::live::forward::Media
+impl PartialEq for lalia_proto::live::forward::Plan
+impl PartialEq for lalia_proto::live::forward::Route
+impl PartialEq for lalia_proto::live::forward::Source
+impl PartialEq for lalia_proto::live::forward::Speaking
+impl PartialEq for lalia_proto::live::forward::Status
+impl PartialEq for lalia_proto::live::forward::Tells
+impl PartialEq for lalia_proto::live::forward::Via
+impl PartialEq for lalia_proto::live::forward::VoiceKey
 impl PartialEq for lalia_proto::note::Kind
 impl PartialEq for lalia_proto::notes::Change
 impl PartialEq for lalia_proto::notes::Character
@@ -2159,6 +2317,9 @@ impl PartialOrd for lalia_proto::live::FilmId
 impl PartialOrd for lalia_proto::live::Place
 impl PartialOrd for lalia_proto::live::Quality
 impl PartialOrd for lalia_proto::live::Sign
+impl PartialOrd for lalia_proto::live::forward::Connection
+impl PartialOrd for lalia_proto::live::forward::Route
+impl PartialOrd for lalia_proto::live::forward::Source
 impl PartialOrd for lalia_proto::notes::Character
 impl PartialOrd for lalia_proto::personal::AlertLevel
 impl PartialOrd for lalia_proto::roster::AudienceKind
@@ -2246,6 +2407,7 @@ impl StructuralPartialEq for lalia_proto::live::Offer
 impl StructuralPartialEq for lalia_proto::live::Pictures
 impl StructuralPartialEq for lalia_proto::live::Place
 impl StructuralPartialEq for lalia_proto::live::Press
+impl StructuralPartialEq for lalia_proto::live::Progress
 impl StructuralPartialEq for lalia_proto::live::Quality
 impl StructuralPartialEq for lalia_proto::live::Relayed
 impl StructuralPartialEq for lalia_proto::live::Share
@@ -2264,6 +2426,22 @@ impl StructuralPartialEq for lalia_proto::live::Waits
 impl StructuralPartialEq for lalia_proto::live::Wanted
 impl StructuralPartialEq for lalia_proto::live::Way
 impl StructuralPartialEq for lalia_proto::live::What
+impl StructuralPartialEq for lalia_proto::live::forward::Carries
+impl StructuralPartialEq for lalia_proto::live::forward::Change
+impl StructuralPartialEq for lalia_proto::live::forward::Connection
+impl StructuralPartialEq for lalia_proto::live::forward::Declaration
+impl StructuralPartialEq for lalia_proto::live::forward::Epoch
+impl StructuralPartialEq for lalia_proto::live::forward::Give
+impl StructuralPartialEq for lalia_proto::live::forward::Keys
+impl StructuralPartialEq for lalia_proto::live::forward::Media
+impl StructuralPartialEq for lalia_proto::live::forward::Plan
+impl StructuralPartialEq for lalia_proto::live::forward::Route
+impl StructuralPartialEq for lalia_proto::live::forward::Source
+impl StructuralPartialEq for lalia_proto::live::forward::Speaking
+impl StructuralPartialEq for lalia_proto::live::forward::Status
+impl StructuralPartialEq for lalia_proto::live::forward::Tells
+impl StructuralPartialEq for lalia_proto::live::forward::Via
+impl StructuralPartialEq for lalia_proto::live::forward::VoiceKey
 impl StructuralPartialEq for lalia_proto::note::Kind
 impl StructuralPartialEq for lalia_proto::notes::Change
 impl StructuralPartialEq for lalia_proto::notes::Character
@@ -2377,6 +2555,8 @@ impl StructuralPartialEq for lalia_proto::wire::EnvelopeFields
 impl StructuralPartialEq for lalia_proto::wire::RecordTooLarge
 impl StructuralPartialEq for lalia_proto::wire::SignedEnvelope
 impl StructuralPartialEq for lalia_proto::wire::WireError
+impl Zeroize for lalia_proto::live::forward::Keys
+impl Zeroize for lalia_proto::live::forward::VoiceKey
 impl Zeroize for lalia_proto::sender_keys::SymmetricKey
 impl Zeroize for lalia_proto::sender_keys::X25519Secret
 pub const lalia_proto::app::Body::LIMIT: usize
@@ -2418,6 +2598,10 @@ pub const lalia_proto::link::MAX_FRAME_BYTES: usize
 pub const lalia_proto::link::MAX_SENT_FRAME_BYTES: usize
 pub const lalia_proto::live::MAX_SIDE: u32
 pub const lalia_proto::live::MAX_VIEWERS: usize
+pub const lalia_proto::live::forward::ALPN: &[u8]
+pub const lalia_proto::live::forward::MAX_TAKERS: usize
+pub const lalia_proto::live::forward::Media::LEN: usize
+pub const lalia_proto::live::forward::Media::OVERHEAD: usize
 pub const lalia_proto::mirror::MAX_MIRRORED: usize
 pub const lalia_proto::note::MAX_NOTE_BYTES: usize
 pub const lalia_proto::page::MAX_MESSAGES: usize
@@ -2483,6 +2667,9 @@ pub enum lalia_proto::live::Unheard
 pub enum lalia_proto::live::Waits
 pub enum lalia_proto::live::Way
 pub enum lalia_proto::live::What
+pub enum lalia_proto::live::forward::Change
+pub enum lalia_proto::live::forward::Declaration
+pub enum lalia_proto::live::forward::Status
 pub enum lalia_proto::note::Kind
 pub enum lalia_proto::notes::NotePayload
 pub enum lalia_proto::notes::Place
@@ -2569,6 +2756,7 @@ pub fn lalia_proto::files::write_list(files: &[FolderFile]) -> Result<Vec<u8>, T
 pub fn lalia_proto::folders::read(payload: &[u8]) -> Result<Read, crate::wire::WireError>
 pub fn lalia_proto::ids::derive_channel_id(network_id: NetworkId, seed: [u8; 32]) -> AudienceId
 pub fn lalia_proto::link::same_house(remote: std::net::IpAddr, own: &[std::net::IpAddr], rtt: Option<std::time::Duration>) -> bool
+pub fn lalia_proto::live::forward::control_length(prefix: [u8; 4]) -> Result<usize, crate::link::FrameError>
 pub fn lalia_proto::live::shows(width: u32, height: u32) -> bool
 pub fn lalia_proto::live::slept_between(before: std::time::Duration, after: std::time::Duration) -> bool
 pub fn lalia_proto::mirror::mirrored_channel(network: crate::ids::NetworkId, discord: u64) -> crate::ids::AudienceId
@@ -2649,6 +2837,7 @@ pub lalia_proto::files::Exchange::fn gives(self: &Self, peer: DeviceId, hash: Bl
 pub lalia_proto::files::Exchange::fn goes_on(self: &Self, fetch: Fetch, starts: bool) -> bool
 pub lalia_proto::files::Exchange::fn grant(self: &mut Self, file: FileId, missing: &[Range<u64>], aim: Option<u64>) -> Option<Grant>
 pub lalia_proto::files::Exchange::fn has_outlived(self: &Self) -> bool
+pub lalia_proto::files::Exchange::fn in_call(self: &Self) -> bool
 pub lalia_proto::files::Exchange::fn is_linked(self: &Self, peer: DeviceId) -> bool
 pub lalia_proto::files::Exchange::fn is_missed(self: &Self, hash: BlobHash) -> bool
 pub lalia_proto::files::Exchange::fn is_up(self: &Self, link: LinkId) -> bool
@@ -2766,7 +2955,11 @@ pub lalia_proto::live::Film::fn here(self: &Self) -> Step
 pub lalia_proto::live::Here::fn place(self: &Self) -> Option<Place>
 pub lalia_proto::live::Live::fn accepts(self: &Self, access: &impl Access, link: Handle, number: u64) -> bool
 pub lalia_proto::live::Live::fn accepts_app(self: &Self, access: &impl Access, link: Handle, app: &AppSound<'_>) -> bool
+pub lalia_proto::live::Live::fn best(self: &Self, device: DeviceId) -> Option<(Handle, Path)>
+pub lalia_proto::live::Live::fn enable_forwarder(self: &mut Self, preferred: u8, spare: forward::Keys)
 pub lalia_proto::live::Live::fn film_waits(self: &Self, access: &impl Access) -> Option<Waits>
+pub lalia_proto::live::Live::fn forward_plan(self: &Self) -> forward::Plan
+pub lalia_proto::live::Live::fn forwarder_failed(self: &mut Self)
 pub lalia_proto::live::Live::fn heard_app(self: &Self, access: &impl Access) -> Option<(DeviceId, u64)>
 pub lalia_proto::live::Live::fn mine(self: &Self) -> Option<&Mine>
 pub lalia_proto::live::Live::fn muted(self: &Self) -> bool
@@ -2775,6 +2968,7 @@ pub lalia_proto::live::Live::fn new(local: DeviceId, relayed: Relayed, slept: Du
 pub lalia_proto::live::Live::fn path(self: &Self, device: DeviceId) -> Option<Path>
 pub lalia_proto::live::Live::fn people(self: &Self, access: &impl Access, place: Place) -> BTreeMap<DeviceId, &Here>
 pub lalia_proto::live::Live::fn places(self: &Self) -> BTreeSet<Place>
+pub lalia_proto::live::Live::fn refill(self: &mut Self, spare: forward::Keys)
 pub lalia_proto::live::Live::fn say(self: &Self, here: Option<Here>) -> Told
 pub lalia_proto::live::Live::fn step(self: &mut Self, access: &impl Access, slept: Duration, event: Event) -> Vec<Effect>
 pub lalia_proto::live::Live::fn tile(self: &Self, access: &impl Access, device: DeviceId) -> Option<Tile>
@@ -2782,9 +2976,12 @@ pub lalia_proto::live::Live::fn time_answer(self: &Self, access: &impl Access, l
 pub lalia_proto::live::Live::fn time_ask(self: &Self, asked: u64, now_us: i64) -> Option<TimeAsk>
 pub lalia_proto::live::Live::fn wanted(self: &Self, access: &impl Access) -> Wanted
 pub lalia_proto::live::Live::fn way(self: &Self) -> Way
+pub lalia_proto::live::Live::fn with_forwarder(self: Self, preferred: u8, spare: forward::Keys) -> Self
 pub lalia_proto::live::Live::fn woke(self: &Self, slept: Duration) -> bool
 pub lalia_proto::live::Message::fn decode(body: &[u8]) -> Result<Self, FrameError>
 pub lalia_proto::live::Message::fn encode(self: &Self) -> Result<Vec<u8>, FrameError>
+pub lalia_proto::live::Progress::fn decode(raw: &[u8]) -> Option<Self>
+pub lalia_proto::live::Progress::fn encode(self: Self) -> Vec<u8>
 pub lalia_proto::live::Showing::fn new(audience: AudienceId, film: FilmId, step: Step, sign: Option<Sign>) -> Self
 pub lalia_proto::live::Showing::fn place(self: &Self) -> Place
 pub lalia_proto::live::Showing::fn sign(self: &Self) -> Option<Sign>
@@ -2796,6 +2993,45 @@ pub lalia_proto::live::TimeAsk::fn decode(raw: &[u8]) -> Option<Self>
 pub lalia_proto::live::TimeAsk::fn encode(self: &Self) -> Vec<u8>
 pub lalia_proto::live::Voice::fn decode(raw: &'a [u8]) -> Option<Self>
 pub lalia_proto::live::Voice::fn encode(self: &Self) -> Vec<u8>
+pub lalia_proto::live::forward::Carries::fn decode(body: &[u8]) -> Result<Self, FrameError>
+pub lalia_proto::live::forward::Carries::fn encode(self: &Self) -> Result<Vec<u8>, FrameError>
+pub lalia_proto::live::forward::Keys::fn new(picture: [u8; 32], sound: [u8; 32]) -> Self
+pub lalia_proto::live::forward::LinkKeys::fn delivered(self: &mut Self, word: &mut Told) -> Result<(), FrameError>
+pub lalia_proto::live::forward::LinkKeys::fn shorten(self: &Self, word: &mut Told)
+pub lalia_proto::live::forward::Media::fn encode(self: Self) -> [u8; 73]
+pub lalia_proto::live::forward::Media::fn split(raw: &[u8]) -> Option<(Self, &[u8])>
+pub lalia_proto::live::forward::Opener::fn new(giver: DeviceId, via: &Via) -> Option<Self>
+pub lalia_proto::live::forward::Opener::fn open<'a>(self: &mut Self, header: Media, position: u64, packet: &'a mut [u8]) -> Option<&'a [u8]>
+pub lalia_proto::live::forward::Sealer::fn header(self: &Self, group: u64) -> Media
+pub lalia_proto::live::forward::Sealer::fn new(giver: DeviceId, via: &Via) -> Option<Self>
+pub lalia_proto::live::forward::Sealer::fn seal(self: &mut Self, group: u64, position: u64, plain: &[u8]) -> Option<Vec<u8>>
+pub lalia_proto::live::forward::Server::fn advance(self: &mut Self, now_ms: u64)
+pub lalia_proto::live::forward::Server::fn carries(self: &Self, connection: Connection) -> Option<Carries>
+pub lalia_proto::live::forward::Server::fn connect(self: &mut Self, device: DeviceId) -> (Connection, Option<Connection>)
+pub lalia_proto::live::forward::Server::fn end(self: &mut Self, connection: Connection)
+pub lalia_proto::live::forward::Server::fn recipients(self: &mut Self, connection: Connection, route: Route, now_ms: u64, bytes: u64) -> Option<&BTreeSet<Connection>>
+pub lalia_proto::live::forward::Server::fn reports_changed(self: &mut Self) -> bool
+pub lalia_proto::live::forward::Server::fn tell(self: &mut Self, connection: Connection, number: u64, tells: Tells) -> Declaration
+pub lalia_proto::live::forward::Tells::fn decode(body: &[u8]) -> Result<(u64, Self), FrameError>
+pub lalia_proto::live::forward::Tells::fn encode(self: &Self, number: u64) -> Result<Vec<u8>, FrameError>
+pub lalia_proto::live::forward::Tells::fn fits(self: &Self) -> bool
+pub lalia_proto::live::forward::VoiceKey::fn new(bytes: [u8; 32]) -> Self
+pub lalia_proto::live::forward::Voices::fn change(self: &mut Self, change: &Change)
+pub lalia_proto::live::forward::Voices::fn counts(self: &Self, server: u8) -> (usize, usize, usize)
+pub lalia_proto::live::forward::Voices::fn declare(self: &Self, server: u8, tells: &mut Tells)
+pub lalia_proto::live::forward::Voices::fn dial(self: &Self) -> Option<(Route, u64)>
+pub lalia_proto::live::forward::Voices::fn needs_key(self: &Self) -> bool
+pub lalia_proto::live::forward::Voices::fn new(local: DeviceId, preferred: u8, spare: VoiceKey) -> Self
+pub lalia_proto::live::forward::Voices::fn on_link(self: &Self, device: DeviceId) -> bool
+pub lalia_proto::live::forward::Voices::fn open<'a>(self: &mut Self, connection: u64, media: Media, body: &'a mut [u8]) -> Option<(Voice<'a>, Option<Progress>)>
+pub lalia_proto::live::forward::Voices::fn packet(self: &mut Self, now: u64, raw: &[u8]) -> Option<Vec<u8>>
+pub lalia_proto::live::forward::Voices::fn progress(self: &mut Self, from: Handle, progress: Progress)
+pub lalia_proto::live::forward::Voices::fn refill(self: &mut Self, key: VoiceKey)
+pub lalia_proto::live::forward::Voices::fn report(self: &mut Self, server: u8, connection: u64, report: &Carries) -> Option<Route>
+pub lalia_proto::live::forward::Voices::fn sending(self: &Self) -> Option<Route>
+pub lalia_proto::live::forward::Voices::fn settle(self: &mut Self, live: &Live, access: &impl Access)
+pub lalia_proto::live::forward::Voices::fn stalled(self: &Self) -> Option<Route>
+pub lalia_proto::live::forward::Voices::fn tell(self: &Self, d: DeviceId, here: &mut Here)
 pub lalia_proto::note::Kind::fn code(self: Self) -> u8
 pub lalia_proto::note::Kind::fn from_code(code: u8) -> Option<Self>
 pub lalia_proto::origin::Origin::fn files(self: &Self) -> Vec<AttachmentRef>
@@ -3030,6 +3266,7 @@ pub mod lalia_proto::folders
 pub mod lalia_proto::ids
 pub mod lalia_proto::link
 pub mod lalia_proto::live
+pub mod lalia_proto::live::forward
 pub mod lalia_proto::mirror
 pub mod lalia_proto::note
 pub mod lalia_proto::notes
@@ -3105,6 +3342,7 @@ pub struct lalia_proto::live::Mine
 pub struct lalia_proto::live::Offer
 pub struct lalia_proto::live::Place
 pub struct lalia_proto::live::Press
+pub struct lalia_proto::live::Progress
 pub struct lalia_proto::live::Share
 pub struct lalia_proto::live::ShareSound
 pub struct lalia_proto::live::Showing
@@ -3114,6 +3352,24 @@ pub struct lalia_proto::live::TimeAsk
 pub struct lalia_proto::live::Told
 pub struct lalia_proto::live::Voice<'a>
 pub struct lalia_proto::live::Wanted
+pub struct lalia_proto::live::forward::Carries
+pub struct lalia_proto::live::forward::Connection
+pub struct lalia_proto::live::forward::Epoch
+pub struct lalia_proto::live::forward::Give
+pub struct lalia_proto::live::forward::Keys
+pub struct lalia_proto::live::forward::LinkKeys
+pub struct lalia_proto::live::forward::Media
+pub struct lalia_proto::live::forward::Opener
+pub struct lalia_proto::live::forward::Plan
+pub struct lalia_proto::live::forward::Route
+pub struct lalia_proto::live::forward::Sealer
+pub struct lalia_proto::live::forward::Server
+pub struct lalia_proto::live::forward::Source
+pub struct lalia_proto::live::forward::Speaking
+pub struct lalia_proto::live::forward::Tells
+pub struct lalia_proto::live::forward::Via
+pub struct lalia_proto::live::forward::VoiceKey
+pub struct lalia_proto::live::forward::Voices
 pub struct lalia_proto::notes::Change
 pub struct lalia_proto::notes::Character
 pub struct lalia_proto::notes::Create
@@ -3241,6 +3497,7 @@ pub use lalia_proto::live::Message (= wire::Message)
 pub use lalia_proto::live::Offer (= wire::Offer)
 pub use lalia_proto::live::Place (= wire::Place)
 pub use lalia_proto::live::Press (= film::Press)
+pub use lalia_proto::live::Progress (= wire::Progress)
 pub use lalia_proto::live::Showing (= wire::Showing)
 pub use lalia_proto::live::Sign (= wire::Sign)
 pub use lalia_proto::live::Step (= wire::Step)
@@ -3250,6 +3507,22 @@ pub use lalia_proto::live::Told (= wire::Told)
 pub use lalia_proto::live::Voice (= wire::Voice)
 pub use lalia_proto::live::Waits (= film::Waits)
 pub use lalia_proto::live::What (= wire::What)
+pub use lalia_proto::live::forward::ALPN (= control::ALPN)
+pub use lalia_proto::live::forward::Carries (= server::Carries)
+pub use lalia_proto::live::forward::Change (= client::Change)
+pub use lalia_proto::live::forward::Connection (= server::Connection)
+pub use lalia_proto::live::forward::Declaration (= server::Declaration)
+pub use lalia_proto::live::forward::Epoch (= client::Epoch)
+pub use lalia_proto::live::forward::Give (= server::Give)
+pub use lalia_proto::live::forward::Media (= media::Media)
+pub use lalia_proto::live::forward::Opener (= media::Opener)
+pub use lalia_proto::live::forward::Plan (= client::Plan)
+pub use lalia_proto::live::forward::Sealer (= media::Sealer)
+pub use lalia_proto::live::forward::Server (= server::Server)
+pub use lalia_proto::live::forward::Status (= server::Status)
+pub use lalia_proto::live::forward::Tells (= server::Tells)
+pub use lalia_proto::live::forward::Voices (= voice::Voices)
+pub use lalia_proto::live::forward::control_length (= control::control_length)
 pub use lalia_proto::service::HouseLine (= house::HouseLine)
 pub use lalia_proto::sync::Ack (= frame::Ack)
 pub use lalia_proto::sync::Credit (= transfer::Credit)

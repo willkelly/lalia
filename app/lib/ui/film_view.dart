@@ -1238,18 +1238,20 @@ class _FilmViewState extends State<FilmView> {
         child: Wrap(
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            // A click on them is one on the picture.
-            if (words.isNotEmpty)
-              _presses(
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Wrap(
-                    spacing: 12,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: words,
-                  ),
+            // A click on them is one on the picture. This stays without words:
+            // they can go before it is known that no double click follows.
+            _presses(
+              Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: words.isEmpty ? 0 : 12,
+                ),
+                child: Wrap(
+                  spacing: 12,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: words,
                 ),
               ),
+            ),
             ...out,
           ],
         ),

@@ -67,7 +67,7 @@ pub use portal::Wgc;
 pub use program::{Program, serve};
 pub use raw::RawFeed;
 pub use receive::{Reader, Watch};
-pub use send::{Group, Lane};
+pub use send::{Group, Lane, Queue};
 pub use share::{Said, Share};
 pub use wire::{Header, MAX_PICTURE};
 

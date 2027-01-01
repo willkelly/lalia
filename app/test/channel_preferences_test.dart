@@ -870,8 +870,8 @@ void main() {
     await alt(tester, LogicalKeyboardKey.digit1);
     say(store, chat, 'two', 'new');
     await alt(tester, LogicalKeyboardKey.keyJ);
-    await pressKey(tester, LogicalKeyboardKey.digit1);
-    await pressKey(tester, LogicalKeyboardKey.digit1);
+    await pressKey(tester, LogicalKeyboardKey.digit0);
+    await pressKey(tester, LogicalKeyboardKey.digit7);
     expect(store.state.activeChat, chat);
     expect(store.state.rowsOf(chat).last.text, 'new');
   });

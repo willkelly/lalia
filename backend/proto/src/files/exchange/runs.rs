@@ -167,10 +167,15 @@ impl<A: Access> Exchange<A> {
         self.in_call = joined;
     }
 
+    /// Whether outside helpers currently give way to a call.
+    pub fn in_call(&self) -> bool {
+        self.in_call
+    }
+
     // During a call at most one far giver works on a file: the earliest
     // giver whose disk answers. Local helpers may still work alongside it.
     pub(super) fn yields_to_call(&self, fetch: Fetch, route: &FileRoute) -> bool {
-        self.in_call
+        self.in_call()
             && *route != FileRoute::Local
             && self
                 .group(fetch.file)

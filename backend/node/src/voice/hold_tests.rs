@@ -218,10 +218,9 @@ impl SoundLines {
     }
 }
 
-#[tokio::test]
-async fn global_hold_expires_idle_and_before_the_first_packet_even_when_the_alarm_is_late() {
+fn setup() -> (Setup, Arc<Time>, watch::Sender<Arc<Trust>>) {
     let network = NetworkId::from_bytes([7; 32]);
-    let (local, peer, chat) = (seed_dev(1), seed_dev(2), seed_aud(1));
+    let (local, chat) = (seed_dev(1), seed_aud(1));
     let roster = TestRosterBuilder::new(network, 250)
         .member(1, Role::Founder, true)
         .device(1, 1, true)
@@ -231,7 +230,8 @@ async fn global_hold_expires_idle_and_before_the_first_packet_even_when_the_alar
         .sign();
     let mut trust = Trust::new(network, seed_dev(250), local);
     trust::step_mut(&mut trust, trust::Event::Roster(roster)).unwrap();
-    let (_roster, trust) = watch::channel(Arc::new(trust));
+    // The driver stops when its roster source closes.
+    let (roster, trust) = watch::channel(Arc::new(trust));
     let time = Arc::new(Time {
         now: AtomicU64::new(120_999),
         alarm: watch::channel(0).0,
@@ -250,8 +250,112 @@ async fn global_hold_expires_idle_and_before_the_first_packet_even_when_the_alar
         screen: Arc::new(lalia_screen::NoScreen),
         first: 10,
     };
+    (setup, time, roster)
+}
+
+#[tokio::test]
+async fn a_refused_forwarded_packet_still_goes_over_the_link() {
+    use lalia_proto::live::forward::{Carries, Change, Status};
+    let (setup, time, _roster) = setup();
+    let (local, peer, chat) = (seed_dev(1), seed_dev(2), seed_aud(1));
+    let mut driver = Driver {
+        forward: forward::Network::new(local, None),
+        relays: None,
+        probe: Probe::default(),
+        live: Live::new(local, Relayed::Light, Duration::ZERO, Way::Open, false, 1),
+        clock: setup.clock,
+        deadlines: time.clone(),
+        trust: setup.trust.borrow().clone(),
+        links: BTreeMap::new(),
+        holds: hold::Holds::default(),
+        progress: progress::Progress::default(),
+        worker: None,
+        listeners: BTreeSet::new(),
+        volumes: BTreeMap::new(),
+        seats: Places::new(BTreeMap::new()),
+        notice: None,
+        reason: None,
+        screens: Screens::new(setup.screen, Watched::default()).0,
+        view: watch::channel(Arc::new(View::default())).0,
+        offer: Offer::default(),
+        recording: None,
+        recordings: Recordings::default(),
+        viewers: BTreeSet::new(),
+        app_volumes: BTreeMap::new(),
+    };
+    let (sent, mut heard) = mpsc::unbounded_channel();
+    let (lines, mut events, _) = Lines::new();
+    let link = Keeper::new(local, NetworkId::from_bytes([7; 32]), [0; 16])
+        .admit(peer, 0)
+        .unwrap();
+    let (_far, near) = tokio::io::duplex(4096);
+    let socket = Arc::new(Peer(sent));
+    let run = lines.run(link, 1, socket.clone(), tokio::io::sink(), near);
+    tokio::select! {
+        _ = run => panic!("Link ended"),
+        event = events.recv() => driver.link(event.unwrap().take().unwrap()),
+    }
+    driver.step(Event::Join {
+        place: chat.into(),
+        now_ms: 7,
+        now_us: 0,
+    });
+    // The first server answer can only enable forwarding after joining.
+    driver.forward.enable(&mut driver.live, 0);
+    let Mic::Opening(request) = driver.live.mine().unwrap().mic else {
+        panic!()
+    };
+    driver.step(Event::MicAnswer {
+        request,
+        open: Ok(()),
+    });
+    driver.step(Event::Forward(Change::Path(link, Path::OwnRelay, false)));
+    let mut here = driver.live.wanted(&*driver.trust).tell[&link]
+        .clone()
+        .unwrap();
+    here.number = 4;
+    here.voices = Some(true);
+    driver.step(Event::Heard(
+        link,
+        Told {
+            number: 1,
+            here: Some(here),
+        },
+    ));
+    driver.listeners = driver.live.wanted(&*driver.trust).voice;
+    let route = driver.forward.voices.as_ref().unwrap().dial().unwrap().0;
+    driver.step(Event::Forward(Change::Connected { route, group: 0 }));
+    let v = driver.forward.voices.as_mut().unwrap();
+    let report = Carries {
+        number: 1,
+        gives: [(route, [(peer, Status::Flows)].into())].into(),
+        takes: BTreeMap::new(),
+    };
+    v.report(0, 1, &report);
+    v.packet(0, &[1; 40]).unwrap();
+    v.progress(
+        link,
+        lalia_proto::live::Progress {
+            listener: 4,
+            epoch: lalia_proto::live::forward::Epoch { route, number: 1 },
+            counter: 1,
+        },
+    );
+    v.packet(300, &[1; 40]).unwrap();
+    assert!(!v.on_link(peer));
+    // The protocol still has a confirmed route, but there is no socket.
+    driver.speak(request, time.micros(), 3, &[1; 40]);
+    assert_eq!(heard.try_recv(), Ok(3));
+    assert!(!driver.forward.voices.as_ref().unwrap().on_link(peer));
+}
+
+#[tokio::test]
+async fn global_hold_expires_idle_and_before_the_first_packet_even_when_the_alarm_is_late() {
+    let (setup, time, _roster) = setup();
+    let (local, peer, chat) = (seed_dev(1), seed_dev(2), seed_aud(1));
+    let network = NetworkId::from_bytes([7; 32]);
     let (tasks, voice) = NodeTasks::launch(move |tasks| async move {
-        let voice = Voice::start(&tasks, setup);
+        let voice = Voice::start(&tasks, setup, None);
         Ok((tasks, voice))
     })
     .await
@@ -275,6 +379,12 @@ async fn global_hold_expires_idle_and_before_the_first_packet_even_when_the_alar
         offer: None,
         watching: None,
         film: None,
+        forward: None,
+        voices: None,
+        speaking: None,
+        ready: None,
+        via: None,
+        over: None,
     };
     let told = Message::State(Told {
         number: 1,

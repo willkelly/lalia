@@ -766,6 +766,15 @@ class Archive(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Incomplete Windows update"):
                 private.compare(out / "Lalia-Windows-0.0.4.zip", update, app, "4")
 
+    def test_the_pack_refuses_either_trial_forwarder_and_a_repeated_id(self):
+        a, b = "a1" * 32, "b2" * 32
+        packing.forwarder_ids(f"{a}\n{b}\n")
+        for pins in [[a], [a, a], [a, b, a], [a, b[:-1]],
+                     [a, "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"],
+                     ["8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394", b]]:
+            with self.subTest(pins=pins), self.assertRaisesRegex(SystemExit, "forwarder IDs"):
+                packing.forwarder_ids("\n".join(pins))
+
     def test_the_release_matches_both_parts_of_the_app_version(self):
         pubspec = "name: lalia\nversion: 0.3.0+7\n"
         self.assertEqual(packing.app_version(pubspec, ["7", "0.3.0"]), ("0.3.0", "7"))

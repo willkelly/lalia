@@ -13,14 +13,15 @@ use crate::link::{Handle, Path};
 use crate::trust::Trust;
 
 mod film;
+pub mod forward;
 mod wire;
 pub use film::{Film, Press, Waits};
 pub use wire::{
-    AppSound, Ask, FilmId, Here, Message, Offer, Place, Showing, Sign, Step, TimeAnswer, TimeAsk,
-    Told, Voice, What,
+    AppSound, Ask, FilmId, Here, Message, Offer, Place, Progress, Showing, Sign, Step, TimeAnswer,
+    TimeAsk, Told, Voice, What,
 };
 
-/// Each viewer gets their own copy, so this is what a 20 Mbit/s upload carries.
+/// Copies sent over individual Links, including those awaiting handover.
 pub const MAX_VIEWERS: usize = 3;
 /// Of the width and the height of a stream. Ours are smaller, and a peer may
 /// send any number.
@@ -238,6 +239,7 @@ pub enum Event {
     LinkUp(Handle, u64),
     LinkDown(Handle),
     Path(Handle, Path),
+    Forward(forward::Change),
     Heard(Handle, Told),
     Asked(Handle, Ask),
     /// On top of what is known, unless something higher waits.
@@ -292,6 +294,7 @@ pub enum Effect {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Peer {
     path: Path,
+    house: bool,
     /// See `Keeper::run`.
     run: u64,
 }
@@ -318,6 +321,7 @@ pub struct Wanted {
     pub voice: BTreeSet<Handle>,
     /// My pictures go here, one Link per viewer.
     pub pictures: BTreeSet<Handle>,
+    pub forward: forward::Plan,
     pub quality: Option<Quality>,
     /// The recording of my app with this number is open. It goes where the
     /// pictures go.
@@ -353,6 +357,9 @@ pub struct Live {
     known: BTreeMap<DeviceId, Known>,
     /// They number what I tell.
     steps: u64,
+    forwarding: Option<forward::Config>,
+    sharing: forward::Sharing,
+    watching: Option<forward::Watching>,
 }
 
 /// Whether the computer slept between two readings of how long it has slept
@@ -387,7 +394,52 @@ impl Live {
             links: BTreeMap::new(),
             known: BTreeMap::new(),
             steps: 0,
+            forwarding: None,
+            sharing: forward::Sharing::default(),
+            watching: None,
         }
+    }
+
+    /// Only for a driver with a forwarder. Older drivers send no new fields.
+    pub fn with_forwarder(mut self, preferred: u8, spare: forward::Keys) -> Self {
+        self.enable_forwarder(preferred, spare);
+        self
+    }
+
+    pub fn enable_forwarder(&mut self, preferred: u8, spare: forward::Keys) {
+        assert!(preferred < 2);
+        assert!(self.forwarding.is_none());
+        self.forwarding = Some(forward::Config {
+            preferred,
+            spare: Some(spare),
+        });
+    }
+
+    /// The driver must retire an upload before processing another event,
+    /// even if it coalesces several steps into one publication.
+    pub fn forward_plan(&self) -> forward::Plan {
+        let mut plan = self.sharing.plan();
+        plan.need_keys = self.forwarding.as_ref().is_some_and(|c| c.spare.is_none());
+        if let Some(watch) = &self.watching {
+            plan.take = Some((watch.source, watch.via.clone()));
+        }
+        plan
+    }
+
+    /// Supply fresh randomness whenever `Wanted::forward.need_keys` is
+    /// true, before the next step. No note or effect depends on the spare.
+    pub fn refill(&mut self, spare: forward::Keys) {
+        let config = self.forwarding.as_mut().expect("forwarding enabled");
+        assert!(config.spare.is_none());
+        config.spare = Some(spare);
+    }
+
+    /// If fresh randomness fails, the next step must withdraw the
+    /// capability and retire the share without consuming another key.
+    pub fn forwarder_failed(&mut self) {
+        self.forwarding = None;
+        self.sharing = forward::Sharing::default();
+        self.watching = None;
     }
 
     pub fn mine(&self) -> Option<&Mine> {
@@ -482,7 +534,7 @@ impl Live {
     }
 
     /// Media goes over the best path, and over the newest Link of equals.
-    fn best(&self, device: DeviceId) -> Option<(Handle, Path)> {
+    pub fn best(&self, device: DeviceId) -> Option<(Handle, Path)> {
         let links = self.links.iter().filter(|(h, _)| h.peer == device);
         links
             .map(|(&h, p)| (h, p.path))
@@ -515,6 +567,16 @@ impl Live {
             offer,
             watching: mine.watching,
             film,
+            forward: self.forwarding.is_some().then_some(true),
+            voices: None,
+            speaking: None,
+            ready: None,
+            via: self.sharing.tell(device),
+            over: self
+                .watching
+                .as_ref()
+                .and_then(|w| w.over(device))
+                .map(Box::new),
         })
     }
 
@@ -545,9 +607,13 @@ impl Live {
                 wanted.voice = listening.filter_map(|d| Some(self.best(d)?.0)).collect();
             }
         }
+        wanted.forward = self.forward_plan();
         if let Some(share) = &mine.share {
             wanted.sound = share.sound.as_ref().map(|s| s.number);
-            for (link, path) in share.viewers.iter().filter_map(|&d| self.best(d)) {
+            if wanted.forward.upload.is_some() {
+                wanted.quality = Some(Quality::Normal);
+            }
+            for (link, path) in self.sharing.links.iter().filter_map(|&d| self.best(d)) {
                 let Some(quality) = self.quality(path) else {
                     continue;
                 };
@@ -659,37 +725,73 @@ impl Live {
             let offer = together.get(device).and_then(|here| here.offer.as_ref());
             offer.is_none_or(|o| o.stream != *stream)
         });
-        let viewers = mine.share.as_ref().map(|share| {
-            let watches: BTreeSet<_> = together
+        let incoming = watching
+            .filter(|_| ended.is_none())
+            .and_then(|(giver, stream)| {
+                let here = together.get(&giver)?;
+                let via = here.via.as_deref()?;
+                (self.forwarding.is_some()
+                    && here.forward == Some(true)
+                    && via.route.server < 2
+                    && via.route.join == here.number
+                    && via.route.stream == stream
+                    && via.keys.is_some()
+                    && here.offer.as_ref()?.viewers.contains(&self.local))
+                .then(|| {
+                    (
+                        forward::Source {
+                            giver,
+                            route: via.route,
+                        },
+                        via.clone(),
+                    )
+                })
+            });
+        let watches = mine.share.as_ref().map(|share| {
+            together
                 .iter()
                 // A client may claim to watch before anything is offered.
                 .filter(|_| share.size.is_some())
                 .filter(|(_, here)| here.watching == Some((self.local, share.stream)))
-                .filter(|&(&d, _)| {
+                .filter_map(|(&d, here)| {
+                    let (handle, path) = self.best(d)?;
                     // iroh can momentarily select no path on any Link
                     // during a handover. Keep the place, not the traffic.
-                    match self.path(d) {
-                        Some(Path::Unknown) => share.viewers.contains(&d),
-                        Some(path) => self.quality(path).is_some(),
-                        None => false,
-                    }
+                    let link = self.quality(path).is_some()
+                        || path == Path::Unknown && self.sharing.links.contains(&d);
+                    let capable = self.forwarding.is_some() && here.forward == Some(true);
+                    (link || capable).then_some((
+                        d,
+                        forward::Viewer {
+                            link,
+                            capable,
+                            direct: path == Path::Direct,
+                            house: path == Path::Direct && self.links[&handle].house,
+                            over: here.over.as_deref().copied(),
+                        },
+                    ))
                 })
-                .map(|(&d, _)| d)
-                .collect();
-            // Nobody loses their place to a later one.
-            let mut viewers: BTreeSet<_> = share.viewers.intersection(&watches).copied().collect();
-            let free = MAX_VIEWERS - viewers.len();
-            let new: Vec<_> = watches.difference(&viewers).copied().take(free).collect();
-            viewers.extend(new);
-            viewers
+                .collect()
         });
+        if let Some((source, via)) = incoming {
+            forward::Watching::settle(&mut self.watching, source, via);
+        } else {
+            self.watching = None;
+        }
         let mine = self.mine.as_mut().expect("still in a place");
         if let Some((device, _)) = ended {
             mine.watching = None;
             effects.push(Effect::Tell(Notice::WatchEnded(device)));
         }
-        if let (Some(share), Some(viewers)) = (&mut mine.share, viewers) {
-            share.viewers = viewers;
+        if let (Some(share), Some(watches)) = (&mut mine.share, watches) {
+            share.viewers = self.sharing.settle(
+                mine.number,
+                share.stream,
+                share.sound.as_ref().map(|s| s.number),
+                watches,
+                self.steps,
+                self.forwarding.as_mut(),
+            );
         }
         self.follow(access, effects);
     }
@@ -742,6 +844,21 @@ impl Live {
             Event::Path(link, path) => {
                 if let Some(peer) = self.links.get_mut(&link) {
                     peer.path = path;
+                    peer.house = false;
+                }
+            }
+            Event::Forward(change) => {
+                if let forward::Change::Path(link, path, house) = change
+                    && let Some(peer) = self.links.get_mut(&link)
+                {
+                    peer.path = path;
+                    peer.house = house;
+                }
+                if self.forwarding.is_some() {
+                    self.sharing.change(&change);
+                    if let Some(watch) = &mut self.watching {
+                        watch.change(&change);
+                    }
                 }
             }
             Event::Heard(link, mut told) => {
@@ -801,6 +918,12 @@ impl Live {
             | Event::FilmDeleted => self.inside(event, &mut effects),
         }
         self.settle(access, &mut effects);
+        if self.mine.as_ref().is_none_or(|m| m.share.is_none()) {
+            self.sharing = forward::Sharing::default();
+        }
+        if self.mine.is_none() {
+            self.watching = None;
+        }
         self.microphone();
         effects
     }
@@ -1003,6 +1126,7 @@ impl Live {
             | Event::LinkUp(..)
             | Event::LinkDown(_)
             | Event::Path(..)
+            | Event::Forward(..)
             | Event::Heard(..)
             | Event::Asked(..)
             | Event::AskPeer(..)

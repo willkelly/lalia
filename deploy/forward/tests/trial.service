@@ -1,0 +1,13 @@
+[Unit]
+Description=Exercise the installed call forwarder on loopback
+After=basic.target
+Requires=basic.target
+SuccessAction=exit
+FailureAction=exit
+
+[Service]
+Type=oneshot
+WorkingDirectory=/play
+ExecStart=/usr/bin/python3 -B tests/trial.py
+StandardOutput=file:/results/log
+StandardError=inherit

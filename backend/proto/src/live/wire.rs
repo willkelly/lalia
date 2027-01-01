@@ -82,6 +82,9 @@ pub struct Offer {
 /// - 3: never again, it was `deafened`
 /// - 7: `film`, where `audience` stays empty
 /// - 8: H.265
+/// - 9: reserved (unknown in the compatibility trial)
+/// - 10 to 12: call forwarder
+/// - 13 to 15: forwarded voice
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 #[cbor(map)]
 pub struct Here {
@@ -105,6 +108,19 @@ pub struct Here {
     pub muted: bool,
     #[n(7)]
     pub film: Option<Box<Showing>>,
+    #[n(10)]
+    pub forward: Option<bool>,
+    /// Only on the intended receiver's Links.
+    #[n(11)]
+    pub via: Option<Box<super::forward::Via>>,
+    #[n(12)]
+    pub over: Option<Box<super::forward::Epoch>>,
+    #[n(13)]
+    pub voices: Option<bool>,
+    #[n(14)]
+    pub speaking: Option<Box<super::forward::Speaking>>,
+    #[n(15)]
+    pub ready: Option<Box<super::forward::Epoch>>,
 }
 
 impl Here {
@@ -316,6 +332,55 @@ const VOICE: u8 = 0;
 const TIME_ASK: u8 = 1;
 const TIME_ANSWER: u8 = 2;
 const SOUND: u8 = 3;
+const PROGRESS: u8 = 4;
+
+/// Sent over the listener's Link. The latest datagram supersedes all
+/// earlier ones, independently of the reliable notes in either direction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    pub listener: u64,
+    pub epoch: super::forward::Epoch,
+    pub counter: u64,
+}
+
+impl Progress {
+    pub fn encode(self) -> Vec<u8> {
+        let route = self.epoch.route;
+        let mut raw = vec![PROGRESS, route.server];
+        for n in [
+            self.listener,
+            route.join,
+            route.number,
+            self.epoch.number,
+            self.counter,
+        ] {
+            raw.extend(n.to_be_bytes());
+        }
+        raw
+    }
+
+    pub fn decode(raw: &[u8]) -> Option<Self> {
+        use super::forward::{Epoch, Route};
+        let (&server, bytes) = raw.strip_prefix(&[PROGRESS])?.split_first()?;
+        let (parts, tail) = bytes.as_chunks::<8>();
+        let &[listener, join, route, epoch, counter] = parts else {
+            return None;
+        };
+        (server < 2 && tail.is_empty()).then(|| Self {
+            listener: u64::from_be_bytes(listener),
+            epoch: Epoch {
+                route: Route {
+                    join: u64::from_be_bytes(join),
+                    stream: 0,
+                    server,
+                    number: u64::from_be_bytes(route),
+                },
+                number: u64::from_be_bytes(epoch),
+            },
+            counter: u64::from_be_bytes(counter),
+        })
+    }
+}
 
 /// 20 ms of somebody's voice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

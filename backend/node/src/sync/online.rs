@@ -17,7 +17,7 @@ use crate::tasks::NodeTasks;
 
 #[derive(Clone)]
 pub(crate) struct Online {
-    pub(super) endpoint: Endpoint,
+    pub(crate) endpoint: Endpoint,
     pub(super) router: Router,
     pub(crate) transport: Arc<dyn Transport>,
 }

@@ -78,14 +78,14 @@ class _List {
   }
 }
 
-Snapshot _snapshot(int rev, _List list) => Snapshot(
+Snapshot _snapshot(int rev, _List list, {bool reverse = false}) => Snapshot(
   rev: rev,
   online: true,
   networkId: 'a' * 64,
   localEndpoint: 'b' * 64,
   extensions: const {'native_channels': true, 'chat_windows': true},
   chats: [
-    for (final id in list.ids)
+    for (final id in reverse ? list.ids.reversed : list.ids)
       Chat(
         id: id,
         name: id,
@@ -137,22 +137,16 @@ void main() {
       run(CoreSnapshot(_snapshot(++rev, list)));
     }
 
-    // At a start the list comes before the chat that is opened.
-    var numbers = <String, int>{};
     void number() {
-      if (list.open.isNotEmpty && numbers.isNotEmpty) return;
-      final first = list.channels;
-      final given = [
-        for (final (i, id) in first.indexed) (id, i + 1),
-        for (final (i, id) in [
-          ...list.all.where(list.quiet),
-          ...list.all.where(list.archived.contains),
-        ].indexed)
-          (id, first.length + roomSlots + i + 1),
-      ];
-      final shown = {for (final (id, n) in given) id: n};
-      expect(s.numbers, shown);
-      if (list.open.isNotEmpty) numbers = shown;
+      final archived = list.all.where(list.archived.contains);
+      final places = {
+        ...list.channels,
+        if (s.quietOpen) ...list.all.where(list.quiet),
+        ...archived.where((id) => s.archivedOpen || list.needed(id)),
+        ...list.all.where(list.quiet),
+        ...archived,
+      };
+      expect(s.numbers, {for (final (i, id) in places.indexed) id: i + 1});
     }
 
     snapshot();
@@ -167,7 +161,7 @@ void main() {
         for (final id in list.ids)
           if (list.newest[id] == null) id,
       };
-      switch (tc.draw(integers(min: 0, max: 10))) {
+      switch (tc.draw(integers(min: 0, max: 11))) {
         case 0:
           list.now += tc.draw(integers(min: 0, max: 20)) * _day;
           snapshot();
@@ -226,10 +220,24 @@ void main() {
         case 10:
           list.files.contains(id) ? list.files.remove(id) : list.files.add(id);
           snapshot();
+        case 11:
+          // Between digits the directory adds two channels, then reverses.
+          // The jump keeps its target and the channels keep their first order.
+          final numbers = s.numbers;
+          final n = numbers[id]!;
+          run(const JumpStart());
+          run(JumpDigit(n ~/ 10));
+          list.ids.addAll([_id(list.ids.length), _id(list.ids.length + 1)]);
+          snapshot();
+          run(CoreSnapshot(_snapshot(++rev, list, reverse: true)));
+          expect(s.numbers, numbers);
+          expect(_ids(s.channels), list.channels);
+          run(JumpDigit(n % 10));
+          expect(s.activeChat, id);
+          list.open = id;
       }
       list.settle();
       number();
-      if (numbers.isNotEmpty) expect(s.numbers, numbers);
       if (list.sorted == before.$2 && list.days == before.$3) {
         // Nothing folds while the person looks at it.
         expect(

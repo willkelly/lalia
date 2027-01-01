@@ -329,22 +329,26 @@ impl Node {
             state.mend_records()?;
             state.restore_rooms()?;
             ensure!(!state.store.is_unreadable(), lalia_core::Unreadable);
-            let voice = Voice::start(
-                &tasks,
-                voice::Setup {
-                    local,
-                    relays: relays.clone(),
-                    clock: setup.clock.clone(),
-                    deadlines: driver.clock.clone(),
-                    trust: state.trust.subscribe(),
-                    choices: state.store.load_voice_choices()?,
-                    screen: setup.screen,
-                    first: u32::from_be_bytes(crate::os_bytes()?),
-                },
+            let voice = voice::Setup {
+                local,
+                relays: relays.clone(),
+                clock: setup.clock.clone(),
+                deadlines: driver.clock.clone(),
+                trust: state.trust.subscribe(),
+                choices: state.store.load_voice_choices()?,
+                screen: setup.screen,
+                first: u32::from_be_bytes(crate::os_bytes()?),
+            };
+            let app = matches!(
+                opening,
+                profile::Opening::App
+                    | profile::Opening::AppWithLists
+                    | profile::Opening::AppWithListsAndDates
             );
             let (inputs, mut rx) = mpsc::channel::<Input>(64);
             let network = (setup.endpoint, setup.transport);
             let node = Arc::new_cyclic(|weak| Self {
+                voice: Voice::start(&tasks, voice, app.then(|| weak.clone())),
                 local,
                 watch_state: state.store.watch_state(),
                 watch_writer_names: state.store.watch_writer_names(),
@@ -356,7 +360,6 @@ impl Node {
                 clock: setup.clock,
                 inputs,
                 files,
-                voice,
                 piece: tokio::sync::Mutex::new(()),
                 folders: Arc::new(folders::Folders::new(path.as_deref())),
             });

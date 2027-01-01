@@ -74,9 +74,6 @@ const networkTextLimit = 16384;
 const networkTextLimitLabel = '16,384 UTF-8 bytes';
 const networkTextTooLong = 'Message not sent. Limit: $networkTextLimitLabel.';
 
-/// Numbers kept free after the direct messages for rooms (N01).
-const int roomSlots = 2;
-
 /// The most items one column holds, one above the other (N02).
 const int maxStack = 3;
 
@@ -991,8 +988,6 @@ class UiState {
   CalendarMoment? _sortedAt;
   Map<String, bool> _quiet = const {};
 
-  /// Whether the numbers stay with their chats from now on.
-  bool _numbered = false;
   bool windowFocused = true;
   // Window memory only. A draft never restores a command recipient.
   List<CommandRecipient>? _recipients;
@@ -1380,7 +1375,6 @@ class UiState {
       ..archivedOpen = archivedOpen
       .._sortedAt = _sortedAt
       .._quiet = _quiet
-      .._numbered = _numbered
       ..windowFocused = windowFocused
       .._recipients = _recipients
       .._atSlash = _atSlash
@@ -2334,42 +2328,16 @@ class UiState {
     return _sorted(channels, _firstSeen);
   }
 
-  /// Number new conversations in sidebar order, including local panes
-  /// opened before the first message. Known numbers never change.
-  /// What is open and what has a draft becomes known one after the other at a
-  /// start. So until a chat is open the numbers follow the list.
-  void _giveNumbers() {
-    if (_numbered) return;
-    numbers.clear();
-    numberChats();
-    _numbered = activeItem != null;
-  }
-
+  /// A number is the place of a row in the list, and those without a row come
+  /// after them. They stand still while Alt+J waits for its two digits.
   void numberChats() {
     _firstSeen = {..._firstSeen, for (final c in chats) c.id}.toList();
-    var next = 1;
-    final used = numbers.values.toSet();
-    final firstGroup = [...channels, ...dms];
-    final reserved = firstGroup.length + roomSlots;
-    // Alt+J takes exactly two digits. Further entries use the picker.
-    void number(Chat c) {
-      if (numbers.containsKey(c.id)) return;
-      while (next <= 99 &&
-          (used.contains(next) ||
-              next > firstGroup.length && next <= reserved)) {
-        next++;
-      }
-      if (next <= 99) numbers[c.id] = next++;
-    }
-
-    for (final c in firstGroup) {
-      number(c);
-    }
-    next = max(next, reserved + 1);
-    for (final c in [...quietChannels, ...archivedChannels]) {
-      if (next > 99) break;
-      number(c);
-    }
+    if (jump != null) return;
+    final ids = {for (final c in shownOrder.followedBy(sidebarOrder)) c.id};
+    numbers
+      ..clear()
+      // Alt+J takes exactly two digits. Further entries use the picker.
+      ..addAll({for (final (i, id) in ids.take(99).indexed) id: i + 1});
   }
 
   List<Row> rowsOf(String id) => [
@@ -3823,7 +3791,7 @@ Step step(
   // reading. In particular a disk completion cannot send anything.
   if (event is ChannelInput) {
     _apply(s, event, effects);
-    s._giveNumbers();
+    s.numberChats();
     return Step(s, effects);
   }
   if (calendarTime != null) {
@@ -3995,7 +3963,7 @@ Step step(
     .._settleFiles(effects);
   s
     .._findQuiet()
-    .._giveNumbers();
+    ..numberChats();
   // W10: every change is followed by a recheck of the active item.
   final id = s.activeChat;
   if (id != null && !s.core.opensWindows && s.readable(id)) {
@@ -5313,7 +5281,7 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
         if (s.channelPrefs.externalMedia != choices.externalMedia) {
           s.previewEpoch++;
         }
-        s._installSaved(
+        s._install(
           choices.copyWith(admin: choices.admin || (s.isAdmin ?? false)),
         );
       }

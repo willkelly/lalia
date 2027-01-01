@@ -1,6 +1,6 @@
 //! Keep the same real path for Windows Firewall. Moving is optional: every
 //! version can run from its own folder if another program holds a file.
-use crate::{Version, first};
+use lalia_start::{Version, first};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +41,7 @@ impl Switch {
         let all = numbered.iter().copied().chain(active);
         let wanted = match back {
             Some(limit) => all
-                .filter(|v| v.number <= limit && v.marked())
+                .filter(|v| v.number <= limit && (v.opened || v.chosen))
                 .map(|v| v.number)
                 .max(),
             None => first(all),
@@ -51,7 +51,7 @@ impl Switch {
         Some(Self {
             occupied,
             current,
-            usable: active.is_some_and(|v| v.marked() && v.number < wanted),
+            usable: active.is_some_and(|v| (v.opened || v.chosen) && v.number < wanted),
             wanted,
             repair: duplicate && active.is_some_and(|v| v.chosen && v.number == wanted),
             duplicate,

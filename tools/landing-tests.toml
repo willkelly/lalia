@@ -47,8 +47,9 @@ skipped = 0
 
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
 [suite.rust]
+files = ["deploy/relay/access.rs"] # Also compiled by lalia-forward on Linux.
 command = "cargo test --offline --locked --release --no-fail-fast --workspace --exclude lalia-node --exclude lalia-voice --exclude lalia-test-fixtures"
-passed = 502
+passed = 542
 skipped = 2
 
 # Alone, because a call with any other package would turn on test-support.
@@ -60,7 +61,7 @@ skipped = 0
 # Every test file of the crate but the two that the seeds run, and `props` below.
 [suite.node]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-node --features test-support --lib $(cd backend/node/tests && ls *.rs | sed 's/^/--test /; s/[.]rs$//' | grep -vx -e '--test feature_props' -e '--test sync_peers' -e '--test sync_reducers')"
-passed = 373
+passed = 376
 skipped = 1
 
 # On one thread: its tests open and close many stores in one process. Side by side they
@@ -90,7 +91,7 @@ skipped = 0
 # Needs libopus: the shell of desktop.scm has it.
 [suite.voice]
 command = "cargo test --offline --locked --release --no-fail-fast -p lalia-voice --features opus"
-passed = 97
+passed = 98
 skipped = 0
 
 # The Linux pack's check_voice, after its release build or `tool/linux-build flutter release`
@@ -151,7 +152,7 @@ skipped = 4
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py tools/test_structure_gate.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py", "tools/test_structure_gate.py"]
-passed = 75
+passed = 76
 skipped = 2
 
 # LALIA_OLD_PROGRAMS holds one folder per kept version (doc/design/two-versions.md).
@@ -273,7 +274,6 @@ skipped = 0
 "file app/*/RunnerTests/*" = "the empty tests of the Flutter template"
 "file backend/vendor/netwatch/*" = "the tests of the package need crates and rights that are not here; what we changed is tested in port_taken.rs"
 "file backend/vendor/noq-proto/*" = "the tests of the package need crates that are not here; what we changed is tested in path_numbers.rs and path_keep_alive.rs"
-"file deploy/relay/access.rs" = "OPEN: needs the source of iroh-relay, see deploy/relay/README.md"
 "file app/windows/runner/desktop_data_test.cpp" = "the Windows job of .github/workflows/native.yml runs it"
 "file app/windows/runner/notify_click_test.cpp" = "notify_check in the Windows jobs of .github/workflows/native.yml"
 "file app/windows/runner/notify_setup_test.cpp" = "notify_check in the Windows jobs of .github/workflows/native.yml"

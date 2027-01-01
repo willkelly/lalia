@@ -1,0 +1,27 @@
+---
+- name: Check the running executable and both loopback listeners
+  ansible.builtin.shell: |
+    set -eu
+    service=lalia-forward.service
+    invocation=$(systemctl show "$service" -p InvocationID --value)
+    test -n "$invocation"
+    binary="{{ program }}"
+    case "$(systemctl show "$service" -p ExecStart --value)" in
+        *"path=$binary ;"*) ;;
+        *) echo 'Unexpected executable' >&2; exit 1;;
+    esac
+    public=$("$binary" --id /etc/lalia-forward/host.key)
+    "$binary" --check "$public"
+    journalctl --sync
+    journal=$(journalctl --quiet -o cat "_SYSTEMD_INVOCATION_ID=$invocation")
+    case "$journal" in *ERROR*) echo 'Forwarder admission error in this invocation' >&2; exit 1;; esac
+    case "$journal" in *"$public 0.0.0.0:443"*) ;; *) echo 'No startup record' >&2; exit 1;; esac
+    systemctl is-active --quiet "$service"
+    test "$invocation" = "$(systemctl show "$service" -p InvocationID --value)"
+    echo "$public"
+  register: healthy
+  changed_when: false
+
+- name: Show only the public identity for this host
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }} {{ healthy.stdout }}"

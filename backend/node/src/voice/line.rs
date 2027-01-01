@@ -4,13 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 use anyhow::Context;
-use lalia_proto::link::{Failure, Handle, Path};
+use lalia_proto::link::{Failure, Handle, LocalPath, Path};
+use lalia_proto::live::forward::{Change, LinkKeys};
 use lalia_proto::live::{Ask, Message, Told};
 use lalia_proto::note;
 use lalia_screen::{Header, Reader};
 use n0_future::StreamExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch};
+use zeroize::Zeroizing;
 
 use super::observe::Input;
 use super::screen::{self, Opening};
@@ -47,6 +49,7 @@ pub(super) struct Line {
     pub asks: mpsc::UnboundedSender<Ask>,
     pub pictures: mpsc::UnboundedSender<Opening>,
     path: Path,
+    local: LocalPath,
     window: u64,
 }
 
@@ -74,6 +77,17 @@ fn path(route: Route, relays: Option<&Relays>) -> Path {
 }
 
 impl Line {
+    pub fn forward_path(&mut self, link: Handle) -> Change {
+        let house = if self.path == Path::Direct
+            && let Some((ip, local)) = self.socket.upgrade().and_then(|s| s.selected_ip())
+        {
+            self.local.observe(Some(ip), local)
+        } else {
+            self.local.observe(None, false)
+        };
+        Change::Path(link, self.path, house)
+    }
+
     pub fn select(&mut self, route: Route, relays: Option<&Relays>) -> Path {
         self.path = path(route, relays);
         self.path
@@ -155,6 +169,7 @@ impl Lines {
             asks,
             pictures,
             path: Path::Unknown,
+            local: LocalPath::default(),
             window: SEND_WINDOW,
         };
         self.send(FromLink::Up(link, run, line));
@@ -199,6 +214,7 @@ impl Lines {
     }
 
     async fn read(&self, link: Handle, mut recv: impl AsyncRead + Unpin) -> Failure {
+        let mut keys = LinkKeys::default();
         loop {
             let mut prefix = [0; 4];
             if recv.read_exact(&mut prefix).await.is_err() {
@@ -207,13 +223,20 @@ impl Lines {
             let Ok(len) = note::body_length(prefix) else {
                 return Failure::Protocol;
             };
-            let mut body = vec![0; len];
+            // A live note can contain both keys for a forwarded share.
+            let mut body = Zeroizing::new(vec![0; len]);
             if recv.read_exact(&mut body).await.is_err() {
                 return Failure::Transport;
             }
-            let Ok(message) = Message::decode(&body) else {
+            let Ok(mut message) = Message::decode(&body) else {
                 return Failure::Protocol;
             };
+            drop(body);
+            if let Message::State(told) = &mut message
+                && keys.delivered(told).is_err()
+            {
+                return Failure::Protocol;
+            }
             let (seen, wait) = oneshot::channel();
             self.send(FromLink::Note(link, message, seen));
             // The Link may outlive the driver.
@@ -227,16 +250,21 @@ async fn write(
     mut told: watch::Receiver<Option<Told>>,
     mut questions: mpsc::UnboundedReceiver<Ask>,
 ) -> anyhow::Result<()> {
+    let mut keys = LinkKeys::default();
     loop {
-        let message = tokio::select! {
+        let mut message = tokio::select! {
             changed = told.changed() => {
                 changed?;
-                let told = told.borrow_and_update().clone();
-                Message::State(told.context("nothing to say")?)
+                let mut word = told.borrow_and_update().clone().context("nothing to say")?;
+                keys.shorten(&mut word);
+                Message::State(word)
             }
             Some(ask) = questions.recv() => Message::Ask(ask),
         };
-        send.write_all(&message.encode()?).await?;
+        send.write_all(&Zeroizing::new(message.encode()?)).await?;
+        if let Message::State(told) = &mut message {
+            keys.delivered(told)?;
+        }
     }
 }
 
@@ -245,6 +273,151 @@ mod tests {
     use lalia_screen::Lane;
 
     use super::*;
+
+    #[tokio::test]
+    async fn each_writer_sends_keys_before_omitting_them_and_the_reader_restores_them() {
+        use crate::voice::common::{seed_aud, seed_dev};
+        use lalia_proto::ids::NetworkId;
+        use lalia_proto::link::Keeper;
+        use lalia_proto::live::Here;
+        use lalia_proto::live::forward::{Keys, Route, Via};
+
+        let word = |number, epoch| Told {
+            number,
+            here: Some(Here {
+                number: 1,
+                audience: Some(seed_aud(1)),
+                mic: false,
+                muted: false,
+                offer: None,
+                watching: None,
+                film: None,
+                forward: Some(true),
+                voices: None,
+                speaking: None,
+                ready: None,
+                over: None,
+                via: Some(Box::new(Via {
+                    route: Route {
+                        join: 1,
+                        stream: 2,
+                        server: 0,
+                        number: 3,
+                    },
+                    group: number,
+                    epoch,
+                    keys: Some(Keys::new([4; 32], [5; 32])),
+                })),
+            }),
+        };
+        let link = Keeper::new(seed_dev(1), NetworkId::from_bytes([1; 32]), [0; 16])
+            .admit(seed_dev(2), 0)
+            .unwrap();
+        let (lines, mut events, _voices) = Lines::new();
+        let (tx, rx) = watch::channel(None);
+        let (out, mut raw) = tokio::io::duplex(64);
+        let (mut input, recv) = tokio::io::duplex(64);
+        let (_asks, questions) = mpsc::unbounded_channel();
+        let trial = async {
+            for (number, epoch, full) in [(1, 1, true), (2, 1, false), (4, 2, true), (5, 2, false)]
+            {
+                if number == 4 {
+                    // No yield: the writer never sees the first word with the new key.
+                    tx.send_replace(Some(word(3, 2)));
+                }
+                let expected = word(number, epoch);
+                tx.send(Some(expected.clone())).unwrap();
+                let len = raw.read_u32().await.unwrap();
+                let mut body = vec![0; usize::try_from(len).unwrap()];
+                raw.read_exact(&mut body).await.unwrap();
+                let Message::State(sent) = Message::decode(&body).unwrap() else {
+                    panic!()
+                };
+                assert_eq!(sent.here.unwrap().via.unwrap().keys.is_some(), full);
+                assert_eq!(*tx.borrow(), Some(expected.clone()));
+                input.write_u32(len).await.unwrap();
+                input.write_all(&body).await.unwrap();
+                let Some(Input::Event(FromLink::Note(_, message, seen))) = events.recv().await
+                else {
+                    panic!()
+                };
+                assert_eq!(message, Message::State(expected));
+                drop(seen);
+            }
+        };
+        tokio::select! {
+            result = write(out,rx,questions) => panic!("{result:?}"),
+            failure = lines.read(link,recv) => panic!("{failure:?}"),
+            () = trial => {}
+        }
+    }
+
+    fn line(socket: Arc<dyn Socket>, path: Path) -> Line {
+        Line {
+            socket: Arc::downgrade(&socket),
+            told: watch::channel(None).0,
+            asks: mpsc::unbounded_channel().0,
+            pictures: mpsc::unbounded_channel().0,
+            path,
+            local: LocalPath::default(),
+            window: SEND_WINDOW,
+        }
+    }
+
+    #[test]
+    fn a_busy_viewer_stays_in_the_house_only_on_the_same_direct_link() {
+        use crate::link_io::{IoFuture, Streams};
+        use crate::voice::common::seed_dev;
+        use lalia_proto::ids::{DeviceId, NetworkId};
+        use lalia_proto::link::Keeper;
+        use std::net::IpAddr;
+        use std::sync::Mutex;
+
+        struct Peer(Mutex<Option<(IpAddr, bool)>>);
+        impl Socket for Peer {
+            fn remote(&self) -> DeviceId {
+                seed_dev(2)
+            }
+            fn selected_ip(&self) -> Option<(IpAddr, bool)> {
+                *self.0.lock().unwrap()
+            }
+            fn network_stream(&self, _: bool) -> IoFuture<'_, Streams> {
+                unreachable!()
+            }
+            fn close(&self) {}
+        }
+
+        let peer = Arc::new(Peer(Mutex::new(None)));
+        let link = Keeper::new(seed_dev(1), NetworkId::from_bytes([7; 32]), [0; 16])
+            .admit(peer.remote(), 0)
+            .unwrap();
+        let mut first = line(peer.clone(), Path::Direct);
+        let mut second = line(peer.clone(), Path::Direct);
+        let here = "192.168.1.2".parse().unwrap();
+        let there = "192.168.1.3".parse().unwrap();
+        let check = |line: &mut Line, sample, expected| {
+            *peer.0.lock().unwrap() = sample;
+            assert!(
+                matches!(line.forward_path(link), Change::Path(_, _, house) if house == expected)
+            );
+        };
+        check(&mut first, Some((here, true)), true);
+        first.select(Route::Direct, None);
+        check(&mut first, Some((here, false)), true);
+        check(&mut second, Some((here, false)), false);
+        check(&mut first, Some((there, false)), false);
+        check(&mut first, Some((there, true)), true);
+        first.select(
+            Route::Relay("https://relay.invalid/".parse().unwrap()),
+            None,
+        );
+        check(&mut first, Some((there, true)), false);
+        first.select(Route::Direct, None);
+        check(&mut first, Some((there, false)), false);
+        check(&mut first, Some((there, true)), true);
+        check(&mut first, None, false);
+        check(&mut first, Some((there, false)), false);
+    }
 
     #[test]
     fn viewers_on_either_relay_share_one_upload() {
@@ -272,19 +445,8 @@ mod tests {
         let peers = [2, 3, 4].map(|id| Arc::new(Peer(seed_dev(id), AtomicU64::new(SEND_WINDOW))));
         let mut links = BTreeMap::new();
         let [a, b, c] = peers.each_ref().map(|peer| {
-            let socket: Arc<dyn Socket> = peer.clone();
             let link = keeper.admit(peer.remote(), 0).unwrap();
-            links.insert(
-                link,
-                Line {
-                    socket: Arc::downgrade(&socket),
-                    told: watch::channel(None).0,
-                    asks: mpsc::unbounded_channel().0,
-                    pictures: mpsc::unbounded_channel().0,
-                    path: Path::OwnRelay,
-                    window: SEND_WINDOW,
-                },
-            );
+            links.insert(link, line(peer.clone(), Path::OwnRelay));
             link
         });
         let mut before = BTreeSet::new();

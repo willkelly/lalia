@@ -1,5 +1,6 @@
   lalia_screen::Group::fn arrived(self: Pin<&mut Self>) -> IoFuture<'_, ()>
   lalia_screen::Lane::fn open(self: &Self) -> IoFuture<'_, Box<dyn Group>>
+  lalia_screen::Lane::fn prepare(self: &Self, header: Header, position: u64, _regular: bool, raw: Bytes) -> Option<(Option<Bytes>, Bytes)>
   lalia_screen::Screen::fn share(self: &Self, demand: watch::Receiver<Demand>, out: mpsc::Sender<Captured>)
   lalia_screen::Screen::fn share_with_sound(self: &Self, demand: watch::Receiver<Demand>, out: mpsc::Sender<Captured>) -> Option<PickedSound>
   lalia_screen::Screen::fn show(self: &Self, pictures: mpsc::Receiver<Picture>, feed: Arc<Feed>, out: mpsc::Sender<Decoded>)
@@ -98,7 +99,10 @@ pub lalia_screen::PickedSource::fn fail(self: &Self, id: u64)
 pub lalia_screen::PickedSource::fn push(self: &Self, id: u64, pairs: &[[f32; 2]])
 pub lalia_screen::PickedSource::fn replace(self: &Self, name: Option<&str>)
 pub lalia_screen::PickedSource::fn wanted(self: &Self) -> Option<u64>
+pub lalia_screen::Queue::fn new(runtime: Handle, lane: Arc<dyn Lane>) -> Self
+pub lalia_screen::Queue::fn push(self: &mut Self, header: Option<Bytes>, raw: Bytes)
 pub lalia_screen::RawFeed::fn give(feed: Arc<Feed>) -> *const Self
+pub lalia_screen::Share::fn group(self: &Self) -> u64
 pub lalia_screen::Share::fn picked_sound(self: &Self) -> Option<PickedSound>
 pub lalia_screen::Share::fn relay_limited(self: &Self) -> watch::Receiver<bool>
 pub lalia_screen::Share::fn settle(self: &Self, quality: Option<Quality>, lanes: BTreeMap<K, Arc<dyn Lane>>)
@@ -120,6 +124,7 @@ pub struct lalia_screen::PickedPcm
 pub struct lalia_screen::PickedSound
 pub struct lalia_screen::PickedSource
 pub struct lalia_screen::Picture
+pub struct lalia_screen::Queue
 pub struct lalia_screen::RawFeed
 pub struct lalia_screen::Share<K>
 pub struct lalia_screen::Shown
@@ -140,6 +145,7 @@ pub use lalia_screen::PickedApp (= picked::PickedApp)
 pub use lalia_screen::PickedPcm (= picked::PickedPcm)
 pub use lalia_screen::PickedSound (= picked::PickedSound)
 pub use lalia_screen::PickedSource (= picked::PickedSource)
+pub use lalia_screen::Queue (= send::Queue)
 pub use lalia_screen::RawFeed (= raw::RawFeed)
 pub use lalia_screen::Reader (= receive::Reader)
 pub use lalia_screen::Said (= share::Said)

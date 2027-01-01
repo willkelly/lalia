@@ -1,8 +1,6 @@
 //! The decisions of tool/start/linux.c. A starter never judges failures:
 //! only a version which opened the profile can put another version aside.
 
-pub mod windows;
-
 /// A folder with a program. A `.failed` mark alone counts as neither mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Version {

@@ -2,6 +2,8 @@ use super::*;
 use crate::codec::Encoder;
 use hegel::{TestCase, generators as gs};
 
+mod handover;
+
 fn packet() -> Vec<u8> {
     let mut encoder = Encoder::new().unwrap();
     let input = std::array::from_fn(|i| {

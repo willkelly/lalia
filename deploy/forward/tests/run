@@ -1,0 +1,27 @@
+#!/bin/sh
+# No network interfaces except loopback. Run the actual playbooks, systemd
+# service and a local TLS authority, without host credentials.
+set -eu
+binary=$(realpath "$1")
+here=$(cd "$(dirname "$0")/.." && pwd)
+own=$(mktemp -d)
+name=lalia-forward-$$
+end() {
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker image rm "$name" >/dev/null 2>&1 || true
+    rm -rf "$own"
+}
+trap end EXIT
+trap 'exit 1' INT TERM HUP
+docker build -q -t "$name" "$here/tests"
+docker run --rm --name "$name" --memory 2g --network none --add-host auth.wilk.dev:127.0.0.1 \
+    --cgroupns private --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+    --security-opt apparmor=unconfined --security-opt label=disable --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+    --tmpfs /run --tmpfs /tmp -v "$here:/play:ro" -v "$binary:/forward:ro" -v "$own:/results" \
+    "$name" sh -ec '
+    umount /sys/fs/cgroup
+    mount -t cgroup2 cgroup2 /sys/fs/cgroup
+    cp /play/tests/trial.service /etc/systemd/system/
+    exec /sbin/init --unit=trial.service' || { cat "$own/log"; exit 1; }
+cat "$own/log"
+test -f "$own/passed"

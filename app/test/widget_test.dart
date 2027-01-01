@@ -256,9 +256,9 @@ void main() {
     expect(find.text('Jump to 1_ · Esc cancels'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
     await tester.pump();
-    expect(store.state.activeChat, '#woodworking');
+    expect(store.state.activeChat, '#introductions');
     expect(store.state.conv('#dev').draft, 'draft');
-    expect(byId('chat:#woodworking'), findsOneWidget);
+    expect(byId('chat:#introductions'), findsOneWidget);
     checkScreen(tester, store.state, 'jumped');
 
     // The prompt gives up on its own.

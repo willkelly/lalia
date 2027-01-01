@@ -60,11 +60,17 @@ pub(super) type Watched = Arc<Mutex<Option<(Stream, Arc<Feed>)>>>;
 pub(super) struct Screens {
     screen: Arc<dyn Screen>,
     said: mpsc::UnboundedSender<FromScreen>,
-    share: Option<(u64, Share<Handle>)>,
+    share: Option<(u64, Share<Destination>)>,
     picks: Option<watch::Receiver<Option<PickedApp>>>,
     limited: Option<watch::Receiver<bool>>,
     watch: Option<(Stream, Watch)>,
     watched: Watched,
+}
+
+#[derive(Clone, Copy, PartialOrd, Ord, PartialEq, Eq)]
+enum Destination {
+    Link(Handle),
+    Server(u64),
 }
 
 impl Screens {
@@ -110,8 +116,18 @@ impl Screens {
         }
     }
 
+    pub fn group(&self) -> u64 {
+        self.share.as_ref().map_or(0, |(_, share)| share.group())
+    }
+
     /// `path` finds the one of a Link.
-    pub fn settle(&mut self, live: &Live, wanted: &Wanted, path: impl Fn(Handle) -> Option<Path>) {
+    pub fn settle(
+        &mut self,
+        live: &Live,
+        wanted: &Wanted,
+        upload: Option<(u64, Arc<dyn Lane>)>,
+        path: impl Fn(Handle) -> Option<Path>,
+    ) {
         let runtime = runtime::Handle::current();
         let mine = live.mine();
         if self.share.as_ref().map(|(stream, _)| *stream) != wanted.capture {
@@ -129,8 +145,16 @@ impl Screens {
             self.limited = self.share.as_ref().map(|(_, share)| share.relay_limited());
         }
         if let Some((_, share)) = &self.share {
-            let lane = |&link| Some((link, Arc::new(path(link)?) as Arc<dyn Lane>));
-            let lanes: BTreeMap<_, _> = wanted.pictures.iter().filter_map(lane).collect();
+            let lane = |&link| {
+                Some((
+                    Destination::Link(link),
+                    Arc::new(path(link)?) as Arc<dyn Lane>,
+                ))
+            };
+            let mut lanes: BTreeMap<_, _> = wanted.pictures.iter().filter_map(lane).collect();
+            if let Some((serial, lane)) = upload {
+                lanes.insert(Destination::Server(serial), lane);
+            }
             share.settle(wanted.quality, lanes);
         }
         let watching = mine.and_then(|mine| mine.watching);

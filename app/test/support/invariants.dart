@@ -259,6 +259,12 @@ void checkInvariants(UiState s, String why) {
   }
   expect(s.activity, elsewhere, reason: why);
 
+  if (s.jump == null) {
+    for (final (i, c) in s.shownOrder.take(99).indexed) {
+      expect(s.numbers[c.id], i + 1, reason: why);
+    }
+    expect(s.numbers.length, s.sidebarOrder.take(99).length, reason: why);
+  }
   expect(s.numbers.values.toSet().length, s.numbers.length, reason: why);
   final rows = {for (final c in s.shownOrder) c.id};
   var hidden = 0;

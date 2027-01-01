@@ -36,6 +36,7 @@ use std::pin::Pin;
 
 pub struct Relays {
     port: Option<u16>,
+    pub(crate) forward: bool,
     pub(crate) operators: [RelayUrl; 2],
     pub(crate) public: Vec<RelayUrl>,
     pub(super) map: RelayMap,
@@ -46,6 +47,7 @@ impl Relays {
     pub fn new(operators: [RelayUrl; 2], public: Vec<RelayUrl>) -> Self {
         Self {
             port: None,
+            forward: false,
             map: RelayMap::from_iter(operators.clone()),
             operators,
             public,
@@ -78,11 +80,13 @@ impl Relays {
 
 impl Default for Relays {
     fn default() -> Self {
-        Self::new(
+        let mut relays = Self::new(
             ["https://relay1.wilk.dev/", "https://relay2.wilk.dev/"]
                 .map(|url| url.parse().expect("canonical operator URL")),
             RelayMode::Default.relay_map().urls(),
-        )
+        );
+        relays.forward = true;
+        relays
     }
 }
 

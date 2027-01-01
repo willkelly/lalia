@@ -1,16 +1,17 @@
 //! The Windows starter. Also runs against the Linux starter's test cases.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use lalia_start::windows::{Place, Switch};
 use lalia_start::{Run, Start, Version};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::{env, fs, io};
+use windows::{Place, Switch};
 
 #[cfg(test)]
 mod history;
 #[cfg(windows)]
 mod win;
+mod windows;
 
 fn number(path: &Path) -> Option<u64> {
     if !path.symlink_metadata().ok()?.is_dir() || !path.join("lalia.exe").is_file() {

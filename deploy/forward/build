@@ -1,0 +1,19 @@
+#!/bin/sh
+# From the repository root in the pinned Guix shell, with binutils.
+set -eu
+mkdir "$1"
+out=$(realpath "$1")
+export CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="$out/target"
+export GUIX_LD_WRAPPER_DISABLE_RPATH=yes
+export LD_LIBRARY_PATH="$(dirname "$(realpath "$(gcc -print-file-name=libgcc_s.so.1)")")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+cargo rustc --locked --offline --release -p lalia-forward --bin lalia-forward -- \
+    -C link-arg=-Wl,--dynamic-linker=/lib64/ld-linux-x86-64.so.2
+cp "$CARGO_TARGET_DIR/release/lalia-forward" "$out/lalia-forward"
+cd "$out"
+readelf -ld lalia-forward > linkage
+if grep -E '/gnu/store|RPATH|RUNPATH' linkage; then
+    echo 'This binary needs files of the build machine.' >&2
+    exit 1
+fi
+grep -E 'NEEDED|interpreter:' linkage
+sha256sum lalia-forward

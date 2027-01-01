@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <gio/gunixfdlist.h>
 #include <poll.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -92,9 +93,8 @@ bool reach() {
   }
   return found;
 }
-}  // namespace
 
-int main() {
+void without_bus() {
   // No bus at all: nothing happens and nothing is said.
   g_setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent/bus", TRUE);
   {
@@ -105,6 +105,22 @@ int main() {
     lock.hold();
   }
   check(!reach(), "found a bus that is not there");
+}
+}  // namespace
+
+int main() {
+  // GIO shares the system bus connection. A failed connection can outlive
+  // its callback, so give each bus address its own process.
+  const auto child = fork();
+  check(child >= 0, "start the check without a bus");
+  if (child == 0) {
+    without_bus();
+    _exit(0);
+  }
+  int status;
+  check(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+            WEXITSTATUS(status) == 0,
+        "check without a bus");
 
   auto* daemon = g_test_dbus_new(G_TEST_DBUS_NONE);
   g_test_dbus_up(daemon);

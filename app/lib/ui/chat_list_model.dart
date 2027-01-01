@@ -158,17 +158,6 @@ extension ChatList on UiState {
     channelPrefs = choices;
     _findQuiet();
   }
-
-  /// The saved list may be read after a chat was opened.
-  void _installSaved(ChannelPreferences choices) {
-    final before = channelPrefs;
-    _install(choices);
-    if (before.quietDays != choices.quietDays ||
-        !listEquals(before.order, choices.order) ||
-        !listEquals(before.pinned, choices.pinned)) {
-      _numbered = false;
-    }
-  }
 }
 
 /// Folds or opens one of the two groups.

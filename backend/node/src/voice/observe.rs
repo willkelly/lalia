@@ -1,6 +1,6 @@
 //! A receipt goes through the queue it observes. The driver takes the
 //! next item only after settling and publishing the preceding turn.
-use super::{Arc, View, watch};
+use super::{Arc, View, forward::Settings, watch};
 #[cfg(feature = "test-support")]
 use tokio::sync::{mpsc, oneshot};
 
@@ -37,6 +37,49 @@ fn heard<T>(queue: Option<&mpsc::UnboundedSender<Input<T>>>) -> oneshot::Receive
 pub(super) struct Probe {
     #[cfg(feature = "test-support")]
     views: std::sync::Arc<std::sync::Mutex<Views>>,
+    #[cfg(feature = "test-support")]
+    trial: Arc<std::sync::OnceLock<(Settings, watch::Sender<Trial>)>>,
+}
+
+#[cfg(feature = "test-support")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trial {
+    pub server: Option<u8>,
+    pub links: usize,
+    pub flowing: usize,
+    pub received: u64,
+    pub sound: u64,
+    pub voice: u64,
+    pub voice_links: usize,
+    pub voice_server: Option<u8>,
+    pub voices: [(usize, usize, usize); 2],
+}
+
+#[cfg(feature = "test-support")]
+impl super::Node {
+    /// Override both operators with loopback addresses before joining.
+    pub fn forward_on_loopback(
+        self: &Arc<Self>,
+        servers: [(iroh::EndpointId, std::net::SocketAddr); 2],
+        preferred: u8,
+    ) -> watch::Receiver<Trial> {
+        assert!(preferred < 2 && servers.iter().all(|(_, addr)| addr.ip().is_loopback()));
+        assert!(
+            self.endpoint()
+                .bound_sockets()
+                .iter()
+                .all(|a| a.ip().is_loopback())
+        );
+        let (trial, rx) = watch::channel(Trial::default());
+        let settings = Settings {
+            node: Arc::downgrade(self),
+            servers: servers.map(|(id, addr)| iroh::EndpointAddr::new(id).with_ip_addr(addr)),
+            hosts: None,
+            preferred,
+        };
+        assert!(self.voice().probe.trial.set((settings, trial)).is_ok());
+        rx
+    }
 }
 
 #[cfg(feature = "test-support")]
@@ -48,6 +91,80 @@ struct Views {
 }
 
 impl Probe {
+    pub(super) fn forwarder(&self) -> Option<Settings> {
+        #[cfg(feature = "test-support")]
+        if let Some((settings, _)) = self.trial.get() {
+            return Some(settings.clone());
+        }
+        None
+    }
+
+    #[cfg(not(feature = "test-support"))]
+    pub(super) fn routes(&self, _: (Option<u8>, usize), _: usize) {}
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn routes(&self, (server, flowing): (Option<u8>, usize), links: usize) {
+        if let Some((_, trial)) = self.trial.get() {
+            trial.send_if_modified(|t| {
+                if (t.server, t.links, t.flowing) == (server, links, flowing) {
+                    return false;
+                }
+                (t.server, t.links, t.flowing) = (server, links, flowing);
+                true
+            });
+        }
+    }
+
+    pub(super) fn opened_picture(&self) {
+        #[cfg(feature = "test-support")]
+        if let Some((_, trial)) = self.trial.get() {
+            trial.send_modify(|t| t.received += 1);
+        }
+    }
+
+    pub(super) fn opened_sound(&self) {
+        #[cfg(feature = "test-support")]
+        if let Some((_, trial)) = self.trial.get() {
+            trial.send_modify(|t| t.sound += 1);
+        }
+    }
+
+    pub(super) fn opened_voice(&self) {
+        #[cfg(feature = "test-support")]
+        if let Some((_, trial)) = self.trial.get() {
+            trial.send_modify(|t| t.voice += 1);
+        }
+    }
+
+    #[cfg(not(feature = "test-support"))]
+    pub(super) fn voices(&self, _: &lalia_proto::live::forward::Voices) {}
+
+    #[cfg(not(feature = "test-support"))]
+    pub(super) fn speaking(&self, _: Option<u8>, _: usize) {}
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn voices(&self, v: &lalia_proto::live::forward::Voices) {
+        if let Some((_, trial)) = self.trial.get() {
+            let counts = [v.counts(0), v.counts(1)];
+            trial.send_if_modified(|t| {
+                let changed = t.voices != counts;
+                t.voices = counts;
+                changed
+            });
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(super) fn speaking(&self, server: Option<u8>, links: usize) {
+        if let Some((_, trial)) = self.trial.get() {
+            trial.send_if_modified(|t| {
+                let changed = (t.voice_server, t.voice_links) != (server, links);
+                (t.voice_server, t.voice_links) = (server, links);
+                changed
+            });
+        }
+    }
+
     #[cfg(feature = "test-support")]
     pub(super) fn publishing(&self, view: &watch::Sender<Arc<View>>, next: &View) {
         if super::choices(&view.borrow()) != super::choices(next) {

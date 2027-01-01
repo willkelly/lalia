@@ -1,0 +1,7 @@
+  pub field lalia_forward::Channel.0: iroh::endpoint::Connection
+impl Lane for lalia_forward::Channel
+pub async fn lalia_forward::control(recv: &mut impl AsyncRead + Unpin) -> io::Result<Vec<u8>>
+pub async fn lalia_forward::header(recv: &mut impl AsyncRead + Unpin) -> io::Result<lalia_proto::live::forward::Media>
+pub async fn lalia_forward::picture(recv: &mut impl AsyncRead + Unpin) -> io::Result<bytes::BytesMut>
+pub mod lalia_forward
+pub struct lalia_forward::Channel

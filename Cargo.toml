@@ -3,6 +3,7 @@ members = [
     "backend/proto",
     "backend/contract",
     "backend/features",
+    "backend/forward",
     "backend/release",
     "backend/start",
     "backend/core",

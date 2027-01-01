@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::{env, fs, thread};
+use std::{env, fs};
 
 use lalia_release::{Built, File, Manifest, open};
 use sha2::{Digest, Sha256};
@@ -219,12 +219,7 @@ fn sign(
         eprintln!("Go on only if there has never been a release.");
     }
     eprintln!("\nThe passphrase, and then a touch if it is a YubiKey.");
-    let signature = piped(
-        ssh_keygen()
-            .args(["-Y", "sign", "-n", "lalia-release", "-f"])
-            .arg(key),
-        text.as_bytes(),
-    )?;
+    let signature = signature(key, &text)?;
 
     // The last word has the same check as in the app.
     let object = [text.as_bytes(), &signature].concat();
@@ -238,12 +233,7 @@ fn sign(
         fs::write(out.join(name), data).map_err(|why| format!("{name}: {why}"))
     };
     // The app holds the private fonts.
-    let mut folder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-    folder
-        .create(out)
-        .map_err(|why| format!("{}: {why}", out.display()))?;
+    private_folder(out)?;
     for (system, app) in apps {
         let name = system.split('-').next().unwrap();
         write(&format!("lalia-{name}-{}.tar.gz", release.version), &app)?;
@@ -260,28 +250,40 @@ fn ssh_keygen() -> Command {
     command
 }
 
-fn read(path: &OsString) -> Result<Vec<u8>, String> {
+fn read(path: impl AsRef<Path>) -> Result<Vec<u8>, String> {
+    let path = path.as_ref();
     fs::read(path).map_err(|why| format!("{}: {why}", path.display()))
 }
 
-/// What the command writes when it gets `input`. Its questions and errors go to the terminal.
-fn piped(command: &mut Command, input: &[u8]) -> Result<Vec<u8>, String> {
-    let name = command.get_program().display().to_string();
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|why| format!("{name}: {why}"))?;
-    let mut stdin = child.stdin.take().expect("it was just asked for");
-    let done = thread::scope(|scope| {
-        // A command that ends early closes the pipe; then its exit code says why.
-        scope.spawn(move || drop(stdin.write_all(input)));
-        child.wait_with_output()
-    });
-    let done = done.map_err(|why| format!("{name}: {why}"))?;
-    if done.status.success() {
-        Ok(done.stdout)
-    } else {
-        Err(format!("{name} failed"))
-    }
+fn private_folder(path: &Path) -> Result<(), String> {
+    let mut folder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+    folder
+        .create(path)
+        .map_err(|why| format!("{}: {why}", path.display()))
+}
+
+/// Leave stdin at the terminal. With a pipe ssh-keygen can ask a graphical
+/// helper for the passphrase even when the person is at the terminal.
+fn signature(key: &OsString, text: &str) -> Result<Vec<u8>, String> {
+    let folder = env::temp_dir().join(format!("lalia-sign-{}", std::process::id()));
+    private_folder(&folder)?;
+    let sign = || {
+        let file = folder.join("manifest");
+        fs::write(&file, text).map_err(|why| format!("{}: {why}", file.display()))?;
+        let done = ssh_keygen()
+            .args(["-Y", "sign", "-n", "lalia-release", "-f"])
+            .arg(key)
+            .arg(&file)
+            .status()
+            .map_err(|why| format!("ssh-keygen: {why}"))?;
+        if !done.success() {
+            return Err("ssh-keygen failed".into());
+        }
+        read(file.with_extension("sig"))
+    };
+    let result = sign();
+    fs::remove_dir_all(&folder).map_err(|why| format!("{}: {why}", folder.display()))?;
+    result
 }

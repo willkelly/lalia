@@ -29,6 +29,7 @@ use crate::tasks::NodeTasks;
 #[cfg(test)]
 #[path = "../../test_common.rs"]
 mod common;
+mod forward;
 mod hold;
 #[cfg(test)]
 mod hold_tests;
@@ -45,6 +46,8 @@ mod worker;
 
 pub use hold::{Hold, Source};
 pub use near::Near;
+#[cfg(feature = "test-support")]
+pub use observe::Trial;
 use observe::{Input, Probe};
 pub use progress::Outgoing;
 pub use screen::Stream;
@@ -339,7 +342,7 @@ pub(crate) fn keep_choices(
 }
 
 impl Voice {
-    pub(crate) fn start(tasks: &NodeTasks, setup: Setup) -> Self {
+    pub(crate) fn start(tasks: &NodeTasks, setup: Setup, owner: Option<Weak<Node>>) -> Self {
         let (commands, clicks) = mpsc::unbounded_channel();
         let (lines, links, packets) = Lines::new();
         let first = View {
@@ -359,6 +362,7 @@ impl Voice {
         let deadlines = setup.deadlines.clone();
         let probe = Probe::default();
         let driver = Driver {
+            forward: forward::Network::new(setup.local, owner),
             relays: setup.relays,
             probe: probe.clone(),
             live: Live::new(
@@ -521,6 +525,7 @@ fn accepts_choice(picker: Option<&PickedSound>, app: Option<&App>, key: Option<&
 }
 
 struct Driver {
+    forward: forward::Network,
     relays: Option<Arc<crate::sync::profile::Relays>>,
     probe: Probe,
     live: Live,
@@ -597,6 +602,7 @@ impl Driver {
                 },
                 Some((link, raw)) = packets.recv() => changed = self.hear(link, &raw),
                 Some(said) = pictures.recv() => self.screen(said),
+                event=self.forward.next(&*deadlines)=>changed=self.forwarded(event),
                 () = self.screens.changed() => {
                     self.woke();
                 }
@@ -633,7 +639,10 @@ impl Driver {
     }
 
     fn step_at(&mut self, slept: Duration, event: Event) {
-        for effect in self.live.step(&*self.trust, slept, event) {
+        let effects = self
+            .forward
+            .step(&mut self.live, &*self.trust, slept, event);
+        for effect in effects {
             match effect {
                 Effect::Send(link, ask) => {
                     if let Some(line) = self.links.get(&link) {
@@ -687,6 +696,8 @@ impl Driver {
         }
         let event = match command {
             Command::Join(place) => {
+                self.forward
+                    .join(self.relays.as_deref(), self.probe.forwarder());
                 let now_ms = u64::try_from(self.clock.now_ms()).unwrap_or(0);
                 Event::Join {
                     place,
@@ -756,12 +767,29 @@ impl Driver {
             FromLink::Path(link, route) => {
                 if let Some(line) = self.links.get_mut(&link) {
                     let path = line.select(route, self.relays.as_deref());
-                    self.step(Event::Path(link, path));
+                    let event = if self.forward.enabled() {
+                        Event::Forward(line.forward_path(link))
+                    } else {
+                        Event::Path(link, path)
+                    };
+                    self.step(event);
                 }
             }
             FromLink::Note(link, message, seen) => {
                 match message {
-                    Message::State(told) => self.step(Event::Heard(link, told)),
+                    Message::State(told) => {
+                        if self.forward.enabled()
+                            && told
+                                .here
+                                .as_ref()
+                                .is_some_and(|h| h.watching.is_some() || h.voices == Some(true))
+                            && let Some(line) = self.links.get_mut(&link)
+                        {
+                            let change = line.forward_path(link);
+                            self.step(Event::Forward(change));
+                        }
+                        self.step(Event::Heard(link, told));
+                    }
                     Message::Ask(ask) => self.step(Event::Asked(link, ask)),
                     Message::Unknown => {}
                 }
@@ -798,6 +826,14 @@ impl Driver {
     fn hear(&mut self, link: Handle, raw: &[u8]) -> bool {
         if self.woke() {
             return true;
+        }
+        if let Some(v) = &mut self.forward.voices
+            && let Some(p) = lalia_proto::live::Progress::decode(raw)
+            && self.links.contains_key(&link)
+        {
+            v.progress(link, p);
+            self.probe.voices(v);
+            return false;
         }
         if let Some(ask) = TimeAsk::decode(raw) {
             let now = self.deadlines.micros();
@@ -870,6 +906,14 @@ impl Driver {
                         self.settle();
                     }
                     self.speak(request, first_us, packet.sequence(), packet.opus());
+                    if let Some(route) = self.forward.voices.as_ref().and_then(|v| v.stalled()) {
+                        self.step(Event::Forward(lalia_proto::live::forward::Change::Failed {
+                            route,
+                            now_ms: self.deadlines.now(),
+                            jitter: self.deadlines.jitter(),
+                        }));
+                        return true;
+                    }
                     continue;
                 }
                 Ok(Some(Said::Playback)) => {}
@@ -944,6 +988,9 @@ impl Driver {
             return;
         };
         recording.pass_on(mine.number, share.stream, packet, |raw| {
+            if !self.live.woke(self.deadlines.slept()) {
+                self.forward.sound(&raw);
+            }
             for link in &self.viewers {
                 if let Some(socket) = self.links.get(link).and_then(|l| l.socket.upgrade())
                     && !self.live.woke(self.deadlines.slept())
@@ -965,9 +1012,31 @@ impl Driver {
             opus,
         };
         let raw = voice.encode();
-        let mut accepted = false;
+        let mut forwarded = false;
         let mut stale = false;
+        if self.forward.voices.is_some()
+            && !self.live.woke(self.deadlines.slept())
+            && !self.holds.expired(&*self.deadlines)
+        {
+            stale = !lalia_voice::wire::fresh(first_us, self.deadlines.micros());
+            if !stale {
+                forwarded = self.forward.speak(self.deadlines.now(), &raw);
+            }
+        }
+        // A failed datagram can precede the connection's Down event.
+        // A successful Link send only covers that particular listener.
+        let mut accepted = forwarded;
+        let mut copies = 0;
         for link in &self.listeners {
+            if forwarded
+                && self
+                    .forward
+                    .voices
+                    .as_ref()
+                    .is_some_and(|v| !v.on_link(link.peer))
+            {
+                continue;
+            }
             let line = self.links.get(link);
             if let Some(socket) = line.and_then(|line| line.socket.upgrade()) {
                 if self.live.woke(self.deadlines.slept()) || self.holds.expired(&*self.deadlines) {
@@ -978,8 +1047,17 @@ impl Driver {
                     break;
                 }
                 accepted |= socket.send_datagram(raw.clone());
+                copies += 1;
             }
         }
+        self.probe.speaking(
+            self.forward
+                .voices
+                .as_ref()
+                .and_then(|v| v.sending())
+                .map(|r| r.server),
+            copies,
+        );
         self.progress
             .packet(self.deadlines.micros(), accepted, stale);
     }
@@ -1008,12 +1086,41 @@ impl Driver {
         let picker = self.screens.picker();
         let picked = picker.as_ref().and_then(picked_app);
         self.settle_recording(picker.as_ref());
+        // Use one instant for both decisions so a retry falling due between
+        // them cannot miss both the connection and its wakeup.
+        let now = self.deadlines.now();
+        for change in self
+            .forward
+            .connect(&self.live, self.screens.group(), now)
+            .into_iter()
+            .flatten()
+        {
+            self.step(Event::Forward(change));
+        }
         let wanted = self.live.wanted(&*self.trust);
+        // The direct copy may have won this group and stopped its twin
+        // at the decoder. Give the server a fresh group on handover.
+        let handover = self.viewers.difference(&wanted.pictures).any(|link| {
+            wanted
+                .forward
+                .upload
+                .as_ref()
+                .is_some_and(|(give, _)| give.viewers.contains(&link.peer))
+        });
+        let upload = self.forward.settle(&wanted.forward, handover, now);
+        if let Some(v) = &self.forward.voices {
+            self.probe.voices(v);
+        }
+        self.probe
+            .routes(self.forward.status(), wanted.pictures.len());
         line::windows(&mut self.links, &self.viewers, &wanted.pictures);
-        self.screens.settle(&self.live, &wanted, |link| {
+        self.screens.settle(&self.live, &wanted, upload, |link| {
             Some(screen::Path(self.links.get(&link)?.pictures.clone()))
         });
-        for (link, here) in wanted.tell {
+        for (link, mut here) in wanted.tell {
+            if let (Some(v), Some(h)) = (&self.forward.voices, &mut here) {
+                v.tell(link.peer, h);
+            }
             if let Some(line) = self.links.get(&link) {
                 line.told.send_if_modified(|told| {
                     let new = told.as_ref().is_none_or(|t| t.here != here);

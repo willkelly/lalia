@@ -79,6 +79,17 @@ def refuse(reason):
     raise SystemExit(f"FAILED: {reason}")
 
 
+def forwarder_ids(text):
+    ids = text.splitlines()
+    fixtures = {
+        "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+    }
+    if (len(ids) != 2 or len(set(ids)) != 2 or fixtures.intersection(ids)
+            or not all(re.fullmatch("[0-9a-f]{64}", key) for key in ids)):
+        refuse("need two distinct installed call forwarder IDs before packing")
+
+
 def app_version(pubspec, release=None):
     versions = re.findall(r"^version: ([0-9]+\.[0-9]+\.[0-9]+)\+([1-9][0-9]*)$", pubspec, re.M)
     if len(versions) != 1:
@@ -689,6 +700,8 @@ def write_sum(archive):
 
 
 def pack(edition, out, sdk=ROOT / "target/libs/player"):
+    if os.environ.get("LALIA_RELEASE"):
+        forwarder_ids((ROOT / "backend/node/src/voice/forward/operators.txt").read_text("ascii"))
     system = "windows" if desktop_notices.windows_has_voice(edition) else edition
     if edition == "macos-media":
         system = "macos"

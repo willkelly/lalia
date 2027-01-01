@@ -158,24 +158,27 @@ void main() {
         expect(sidebar.width, inInclusiveRange(216, 276), reason: why);
         expect(sidebar.right, lessThanOrEqualTo(size.width), reason: why);
 
-        // N01, restated: the first six channels, the direct messages,
-        // two numbers kept for rooms, then the other channels.
+        // The number is the place in the list as it stands. Those without
+        // a row come after the last one.
+        bool back(String id) =>
+            flagged.contains(id) ||
+            drafts.contains(id) ||
+            unread.containsKey(id);
         final ids = [for (final c in chats) c.id];
+        final folded = [
+          for (final id in ids.take(channels).skip(6))
+            if (!back(id)) id,
+        ];
         final order = [
-          ...ids.take(channels).take(6),
+          ...ids.take(channels).where((id) => !folded.contains(id)),
+          if (expanded) ...folded,
           ...ids.skip(channels),
-          null,
-          null,
-          ...ids.take(channels).skip(6),
+          if (!expanded) ...folded,
         ];
         for (final c in chats) {
           final id = 'chat:${c.id}';
           final number = order.indexOf(c.id) + 1;
-          final back =
-              flagged.contains(c.id) ||
-              drafts.contains(c.id) ||
-              unread.containsKey(c.id);
-          if (number > 6 + dms && !expanded && !back) {
+          if (!expanded && folded.contains(c.id)) {
             expect(byId(id), findsNothing, reason: '$id: $why');
             continue;
           }

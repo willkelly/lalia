@@ -173,6 +173,15 @@ mod drawn {
     }
 
     impl Node {
+        /// Wait for the transfer scheduler itself, independently of the call view.
+        pub async fn files_heard_call(&self, joined: bool) -> Result<()> {
+            let mut wake = self.files.watch_exchange();
+            while self.files.exchange().in_call() != joined {
+                wake.changed().await?;
+            }
+            Ok(())
+        }
+
         /// The films whose players the file driver knows are waiting, in
         /// the order in which it would ask a giver for them.
         pub fn waiting_films(&self) -> Vec<BlobHash> {

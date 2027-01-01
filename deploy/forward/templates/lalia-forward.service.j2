@@ -1,0 +1,48 @@
+[Unit]
+Description=Lalia call forwarder for {{ inventory_hostname }}
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+DynamicUser=yes
+User=lalia-forward
+UMask=0077
+StateDirectory=lalia-forward
+StateDirectoryMode=0700
+LoadCredential=host.key:/etc/lalia-forward/host.key
+LoadCredential=relay.env:/etc/iroh-relay.env
+# Reinstall after rotating the existing relay credential.
+# Credential changed at {{ credential.stat.ctime }}
+StandardInput=data
+StandardInputText={{ forward_sha256 }}  /usr/local/lib/lalia-forward/{{ forward_sha256 }}
+ExecStartPre=/usr/bin/sha256sum --check --strict --status
+ExecStart=/usr/local/lib/lalia-forward/{{ forward_sha256 }} --serve
+Restart=on-failure
+RestartSec=10s
+
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+LimitCORE=0
+LimitNOFILE=4096
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

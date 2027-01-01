@@ -1237,9 +1237,9 @@ void checkStep(
     checkLayoutStep(a, e, b, why);
   }
 
-  // Numbers, once given, are permanent.
-  for (final n in a.numbers.entries) {
-    expect(b.numbers[n.key], n.value, reason: why);
+  // No number moves between the two digits of Alt+J.
+  if (a.jump != null && b.jump != null) {
+    expect(b.numbers, a.numbers, reason: why);
   }
 
   // Text only changes where the person typed or sent.
@@ -1633,8 +1633,17 @@ void checkStep(
           reason: 'jump timer ${e.token} of ${a.jumpToken}: $why',
         );
         expect(
-          jsonEncode(b.toJson()..remove('jump')),
-          jsonEncode(a.toJson()..remove('jump')),
+          // The list may have changed while its numbers stood still.
+          jsonEncode(
+            b.toJson()
+              ..remove('jump')
+              ..remove('numbers'),
+          ),
+          jsonEncode(
+            a.toJson()
+              ..remove('jump')
+              ..remove('numbers'),
+          ),
           reason: why,
         );
       }
@@ -3397,7 +3406,7 @@ void main() {
       expect(sim.rows('#dev').first.reactions['❤️']!.pending, isFalse);
     });
 
-    test('N01/check 06: Alt+J 1 1 opens #woodworking, no stray digits', () {
+    test('N01/check 06: Alt+J 1 1 opens #introductions, no stray digits', () {
       sim.type('#dev', 'draft', caret: 2);
       sim.fire(const JumpStart());
       expect(sim.effects.single, isA<StartJumpTimer>());
@@ -3405,12 +3414,13 @@ void main() {
       expect(sim.s.jump, '1');
       sim.run(const JumpDigit(1));
       expect(sim.s.jump, isNull);
-      expect(sim.s.activeChat, '#woodworking');
-      expect(sim.s.channels.map((c) => c.id), contains('#woodworking'));
+      expect(sim.s.activeChat, '#introductions');
+      expect(sim.s.channels.map((c) => c.id), contains('#introductions'));
       expect(sim.conv('#dev').draft, 'draft');
       expect(sim.conv('#dev').selBase, 2);
-      expect(sim.s.numbers['#woodworking'], 11);
-      expect(sim.s.numbers['#trading'], 28);
+      // Open, it has a row before the direct messages.
+      expect(sim.s.numbers['#introductions'], 7);
+      expect(sim.s.numbers['#trading'], 26);
 
       // A number with no conversation does nothing; a stale timer too.
       final before = sim.json;
@@ -3438,7 +3448,7 @@ void main() {
       sim.run(JumpTimeout(first));
       expect(sim.s.jump, '1');
       sim.run(const JumpDigit(1));
-      expect(sim.s.activeChat, '#woodworking');
+      expect(sim.s.activeChat, '#introductions');
       // Its own timer does end a jump.
       sim.run(const JumpStart());
       sim.run(JumpTimeout(second));

@@ -32,6 +32,7 @@ iroh-relay = { version = "=1.7.0", default-features = false }
 lalia-contract = { path = "../contract" }
 lalia-core = { path = "../core" }
 lalia-features = { path = "../features" }
+lalia-forward = { path = "../forward" }
 lalia-pictures = { path = "../pictures" }
 lalia-proto = { path = "../proto" }
 lalia-screen = { path = "../screen" }

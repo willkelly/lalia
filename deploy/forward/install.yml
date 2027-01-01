@@ -1,0 +1,138 @@
+---
+- name: Check the forwarder and both hosts before installation
+  hosts: relays
+  gather_facts: false
+  any_errors_fatal: true
+  become: true
+  tasks:
+    - name: Require the operator inventory and a pinned binary
+      ansible.builtin.assert:
+        that:
+          - groups['relays'] | sort == ['relay1.wilk.dev', 'relay2.wilk.dev']
+          - forward_binary is string and forward_binary.startswith('/')
+          - forward_sha256 is string and forward_sha256 is match('^[0-9a-f]{64}\Z')
+        quiet: true
+
+    - name: Verify the controller artifact
+      ansible.builtin.stat:
+        path: "{{ forward_binary }}"
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      become: false
+      register: artifact
+      failed_when: not artifact.stat.isreg | default(false) or artifact.stat.checksum != forward_sha256
+
+    - name: Check permissions without retrieving the existing token
+      ansible.builtin.stat:
+        path: /etc/iroh-relay.env
+        get_checksum: false
+        get_mime: false
+      register: credential
+      failed_when: >-
+        not credential.stat.isreg | default(false) or
+        credential.stat.mode != '0600' or credential.stat.uid != 0
+
+- name: Install the call forwarder
+  hosts: relays
+  order: sorted
+  serial: 1
+  any_errors_fatal: true
+  become: true
+  vars:
+    program: "/usr/local/lib/lalia-forward/{{ forward_sha256 }}"
+  tasks:
+    - name: Require Ubuntu 26.04 with systemd
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_facts.distribution_version == '26.04'
+          - ansible_facts.service_mgr == 'systemd'
+
+    - name: Create the program and private key directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: root
+        group: root
+        state: directory
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /usr/local/lib/lalia-forward, mode: "0755"}
+        - {path: /etc/lalia-forward, mode: "0700"}
+
+    - name: Install alongside any previous executable
+      ansible.builtin.copy:
+        src: "{{ forward_binary }}"
+        dest: "{{ program }}"
+        owner: root
+        group: root
+        mode: "0755"
+      register: binary
+
+    - name: Verify the installed executable before running it as root
+      ansible.builtin.stat:
+        path: "{{ program }}"
+        checksum_algorithm: sha256
+      register: installed
+      failed_when: not installed.stat.isreg | default(false) or installed.stat.checksum != forward_sha256
+      when: not ansible_check_mode
+
+    - name: Generate the host key once, here on this host
+      ansible.builtin.command:
+        argv: ["{{ program }}", --create-key, /etc/lalia-forward/host.key]
+        creates: /etc/lalia-forward/host.key
+      register: key
+
+    - name: Save the previous unit once per build, including an absent service
+      ansible.builtin.command:
+        creates: "/etc/lalia-forward/before-{{ forward_sha256 }}"
+        argv:
+          - /bin/sh
+          - -ec
+          - |
+            umask 077
+            unit=/etc/systemd/system/lalia-forward.service
+            if [ -e "$unit" ]; then
+                cp "$unit" "$1.new"
+            else
+                : > "$1.new"
+            fi
+            mv "$1.new" "$1"
+          - save
+          - "/etc/lalia-forward/before-{{ forward_sha256 }}"
+
+    - name: Install the unit with the expected SHA-256
+      ansible.builtin.template:
+        src: lalia-forward.service.j2
+        dest: /etc/systemd/system/lalia-forward.service
+        owner: root
+        group: root
+        mode: "0644"
+      register: unit
+
+    - name: Check whether a previous activation was interrupted
+      ansible.builtin.stat:
+        path: /etc/lalia-forward/applied
+        checksum_algorithm: sha1
+      register: applied
+
+    - name: Start and wait for readiness on both sockets
+      ansible.builtin.systemd_service:
+        name: lalia-forward.service
+        daemon_reload: true
+        enabled: true
+        state: >-
+          {{ 'restarted' if binary.changed or key.changed or unit.changed or
+             applied.stat.checksum | default('') != unit.checksum else 'started' }}
+      when: not ansible_check_mode
+
+    - name: Verify this start before continuing
+      ansible.builtin.include_tasks: tasks/healthy.yml
+      when: not ansible_check_mode
+
+    - name: Record the unit that passed
+      ansible.builtin.copy:
+        remote_src: true
+        src: /etc/systemd/system/lalia-forward.service
+        dest: /etc/lalia-forward/applied
+        mode: "0600"
+      when: not ansible_check_mode

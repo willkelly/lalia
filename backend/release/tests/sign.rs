@@ -18,6 +18,7 @@ struct Desk(TempDir);
 impl Desk {
     fn new() -> Self {
         let desk = Self(tempfile::tempdir().unwrap());
+        fs::create_dir(desk.at("tmp")).unwrap();
         let answer = "#!/bin/sh\necho 'a passphrase'\n";
         fs::write(desk.at("answer"), answer).unwrap();
         fs::set_permissions(desk.at("answer"), fs::Permissions::from_mode(0o700)).unwrap();
@@ -77,6 +78,44 @@ impl Desk {
 
     fn sign(&self, key: &str, last: &str, out: &str) -> Output {
         self.command(key, last, out).output().unwrap()
+    }
+
+    /// At a desktop terminal, with no graphical passphrase helper.
+    fn sign_at_terminal(&self) -> String {
+        let terminal = r#"
+import os, pty, sys
+
+line = b""
+def answer(fd):
+    global line
+    text = os.read(fd, 1024)
+    line = (line + text).split(b"\n")[-1]
+    if b"Enter passphrase" in line and line.endswith(b": "):
+        os.write(fd, b"a passphrase\n")
+    return text
+
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:], answer)))
+"#;
+        let sign = self.command("owner", "first", "out");
+        let done = Command::new("python3")
+            .args(["-I", "-c", terminal])
+            .arg(sign.get_program())
+            .args(sign.get_args())
+            .current_dir(self.0.path())
+            .env("TMPDIR", self.at("tmp"))
+            .env_remove("SSH_ASKPASS")
+            .env_remove("SSH_ASKPASS_REQUIRE")
+            .env("DISPLAY", ":invalid")
+            .output()
+            .unwrap();
+        let said = String::from_utf8(done.stdout).unwrap();
+        assert!(
+            done.status.success() && said.contains("Enter passphrase"),
+            "{said}{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        assert!(fs::read_dir(self.at("tmp")).unwrap().next().is_none());
+        said
     }
 
     fn command(&self, key: &str, last: &str, out: &str) -> Command {
@@ -216,12 +255,7 @@ fn one_release_for_all_the_processors() {
 fn a_finished_app_becomes_a_release_that_apps_open() {
     let desk = Desk::new();
     desk.app(&desk.build(&format!("7 0.3.0 {COMMIT}"), 1));
-    let done = desk.sign("owner", "first", "out");
-    assert!(
-        done.status.success(),
-        "{}",
-        str::from_utf8(&done.stderr).unwrap()
-    );
+    let said = desk.sign_at_terminal();
 
     let object = fs::read(desk.at("out/release.txt")).unwrap();
     let release = open(&object, &Keys::read(&desk.keys(1)).unwrap()).unwrap();
@@ -232,7 +266,6 @@ fn a_finished_app_becomes_a_release_that_apps_open() {
         .output();
     let listed = String::from_utf8(listed.unwrap().stdout).unwrap();
     let fingerprint = listed.split(' ').nth(1).unwrap();
-    let said = str::from_utf8(&done.stderr).unwrap();
     assert!(
         said.contains(&format!("ssh-ed25519 {fingerprint} test")),
         "{said}"
@@ -377,12 +410,14 @@ fn an_agent_does_not_replace_the_passphrase() {
     assert!(added.unwrap().success());
     let done = desk
         .command("owner", "first", "out")
+        .env("TMPDIR", desk.at("tmp"))
         .env("SSH_ASKPASS", "false")
         .env("SSH_AUTH_SOCK", &socket)
         .output()
         .unwrap();
     assert!(!done.status.success());
     assert!(!desk.at("out").exists());
+    assert!(fs::read_dir(desk.at("tmp")).unwrap().next().is_none());
 }
 
 #[test]

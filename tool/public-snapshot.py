@@ -65,7 +65,7 @@ DOCUMENTS = set("""
     backend/vendor/moq-video/README.md backend/vendor/netwatch/LALIA.md
     backend/vendor/netwatch/README.md backend/vendor/noq-proto/LALIA.md bridge/README.md
     cloudflare/README.md deploy/discord/README.md deploy/discord/home/README.md deploy/dns/README.md
-    deploy/relay/README.md doc/blind-holder.md
+    deploy/forward/README.md deploy/relay/README.md doc/blind-holder.md
     doc/calendar.md doc/catalog.md doc/contract.md doc/conversation-states.md doc/desktop-apps.md
     doc/direct-courier.md doc/extensions.md doc/files.md doc/first-network.md doc/library.md
     doc/linux-playback.md doc/local-segments.md

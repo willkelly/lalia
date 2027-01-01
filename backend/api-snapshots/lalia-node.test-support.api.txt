@@ -330,6 +330,15 @@
   pub field lalia_node::voice::Shared.stream: u64
   pub field lalia_node::voice::Shared.tile: Tile
   pub field lalia_node::voice::Shared.width: u32
+  pub field lalia_node::voice::Trial.flowing: usize
+  pub field lalia_node::voice::Trial.links: usize
+  pub field lalia_node::voice::Trial.received: u64
+  pub field lalia_node::voice::Trial.server: Option<u8>
+  pub field lalia_node::voice::Trial.sound: u64
+  pub field lalia_node::voice::Trial.voice: u64
+  pub field lalia_node::voice::Trial.voice_links: usize
+  pub field lalia_node::voice::Trial.voice_server: Option<u8>
+  pub field lalia_node::voice::Trial.voices: [(usize, usize, usize); 2]
   pub field lalia_node::voice::View.mine: Option<Mine>
   pub field lalia_node::voice::View.muted: bool
   pub field lalia_node::voice::View.notice: Option<(u64, Notice)>
@@ -648,6 +657,7 @@ impl Clone for lalia_node::voice::Person
 impl Clone for lalia_node::voice::Shared
 impl Clone for lalia_node::voice::Sound
 impl Clone for lalia_node::voice::Source
+impl Clone for lalia_node::voice::Trial
 impl Clone for lalia_node::voice::View
 impl Copy for lalia_node::film::subtitles::Format
 impl Copy for lalia_node::film::subtitles::Place
@@ -767,6 +777,7 @@ impl Debug for lalia_node::voice::Person
 impl Debug for lalia_node::voice::Shared
 impl Debug for lalia_node::voice::Sound
 impl Debug for lalia_node::voice::Source
+impl Debug for lalia_node::voice::Trial
 impl Debug for lalia_node::voice::View
 impl Default for lalia_node::link_io::Route
 impl Default for lalia_node::sync::RecoveredDm
@@ -785,6 +796,7 @@ impl Default for lalia_node::sync::profile::Relays
 impl Default for lalia_node::sync::readers::ReaderWarning
 impl Default for lalia_node::sync::search::Badge
 impl Default for lalia_node::sync::search::Mentions
+impl Default for lalia_node::voice::Trial
 impl Default for lalia_node::voice::View
 impl Display for lalia_node::fido2::ProviderError
 impl Display for lalia_node::service_client::Unanswered
@@ -863,6 +875,7 @@ impl Eq for lalia_node::voice::Person
 impl Eq for lalia_node::voice::Shared
 impl Eq for lalia_node::voice::Sound
 impl Eq for lalia_node::voice::Source
+impl Eq for lalia_node::voice::Trial
 impl Eq for lalia_node::voice::View
 impl Error for lalia_node::fido2::ProviderError
 impl Error for lalia_node::sync::Ended
@@ -956,6 +969,7 @@ impl PartialEq for lalia_node::voice::Person
 impl PartialEq for lalia_node::voice::Shared
 impl PartialEq for lalia_node::voice::Sound
 impl PartialEq for lalia_node::voice::Source
+impl PartialEq for lalia_node::voice::Trial
 impl PartialEq for lalia_node::voice::View
 impl PartialOrd for lalia_node::link_io::Route
 impl PartialOrd for lalia_node::sync::Class
@@ -1030,6 +1044,7 @@ impl StructuralPartialEq for lalia_node::voice::Person
 impl StructuralPartialEq for lalia_node::voice::Shared
 impl StructuralPartialEq for lalia_node::voice::Sound
 impl StructuralPartialEq for lalia_node::voice::Source
+impl StructuralPartialEq for lalia_node::voice::Trial
 impl StructuralPartialEq for lalia_node::voice::View
 pub const lalia_node::film::MAX_READ: u32
 pub const lalia_node::link_io::ALPN: &[u8]
@@ -1144,6 +1159,7 @@ pub lalia_node::sync::Node::async fn create_dm(self: &Self, body: DmBody) -> Res
 pub lalia_node::sync::Node::async fn fetches_ended(self: &Self) -> Result<()>
 pub lalia_node::sync::Node::async fn file_room(self: &Self) -> Result<(Option<u64>, u64)>
 pub lalia_node::sync::Node::async fn files_counted(self: &Self) -> Result<Vec<(lalia_proto::files::FileId, u64, u64)>>
+pub lalia_node::sync::Node::async fn files_heard_call(self: &Self, joined: bool) -> Result<()>
 pub lalia_node::sync::Node::async fn files_in_store(self: &Self) -> Result<Vec<(lalia_proto::ids::BlobHash, u64)>>
 pub lalia_node::sync::Node::async fn files_linked(self: &Self, peer: DeviceId) -> Result<()>
 pub lalia_node::sync::Node::async fn files_loaded(self: &Self) -> Result<()>
@@ -1271,6 +1287,7 @@ pub lalia_node::sync::Node::fn folder_answers(self: &Self) -> BTreeMap<String, A
 pub lalia_node::sync::Node::fn folder_uses(self: &Self) -> std::collections::BTreeMap<(ShareKey, String), (lalia_core::FileRow, crate::sync::files::FileState)>
 pub lalia_node::sync::Node::fn folders_due(self: &Self) -> Option<u64>
 pub lalia_node::sync::Node::fn follows(self: &Self) -> Result<Vec<(Follow, String, Option<String>)>>
+pub lalia_node::sync::Node::fn forward_on_loopback(self: &Arc<Self>, servers: [(iroh::EndpointId, std::net::SocketAddr); 2], preferred: u8) -> watch::Receiver<Trial>
 pub lalia_node::sync::Node::fn found_window(self: &Self, hit: lalia_core::search::Hit, directory: &app::Directory) -> Result<app::Window>
 pub lalia_node::sync::Node::fn free_room(self: &Self) -> Option<i64>
 pub lalia_node::sync::Node::fn hold_finished_read(self: &Self) -> oneshot::Receiver<(String, oneshot::Sender<()>)>
@@ -1556,6 +1573,7 @@ pub struct lalia_node::voice::MySound
 pub struct lalia_node::voice::Near
 pub struct lalia_node::voice::Person
 pub struct lalia_node::voice::Shared
+pub struct lalia_node::voice::Trial
 pub struct lalia_node::voice::View
 pub struct lalia_node::voice::Voice
 pub trait lalia_node::LinkClock
@@ -1832,6 +1850,7 @@ pub use lalia_node::voice::Source (= hold::Source)
 pub use lalia_node::voice::Step (= lalia_proto::live::Step)
 pub use lalia_node::voice::Stream (= screen::Stream)
 pub use lalia_node::voice::Tile (= lalia_proto::live::Tile)
+pub use lalia_node::voice::Trial (= observe::Trial)
 pub use lalia_node::voice::Unheard (= lalia_proto::live::Unheard)
 pub use lalia_node::voice::Waits (= lalia_proto::live::Waits)
 pub use lalia_node::voice::Way (= lalia_proto::live::Way)

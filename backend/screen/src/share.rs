@@ -1,6 +1,7 @@
 //! My own stream, from the picker to the viewers.
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lalia_proto::live::Quality;
 use tokio::runtime::Handle;
@@ -36,6 +37,7 @@ type Viewers<K> = (Option<Quality>, BTreeMap<K, Arc<dyn Lane>>);
 /// I share a screen or a window. Dropping it closes the picker or the capture, and cuts
 /// off what is still on its way.
 pub struct Share<K> {
+    group: Arc<AtomicU64>,
     viewers: watch::Sender<Viewers<K>>,
     limited: watch::Receiver<bool>,
     sound: Option<PickedSound>,
@@ -67,9 +69,11 @@ impl<K: Ord + Clone + Send + Sync + 'static> Share<K> {
         let (out, captured) = mpsc::channel(4);
         let sound = screen.share_with_sound(wanted, out);
         let fan = Fan::new(runtime.clone(), number, stream);
+        let group = fan.group.clone();
         let (tell, limited) = watch::channel(false);
         let job = run(fan, change, demand, captured, tell, said);
         Self {
+            group,
             viewers,
             limited,
             sound,
@@ -79,6 +83,11 @@ impl<K: Ord + Clone + Send + Sync + 'static> Share<K> {
 
     pub fn picked_sound(&self) -> Option<PickedSound> {
         self.sound.clone()
+    }
+
+    /// Includes groups started before any forwarder was connected.
+    pub fn group(&self) -> u64 {
+        self.group.load(Ordering::Relaxed)
     }
 
     /// True when the relay lowers the frame rate of the active encoder.

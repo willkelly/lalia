@@ -2504,6 +2504,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_bytes",
  "strum",
@@ -3005,6 +3006,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "lalia-forward"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "dashmap",
+ "ed25519-dalek",
+ "iroh",
+ "lalia-node",
+ "lalia-proto",
+ "lalia-screen",
+ "lalia-voice",
+ "minicbor",
+ "reqwest",
+ "ring",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
 name = "lalia-highlight-desktop"
 version = "0.1.0"
 dependencies = [
@@ -3040,6 +3065,7 @@ dependencies = [
  "lalia-contract",
  "lalia-core",
  "lalia-features",
+ "lalia-forward",
  "lalia-node",
  "lalia-pictures",
  "lalia-proto",

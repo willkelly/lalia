@@ -2,6 +2,8 @@
 //! person clicked and who may be where. Checked after every step, while
 //! messages are still under way, and again when all is delivered. A run fails
 //! if a row of the state table never occurred.
+#[path = "live/forward.rs"]
+mod forwarding;
 #[path = "../../test_common.rs"]
 mod test_common;
 
@@ -2642,6 +2644,12 @@ fn a_bridge_is_in_no_voice() {
             watching: None,
             muted: false,
             film: None,
+            forward: None,
+            voices: None,
+            speaking: None,
+            ready: None,
+            via: None,
+            over: None,
         };
         let told = Told {
             here: Some(here),

@@ -97,7 +97,7 @@ async fn picked_choices_follow_the_selection_and_fail_only_their_own_number() {
         first: 10,
     };
     let (tasks, voice) = NodeTasks::launch(move |tasks| async move {
-        let voice = Voice::start(&tasks, setup);
+        let voice = Voice::start(&tasks, setup, None);
         Ok((tasks, voice))
     })
     .await
