@@ -57,6 +57,22 @@ lipo -create "$@" -output "$library"
 install_name_tool -id @rpath/liblalia_api.dylib "$library"
 codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$library"
 
+starter=$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/lalia-mac-start
+number=$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/lalia-release-number
+if [ -n "${LALIA_RELEASE:-}" ] || [ "$films" = 1 ]; then
+    mkdir -p "$(dirname "$starter")" "$(dirname "$number")"
+    lipo -create "$target/aarch64-apple-darwin/$profile/lalia-mac-start" \
+        "$target/x86_64-apple-darwin/$profile/lalia-mac-start" -output "$starter"
+    codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$starter"
+else
+    rm -f "$starter"
+fi
+if [ -n "${LALIA_RELEASE:-}" ]; then
+    printf '%s\n' "${LALIA_RELEASE%% *}" > "$number"
+else
+    rm -f "$number"
+fi
+
 # Copy the already signed universal helper unchanged before signing Lalia.
 helper=$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH/Helpers/lalia-highlight-worker
 if [ -n "${LALIA_BUILD_WORKER_SHA256:-}" ]; then

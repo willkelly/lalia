@@ -18,7 +18,7 @@ int codeOf(String reason, {bool? windows}) =>
     ? tryAgainCode
     : 1;
 
-/// The marks of the versions in the Linux and Windows downloads, which their
+/// The marks of the versions in the desktop downloads, which their
 /// starters go by. The rules are in doc/design/releases.md. A
 /// program that lies anywhere else has none, and marks nothing.
 class VersionMarks {
@@ -34,6 +34,17 @@ class VersionMarks {
       ];
 
   static VersionMarks? of(String program, Map<String, String> environment) {
+    if (Platform.isMacOS && program.endsWith('/Contents/MacOS/Lalia')) {
+      final folder = environment['LALIA_VERSIONS'];
+      if (folder == null) return null;
+      final contents = File(program).parent.parent;
+      final number = File('${contents.path}/Resources/lalia-release-number');
+      return VersionMarks._(
+        folder,
+        int.parse(number.readAsStringSync().trim()),
+        environment,
+      );
+    }
     final version = File(program).parent;
     final own = int.tryParse(version.path.split(Platform.pathSeparator).last);
     if (own == null ||
@@ -45,7 +56,11 @@ class VersionMarks {
   }
 
   final String _versions;
-  static final _program = Platform.isWindows ? 'lalia.exe' : 'start.sh';
+  static final _program = Platform.isWindows
+      ? 'lalia.exe'
+      : Platform.isMacOS
+      ? 'Lalia.app/Contents/MacOS/Lalia'
+      : 'start.sh';
   final int _own;
 
   /// The newer versions that ended badly just before this one started, and how.
@@ -131,6 +146,7 @@ class VersionMarks {
 
   VersionNotice _didNotStart(int version, [String more = '']) => VersionNotice(
     'Version $version did not start here.$more',
+    number: version,
     choice: 'Try again',
     choose: () => _done(
       () => tryAgain(version),

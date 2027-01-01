@@ -10313,8 +10313,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   UpdateView dco_decode_update_view(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return UpdateView(
       number: dco_decode_u_64(arr[0]),
       running: dco_decode_String(arr[1]),
@@ -10332,6 +10332,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       answer: dco_decode_String(arr[13]),
       lastAnswerMs: dco_decode_opt_box_autoadd_i_64(arr[14]),
       problem: dco_decode_opt_String(arr[15]),
+      restartProblem: dco_decode_opt_String(arr[16]),
     );
   }
 
@@ -15351,6 +15352,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_answer = sse_decode_String(deserializer);
     var var_lastAnswerMs = sse_decode_opt_box_autoadd_i_64(deserializer);
     var var_problem = sse_decode_opt_String(deserializer);
+    var var_restartProblem = sse_decode_opt_String(deserializer);
     return UpdateView(
       number: var_number,
       running: var_running,
@@ -15368,6 +15370,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       answer: var_answer,
       lastAnswerMs: var_lastAnswerMs,
       problem: var_problem,
+      restartProblem: var_restartProblem,
     );
   }
 
@@ -19858,6 +19861,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.answer, serializer);
     sse_encode_opt_box_autoadd_i_64(self.lastAnswerMs, serializer);
     sse_encode_opt_String(self.problem, serializer);
+    sse_encode_opt_String(self.restartProblem, serializer);
   }
 
   @protected

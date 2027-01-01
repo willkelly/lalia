@@ -422,7 +422,9 @@ class ShellState extends State<Shell> {
         closeWindow: () => closeWindow(store.core, () => _window('drain')),
       )) {
         await finishUpdate(store.core);
-        if (endOf(store.core) case final code? when _windows) {
+        if (_mac) {
+          await _window('exitCode', endOf(store.core) ?? 0);
+        } else if (endOf(store.core) case final code? when _windows) {
           await _window('exitCode', code);
         }
         leaveApp(store.core);

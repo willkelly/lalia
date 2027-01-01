@@ -314,6 +314,10 @@ Future<Updates?> _updates(FrbCore core) async {
   return openUpdates(sessionId: core.opened.sessionId, service: signInService);
 }
 
+/// The same handle that receives the signed answers from Devices.
+Future<Updates?>? updatesFor(Core core) =>
+    core is FrbCore ? core.updates : null;
+
 /// Report in order without delaying the roster or turning an update error
 /// into a network failure.
 Devices watchDevices(Core core, DevicesPort port) {
@@ -391,6 +395,17 @@ VersionNotice? noticeOfVersion(Core core) =>
 
 /// A newer version that did not start here, for the settings.
 VersionNotice? versionPutAside() => _versions?.putAsideNotice();
+
+String? get updatesOff {
+  if (!Platform.isMacOS) return null;
+  if (Platform.environment['LALIA_DRAG'] == '1') {
+    return 'Drag Lalia into Applications first.';
+  }
+  if (Platform.environment['LALIA_UPDATES_OFF'] == '1') {
+    return 'Updates are off in this run: Lalia could not read its versions.';
+  }
+  return null;
+}
 
 /// One for the whole run, because it judges once.
 final _versions = VersionMarks.of(

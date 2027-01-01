@@ -80,9 +80,20 @@ impl Desk {
     }
 
     fn command(&self, key: &str, last: &str, out: &str) -> Command {
+        let mut command = self.signer(key, last);
+        command.args([
+            "app.tar.gz",
+            "--without=windows-x64",
+            "--without=macos-universal",
+            out,
+        ]);
+        command
+    }
+
+    fn signer(&self, key: &str, last: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sign-release"));
         command
-            .args([key, last, "app.tar.gz", out])
+            .args([key, last])
             .current_dir(self.0.path())
             .env("SSH_ASKPASS", self.at("answer"))
             .env("SSH_ASKPASS_REQUIRE", "force");
@@ -95,6 +106,109 @@ impl Desk {
         assert!(!done.status.success(), "{said}");
         assert!(said.contains(&format!("NOT SIGNED: {why}")), "{said}");
         assert!(!self.at("refused").exists());
+    }
+}
+
+#[test]
+fn one_release_for_all_the_processors() {
+    let desk = Desk::new();
+    let text = desk.build(&format!("7 0.3.0 {COMMIT}"), 1);
+    desk.app(&text);
+    let pack = |system: &str, library: &str, bytes: &[u8], commit: &str| {
+        let folder = desk.at(system);
+        fs::create_dir_all(&folder).unwrap();
+        let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            Default::default(),
+        ));
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len().try_into().unwrap());
+        tar.append_data(&mut header, format!("lalia/versions/7/{library}"), bytes)
+            .unwrap();
+        let archive = tar.into_inner().unwrap().finish().unwrap();
+        let hash = hex::encode(Sha256::digest(&archive));
+        fs::write(folder.join("app.tar.gz"), archive).unwrap();
+        fs::write(folder.join("checked.txt"), format!("{hash} {commit}\n")).unwrap();
+    };
+    let mac = |second: &str| {
+        let size = u32::try_from(text.len()).unwrap();
+        let words = [
+            0xcafe_babe,
+            2,
+            0x0100_0007,
+            3,
+            48,
+            size,
+            0,
+            0x0100_000c,
+            0,
+            48 + size,
+            u32::try_from(second.len()).unwrap(),
+            0,
+        ];
+        let mut bytes: Vec<_> = words.into_iter().flat_map(u32::to_be_bytes).collect();
+        bytes.extend(text.as_bytes());
+        bytes.extend(second.as_bytes());
+        pack(
+            "mac",
+            "Lalia.app/Contents/Frameworks/liblalia_api.dylib",
+            &bytes,
+            COMMIT,
+        );
+    };
+    let run = |paths: &[&str]| {
+        desk.signer("owner", "first")
+            .args(paths)
+            .arg("out")
+            .output()
+            .unwrap()
+    };
+    let all = ["app.tar.gz", "win/app.tar.gz", "mac/app.tar.gz"];
+    let refuses = |paths: &[&str], reason: &str| {
+        let done = run(paths);
+        let message = str::from_utf8(&done.stderr).unwrap();
+        assert!(
+            !done.status.success() && message.contains(reason),
+            "{message}"
+        );
+        assert!(!desk.at("out").exists());
+    };
+    pack("win", "lalia_api.dll", text.as_bytes(), COMMIT);
+    refuses(&all[..2], "missing macos-universal");
+    refuses(&[all[0], all[0]], "repeated system");
+    refuses(&[all[0], "--without=linux-x64"], "repeated system");
+    mac(&text.replace("0.3.0", "0.3.1"));
+    refuses(&all, "apps disagree");
+    mac(&text);
+    for (other, commit) in [
+        (text.replace("keys 1", "keys 2"), COMMIT.to_string()),
+        (text.replace(COMMIT, &"a".repeat(40)), "a".repeat(40)),
+    ] {
+        pack("win", "lalia_api.dll", other.as_bytes(), &commit);
+        refuses(&all, "apps disagree");
+    }
+    pack("win", "lalia_api.dll", text.as_bytes(), COMMIT);
+    fs::remove_file(desk.at("mac/checked.txt")).unwrap();
+    refuses(&all, "private pack checked for macos-universal");
+    mac(&text);
+    let done = run(&all);
+    assert!(
+        done.status.success(),
+        "{}",
+        str::from_utf8(&done.stderr).unwrap()
+    );
+    let object = fs::read(desk.at("out/release.txt")).unwrap();
+    let release = open(&object, &Keys::read(&desk.keys(1)).unwrap()).unwrap();
+    assert_eq!(release.files.len(), 3);
+    for (system, path) in [
+        ("linux-x64", all[0]),
+        ("windows-x64", all[1]),
+        ("macos-universal", all[2]),
+    ] {
+        let platform = system.split('-').next().unwrap();
+        let bytes = fs::read(desk.at(&format!("out/lalia-{platform}-0.3.0.tar.gz"))).unwrap();
+        assert_eq!(bytes, fs::read(desk.at(path)).unwrap());
+        assert_eq!(release.files[system].sha256[..], Sha256::digest(&bytes)[..]);
     }
 }
 
@@ -129,7 +243,7 @@ fn a_finished_app_becomes_a_release_that_apps_open() {
     assert_eq!(release.version, "0.3.0");
     assert_eq!(hex::encode(release.commit), COMMIT);
     let file = &release.files["linux-x64"];
-    let uploaded = fs::read(desk.at("out").join(hex::encode(file.sha256))).unwrap();
+    let uploaded = fs::read(desk.at("out/lalia-linux-0.3.0.tar.gz")).unwrap();
     assert_eq!(uploaded, fs::read(desk.at("app.tar.gz")).unwrap());
     assert_eq!(file.sha256[..], Sha256::digest(&uploaded)[..]);
     assert_eq!(file.size, uploaded.len() as u64);
@@ -294,7 +408,7 @@ fn an_app_must_say_exactly_one_release() {
 #[test]
 fn only_the_checked_archive_is_signed() {
     let desk = Desk::new();
-    let why = "this is not the archive that tool/private-linux.py checked";
+    let why = "this is not the archive that the private pack checked";
     desk.app(&desk.build(&format!("7 0.3.0 {COMMIT}"), 1));
     let checked = fs::read_to_string(desk.at("checked.txt")).unwrap();
 

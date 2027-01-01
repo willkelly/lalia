@@ -36,6 +36,7 @@ pub struct UpdateView {
     pub answer: String,
     pub last_answer_ms: Option<i64>,
     pub problem: Option<String>,
+    pub restart_problem: Option<String>,
 }
 
 struct State {
@@ -269,14 +270,31 @@ impl Updates {
             } else {
                 state.answer.clone()
             },
-            problem: state.restart_problem.or(u.problem()).map(|why| match why {
+            restart_problem: state.restart_problem.map(|why| match why {
+                Problem::Full => "Not enough space to save the choice.".into(),
+                Problem::Permission => format!(
+                    "Lalia cannot write to {}.",
+                    self.versions.place_folder().display()
+                ),
+                Problem::Disk(reason) => format!("The disk reports an error: {reason}."),
+                Problem::Offline | Problem::Stopped | Problem::Damaged | Problem::AnotherCopy => {
+                    unreachable!()
+                }
+            }),
+            problem: u.problem().map(|why| match why {
                 Problem::Offline => "No connection. The new version is not loaded.".into(),
                 Problem::Stopped => "The download stopped. Load again.".into(),
                 Problem::Damaged => "The download was damaged. Load again.".into(),
-                Problem::Full if state.restart_problem.is_some() => {
-                    "Not enough space to save the choice.".into()
+                Problem::Full => {
+                    // The same decimal units as the app's file limit.
+                    let amount = if size >= 1_000_000_000 {
+                        let tenths = size.saturating_add(50_000_000) / 100_000_000;
+                        format!("{}.{} GB", tenths / 10, tenths % 10)
+                    } else {
+                        format!("{} MB", size.div_ceil(1_000_000))
+                    };
+                    format!("Not enough space, {amount} are needed.")
                 }
-                Problem::Full => format!("Not enough space, {size} bytes are needed."),
                 Problem::Permission => format!(
                     "Lalia cannot write to {}.",
                     self.versions.folder().display()
@@ -305,13 +323,13 @@ impl Updates {
         }
         let mut request = None;
         self.state.send_modify(|s| {
-            request = s.change(Update::load);
+            request = s.change(|u| Some((u.load()?, u.offered()?.number())));
             if request.is_some() {
                 s.restart_problem = None;
             }
         });
-        if let Some(id) = request {
-            let result = self.download(id);
+        if let Some((id, offered)) = request {
+            let result = self.download(id, offered);
             self.state
                 .send_modify(|s| s.change(|u| u.finish(id, result)));
         }
@@ -330,9 +348,9 @@ impl Updates {
         })
     }
 
-    fn download(&self, id: Request) -> Result<(), Problem> {
+    fn download(&self, id: Request, offered: u64) -> Result<(), Problem> {
         let node = self.node.upgrade().ok_or(Problem::Offline)?;
-        let (refusal, download) = self
+        let (refusal, mut download) = self
             .during(id, node.read_update(&self.service))
             .ok_or(Problem::Stopped)?
             .map_err(|_| Problem::Offline)?;
@@ -344,13 +362,27 @@ impl Updates {
             self.removed();
             return Err(Problem::Stopped);
         }
-        let Some(mut download) = download else {
-            self.no_release(true);
-            return Err(Problem::Offline);
+        let next = match &mut download {
+            Some(d) => self.check(std::mem::take(&mut d.release)),
+            None => {
+                self.no_release(true);
+                None
+            }
         };
-        let next = self
-            .check(std::mem::take(&mut download.release))
-            .ok_or(Problem::Damaged)?;
+        let (Some(download), Some(next)) = (download, next) else {
+            // The fresh read contradicted the offer. Leave its answer in
+            // Settings; there was no file to be damaged. Another window or
+            // a later read may already have supplied a different offer.
+            self.state.send_modify(|s| {
+                if s.update.loading() == Some(id) {
+                    s.change(|u| {
+                        u.cancel();
+                        u.put_aside(offered);
+                    });
+                }
+            });
+            return Ok(());
+        };
         let mut target = None;
         self.state
             .send_modify(|s| target = s.change(|u| u.fresh(id, next)));
@@ -417,19 +449,21 @@ impl Updates {
         if let Some(n) = choose {
             const FAILED: &str = "Lalia could not restart. Close this window and open Lalia again.";
             self.versions.choose(n).map_err(|_| FAILED.to_owned())?;
-            std::process::Command::new(self.versions.starter())
-                .spawn()
-                .map_err(|_| FAILED.to_owned())?;
+            self.versions.restart().map_err(|_| FAILED.to_owned())?;
         }
         Ok(())
     }
 }
 
 fn disk_problem(error: io::Error) -> Problem {
-    match error.kind() {
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => Problem::Permission,
-        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Problem::Full,
-        kind => Problem::Disk(kind),
+    use io::ErrorKind::{PermissionDenied, QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    let kind = error.kind();
+    if matches!(kind, PermissionDenied | ReadOnlyFilesystem) {
+        Problem::Permission
+    } else if matches!(kind, StorageFull | QuotaExceeded) {
+        Problem::Full
+    } else {
+        Problem::Disk(kind)
     }
 }
 

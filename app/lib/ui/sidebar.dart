@@ -18,6 +18,7 @@ import 'pane.dart' show DragLabel, Glyph, iconScale, lineScale, touchTargets;
 import 'person_row.dart';
 import 'store.dart';
 import 'theme.dart';
+import 'updates.dart';
 import 'voice.dart';
 
 export 'person_row.dart' show Dot;
@@ -267,6 +268,7 @@ class Sidebar extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        const UpdateLine(),
                         for (final (i, group) in groups.indexed) ...[
                           if (i > 0)
                             const Divider(height: 17, indent: 8, endIndent: 8),

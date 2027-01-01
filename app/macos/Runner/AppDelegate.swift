@@ -32,6 +32,7 @@ class AppDelegate: FlutterAppDelegate {
     let ends = [OSType(kAEReallyLogOut), OSType(kAERestart), OSType(kAEShutDown)]
     // What counts is on the disk by then.
     if let reason, ends.contains(reason) {
+      AppVersions.end(0)
       // Logout skips the Dart close request. Never wait for the centre.
       (mainFlutterWindow as? MainFlutterWindow)?.withdrawNotifications()
       #if LALIA_MAC_VOICE

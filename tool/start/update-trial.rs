@@ -184,10 +184,11 @@ fn main() {
     fs::create_dir(&chosen).unwrap();
     assert!(!updates.restart());
     let blocked = view(0);
-    assert!(!blocked.closing && blocked.problem.is_some() && blocked.ready.is_some());
+    assert!(!blocked.closing && blocked.restart_problem.is_some() && blocked.ready.is_some());
+    assert!(blocked.problem.is_none());
     fs::remove_dir(&chosen).unwrap();
     assert!(updates.restart());
-    assert!(!chosen.exists() && view(0).problem.is_none());
+    assert!(!chosen.exists() && view(0).restart_problem.is_none());
     fs::create_dir(&chosen).unwrap();
     assert!(
         updates
@@ -196,6 +197,13 @@ fn main() {
             .starts_with("Lalia could not restart.")
     );
     fs::remove_dir(chosen).unwrap();
+    // A fresh read without a valid release withdraws the offer. No file
+    // was requested, so do not claim the download was damaged.
+    other.load();
+    let withdrawn = runtime.block_on(other.next(0)).unwrap();
+    assert!(!withdrawn.loading && withdrawn.offered.is_none() && withdrawn.problem.is_none());
+    assert_eq!(withdrawn.answer, "The newest version cannot be checked.");
+    other.answer(signed.clone());
     // A second window with an outstanding offer learns of removal on Load.
     // A later good answer cannot revive that offer.
     other.load();

@@ -21,6 +21,7 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
   }
 
   override func awakeFromNib() {
+    AppVersions.start()
     let flutterViewController = FlutterViewController()
     // As large as on the other systems, or as the space beside menu and Dock.
     var windowFrame = self.frame
@@ -53,6 +54,9 @@ class MainFlutterWindow: NSWindow, NSWindowDelegate {
       binaryMessenger: flutterViewController.engine.binaryMessenger)
     channel.setMethodCallHandler { [weak self] call, result in
       switch call.method {
+      case "exitCode":
+        if let code = call.arguments as? Int { AppVersions.end(code) }
+        result(nil)
       case "mentions":
         guard let count = call.arguments as? Int, count >= 0 else {
           result(FlutterError(code: "invalid", message: nil, details: nil))

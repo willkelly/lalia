@@ -84,7 +84,8 @@ def trial(home, signer, marks, broken):
     answer = work / "answer"
     answer.write_text("#!/bin/sh\necho trial\n")
     answer.chmod(0o700)
-    run(signer, home / "key", "first", archive, work / "signed", cwd=work,
+    run(signer, home / "key", "first", archive, "--without=macos-universal",
+        "--without=windows-x64", work / "signed", cwd=work,
         env=os.environ | {"SSH_ASKPASS": str(answer), "SSH_ASKPASS_REQUIRE": "force"})
     release = (work / "signed/release.txt").read_bytes()
     (work / "release.txt").write_bytes(release)
@@ -104,11 +105,12 @@ def trial(home, signer, marks, broken):
             requests.append("read")
             self.send_response(200)
             self.end_headers()
-            if len(requests) == 13:
+            if len(requests) == 14:
                 self.wfile.write(b'{"refused":"device_removed"}')
                 return
             self.wfile.write(json.dumps({"roster": encode((work / "roster").read_bytes()),
-                                        "pass": f"trial-{len(requests)}", "release": encode(release)}).encode())
+                                         "pass": f"trial-{len(requests)}",
+                                         "release": encode(b"bad" if len(requests) == 13 else release)}).encode())
 
         def do_GET(self):
             assert self.path == f"/download/{sha}/update"
@@ -143,7 +145,7 @@ def trial(home, signer, marks, broken):
             server.shutdown()
             thread.join()
     print(output)
-    assert requests == ["read", "get"] * 6 + ["read"]
+    assert requests == ["read", "get"] * 6 + ["read", "read"]
     log = (work / "app.log").read_text()
     assert "updates bad signature" in log and "updates failed here" in log
     assert "trial-" not in log and sha not in log and "/download/" not in log

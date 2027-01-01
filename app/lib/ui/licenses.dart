@@ -9,7 +9,7 @@ import 'theme.dart';
 
 // Checked against pubspec.yaml in licenses_test.dart. Flutter sets the
 // native versions from there but does not expose them to Dart.
-const _version = '0.0.4';
+const appVersion = '0.0.4';
 const _build = String.fromEnvironment('LALIA_BUILD');
 const _source =
     'https://github.com/willkelly/lalia${_build == '' ? '' : '/tree/$_build'}';
@@ -61,7 +61,7 @@ class AppVersion extends StatelessWidget {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      const SelectableText('Lalia $_version'),
+      const SelectableText('Lalia $appVersion'),
       if (_build.isNotEmpty)
         SelectableText(
           'built from $_build',

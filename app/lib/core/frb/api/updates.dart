@@ -6,7 +6,7 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `busy`, `change`, `check`, `download`, `during`, `idle`, `media_changed`, `view`
+// These functions are ignored because they are not marked as `pub`: `busy`, `change`, `check`, `disk_problem`, `download`, `during`, `idle`, `media_changed`, `view`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Source`, `State`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `read`
 
@@ -68,6 +68,7 @@ class UpdateView {
   final String answer;
   final PlatformInt64? lastAnswerMs;
   final String? problem;
+  final String? restartProblem;
 
   const UpdateView({
     required this.number,
@@ -86,6 +87,7 @@ class UpdateView {
     required this.answer,
     this.lastAnswerMs,
     this.problem,
+    this.restartProblem,
   });
 
   @override
@@ -105,7 +107,8 @@ class UpdateView {
       closing.hashCode ^
       answer.hashCode ^
       lastAnswerMs.hashCode ^
-      problem.hashCode;
+      problem.hashCode ^
+      restartProblem.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -127,5 +130,6 @@ class UpdateView {
           closing == other.closing &&
           answer == other.answer &&
           lastAnswerMs == other.lastAnswerMs &&
-          problem == other.problem;
+          problem == other.problem &&
+          restartProblem == other.restartProblem;
 }

@@ -52,7 +52,7 @@ import 'sidebar.dart'
         two;
 import 'store.dart';
 import 'theme.dart';
-import 'version_setting.dart';
+import 'updates.dart';
 import 'windows_notifications.dart';
 
 /// Draws the model's current dialog over the window.  Dialogs are state,
@@ -523,7 +523,6 @@ class _Settings extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const VersionSetting(),
           if (store.extensionsAvailable)
             page(
               'extensions-settings',
@@ -696,6 +695,7 @@ class _Settings extends StatelessWidget {
           const Divider(),
           const Center(child: AppVersion()),
           const LicensesButton(),
+          UpdateSettings(time: store.calendarTime),
         ],
       ),
     );

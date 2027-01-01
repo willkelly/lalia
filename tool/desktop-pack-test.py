@@ -10,11 +10,13 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 path = Path(__file__).with_name("desktop-pack.py")
 sys.dont_write_bytecode = True
@@ -674,6 +676,47 @@ class WindowsDownload(unittest.TestCase):
 
 
 class Archive(unittest.TestCase):
+    @unittest.skipUnless((ROOT / "tool/private-macos.py").is_file(), "only in the private checkout")
+    def test_update_keeps_the_signed_mac_bundle_and_internal_links(self):
+        mac = importlib.import_module("private-macos")
+        keys, commit = b"synthetic public list\n", "c" * 40
+        library = f"lalia release build 4 0.0.4 {commit}\n".encode() + keys + b"end of release build\n"
+        mac.release(library, "4", "0.0.4", commit, keys)
+        self.assertIn("Drag Lalia onto Applications", mac.readme("0.0.4"))
+        def universal(a, b, offset):
+            return (struct.pack(">12I", 0xcafebabe, 2, 0x01000007, 0, 48, len(a), 0,
+                                0x0100000c, 0, offset, len(b), 0) + a + b)
+        self.assertEqual(list(mac.slices(universal(library, b"other", 48 + len(library)))), [library, b"other"])
+        with self.assertRaisesRegex(ValueError, "offsets"):
+            list(mac.slices(universal(library, library, 48)))
+        for wrong in (library * 2, library + b"LALIA-UPDATE-TRIAL", library.replace(b"0.0.4", b"0.0.5")):
+            with self.assertRaises(ValueError):
+                mac.release(wrong, "4", "0.0.4", commit, keys)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            app = root / "Lalia.app"
+            helper = app / mac.HELPER
+            helper.parent.mkdir(parents=True)
+            helper.write_bytes(b"synthetic")
+            helper.chmod(0o755)
+            (app / "Contents/start").symlink_to("Helpers/lalia-mac-start")
+            with zipfile.ZipFile(root / "app.zip", "x") as archive:
+                link = zipfile.ZipInfo("Lalia.app/Contents/start")
+                link.external_attr = 0o120777 << 16
+                archive.writestr(link, "Helpers/lalia-mac-start")
+                archive.write(helper, "Lalia.app/" + mac.HELPER)
+            mac.unzip(root / "app.zip", root / "unpacked")
+            self.assertEqual(mac.contents(root / "unpacked/Lalia.app"), mac.contents(app))
+            copy = mac.archive(app, "4", root / "test.tar.gz", root / "check")
+            self.assertEqual(mac.contents(copy), mac.contents(app))
+            (copy / mac.HELPER).chmod(0o644)
+            self.assertNotEqual(mac.contents(copy), mac.contents(app))
+            (copy / "outside").symlink_to(root)
+            with self.assertRaisesRegex(ValueError, "leaves the app"):
+                mac.contents(copy)
+            with self.assertRaisesRegex(ValueError, "fingerprint"):
+                mac.sign(app, "-", root)
+
     @unittest.skipUnless((ROOT / "tool/private-windows.py").is_file(), "only in the private checkout")
     def test_the_windows_starter_is_independent_and_both_archives_hold_the_same_app(self):
         private = importlib.import_module("private-windows")
@@ -716,7 +759,7 @@ class Archive(unittest.TestCase):
             with tarfile.open(update, "w:gz") as archive:
                 archive.add(version / "lalia.exe", "lalia/versions/4/lalia.exe")
             with self.assertRaisesRegex(ValueError, "Incomplete Windows update"):
-                private.compare(out / "lalia-windows-0.0.4.zip", update, app, "4")
+                private.compare(out / "Lalia-Windows-0.0.4.zip", update, app, "4")
 
     def test_the_release_matches_both_parts_of_the_app_version(self):
         pubspec = "name: lalia\nversion: 0.3.0+7\n"

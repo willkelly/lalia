@@ -10805,6 +10805,7 @@ impl SseDecode for crate::api::updates::UpdateView {
         let mut var_answer = <String>::sse_decode(deserializer);
         let mut var_lastAnswerMs = <Option<i64>>::sse_decode(deserializer);
         let mut var_problem = <Option<String>>::sse_decode(deserializer);
+        let mut var_restartProblem = <Option<String>>::sse_decode(deserializer);
         return crate::api::updates::UpdateView {
             number: var_number,
             running: var_running,
@@ -10822,6 +10823,7 @@ impl SseDecode for crate::api::updates::UpdateView {
             answer: var_answer,
             last_answer_ms: var_lastAnswerMs,
             problem: var_problem,
+            restart_problem: var_restartProblem,
         };
     }
 }
@@ -14857,6 +14859,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::updates::UpdateView {
             self.answer.into_into_dart().into_dart(),
             self.last_answer_ms.into_into_dart().into_dart(),
             self.problem.into_into_dart().into_dart(),
+            self.restart_problem.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -18771,6 +18774,7 @@ impl SseEncode for crate::api::updates::UpdateView {
         <String>::sse_encode(self.answer, serializer);
         <Option<i64>>::sse_encode(self.last_answer_ms, serializer);
         <Option<String>>::sse_encode(self.problem, serializer);
+        <Option<String>>::sse_encode(self.restart_problem, serializer);
     }
 }
 

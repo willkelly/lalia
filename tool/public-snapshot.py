@@ -52,6 +52,8 @@ LEFT_OUT = {
     "tool/private-fonts.": "only for the private build",
     "tool/private-linux.py": "only for the private build",
     "tool/private-windows.py": "only for the private build",
+    "tool/private-macos.py": "only for the private build",
+    "tool/start/macos-image/": "only for the private disk image",
 }
 # Everything in doc/ and every Markdown file is refused until somebody has read it for the public and adds
 # it here. A private note looks like any other text, so no pattern finds it.

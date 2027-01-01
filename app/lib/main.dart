@@ -24,6 +24,7 @@ import 'ui/player_channel.dart';
 import 'ui/private_fonts.dart';
 import 'ui/sign_in_screen.dart';
 import 'ui/store.dart';
+import 'ui/updates.dart';
 import 'ui/theme.dart';
 
 /// A fresh prefix for this run's message and operation ids.
@@ -249,7 +250,12 @@ class _LaliaStartState extends State<LaliaStart> {
       return DevicesScope(
         devices: _devices,
         signIn: _signInAgain,
-        child: LaliaApp(store: store, around: _around),
+        child: UpdateWindow(
+          key: ObjectKey(store),
+          handle: updatesFor(store.core),
+          restart: () => restartForUpdate(store.core),
+          child: LaliaApp(store: store, around: _around),
+        ),
       );
     }
     if (_signIn case final signIn?) {

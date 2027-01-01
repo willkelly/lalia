@@ -198,6 +198,8 @@ pub lalia_release::Versions::fn load_offer(self: &Self, offer: &Offer, source: i
 pub lalia_release::Versions::fn mark_opened(self: &Self) -> io::Result<()>
 pub lalia_release::Versions::fn number(self: &Self) -> u64
 pub lalia_release::Versions::fn of(program: &Path) -> Option<Self>
+pub lalia_release::Versions::fn place_folder(self: &Self) -> &Path
+pub lalia_release::Versions::fn restart(self: &Self) -> io::Result<()>
 pub lalia_release::Versions::fn starter(self: &Self) -> PathBuf
 pub lalia_release::Versions::fn tidy(self: &Self) -> io::Result<fs::File>
 pub lalia_release::Versions::fn try_choice(self: &Self, number: u64) -> io::Result<()>

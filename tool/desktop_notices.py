@@ -136,6 +136,7 @@ PARTS = {
     r"lalia-share": ("The program that shares a screen, with Rust libraries and headers of PipeWire below.",
                      [LALIA, RUST, "Library pipewire-0.3.65"]),
     r"lalia-share\.exe": ("The program that shares a screen, with the Rust libraries below.", [LALIA, RUST]),
+    r"lalia-mac-start": ("The macOS starter of Lalia, with the Rust standard library.", [LALIA, RUST]),
     r"lalia-highlight-worker(?:\.exe)?": ("The extension worker, with Wasmtime and the Rust libraries below.",
                                          [LALIA, RUST]),
     **{pattern: ("GStreamer: " + ", with ".join(names), [f"Library {name}" for name in names])

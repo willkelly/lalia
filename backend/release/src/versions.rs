@@ -10,8 +10,6 @@ use crate::{Built, Manifest};
 
 const PROGRAM: &str = if cfg!(windows) {
     "lalia.exe"
-} else if cfg!(target_os = "macos") {
-    "Lalia.app/Contents/MacOS/Lalia"
 } else {
     "start.sh"
 };
@@ -24,6 +22,35 @@ pub struct Versions {
     folder: PathBuf,
     /// The running one.
     own: u64,
+    mac: Option<Mac>,
+}
+
+#[derive(Clone, Debug)]
+struct Mac {
+    place: PathBuf,
+    running: PathBuf,
+}
+
+fn bundle_number(bundle: &Path) -> Option<u64> {
+    fs::read_to_string(bundle.join("Contents/Resources/lalia-release-number"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+impl Mac {
+    /// The place may be read-only even when Application Support is writable.
+    /// Use disposable siblings. Never move the installed program as a probe.
+    fn probe(&self) -> io::Result<()> {
+        let parent = self.place.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let a = parent.join(format!(".lalia-{}-a", std::process::id()));
+        let b = parent.join(format!(".lalia-{}-b", std::process::id()));
+        fs::create_dir(&a)?;
+        let result = fs::create_dir(&b).and_then(|()| fs::remove_dir(&b));
+        fs::remove_dir(a)?;
+        result
+    }
 }
 
 /// Why a version was not loaded. Nothing of it is left, and loading again is safe.
@@ -48,23 +75,58 @@ impl From<io::Error> for Failed {
 impl Versions {
     /// Where the running `program` lies, if that is in a download with a starter.
     pub fn of(program: &Path) -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        if program.ends_with("Contents/MacOS/Lalia") {
+            let running = program.ancestors().nth(3)?.to_owned();
+            let own = bundle_number(&running)?;
+            let folder = PathBuf::from(std::env::var_os("LALIA_VERSIONS")?);
+            let place = PathBuf::from(std::env::var_os("LALIA_PLACE")?);
+            return Some(Self {
+                folder,
+                own,
+                mac: Some(Mac { place, running }),
+            });
+        }
         let version = program.parent()?;
         let folder = version.parent()?;
         let own = number(version)?;
         (folder.file_name()? == "versions" && version.join(PROGRAM).is_file()).then(|| Self {
             folder: folder.to_owned(),
             own,
+            mac: None,
         })
     }
 
     /// The program that every start goes through.
     pub fn starter(&self) -> PathBuf {
+        if let Some(mac) = &self.mac {
+            return mac.running.join("Contents/Helpers/lalia-mac-start");
+        }
         self.folder
             .with_file_name(if cfg!(windows) { "lalia.exe" } else { "lalia" })
     }
 
+    pub fn restart(&self) -> io::Result<()> {
+        let mut command = std::process::Command::new(self.starter());
+        if let Some(mac) = &self.mac {
+            command.arg(std::process::id().to_string()).arg(&mac.place);
+        }
+        command.spawn()?;
+        Ok(())
+    }
+
+    fn program(&self) -> &'static str {
+        if self.mac.is_some() {
+            "Lalia.app/Contents/MacOS/Lalia"
+        } else {
+            PROGRAM
+        }
+    }
+
     pub fn is_ready(&self, version: u64) -> bool {
-        self.at(version, "").join(PROGRAM).is_file()
+        let path = self.at(version, "");
+        path.join(self.program()).is_file()
+            && (self.mac.is_none() || bundle_number(&path.join("Lalia.app")) == Some(version))
     }
 
     pub fn number(&self) -> u64 {
@@ -73,6 +135,13 @@ impl Versions {
 
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    pub fn place_folder(&self) -> &Path {
+        self.mac
+            .as_ref()
+            .and_then(|mac| mac.place.parent())
+            .unwrap_or(&self.folder)
     }
 
     pub fn failed(&self, number: u64) -> bool {
@@ -128,6 +197,9 @@ impl Versions {
     /// The starter ignores this name, even if the process dies here.
     pub fn try_choice(&self, number: u64) -> io::Result<()> {
         let chosen = self.choice(number)?;
+        if let Some(mac) = &self.mac {
+            mac.probe()?;
+        }
         if chosen.try_exists()? {
             fs::File::options().write(true).open(chosen)?;
         }
@@ -229,9 +301,24 @@ impl Versions {
                 version,
                 &app,
                 &wanted,
-                PROGRAM,
-                cfg!(target_os = "macos"),
+                self.program(),
+                self.mac.is_some(),
             )?;
+            #[cfg(target_os = "macos")]
+            if self.mac.is_some() {
+                let bundle = app.join("Lalia.app");
+                if bundle_number(&bundle) != Some(version)
+                    || !bundle.join("Contents/Helpers/lalia-mac-start").is_file()
+                    || !std::process::Command::new("/usr/bin/codesign")
+                        .args(["--verify", "--deep", "--strict", "--all-architectures"])
+                        .arg(bundle)
+                        .output()?
+                        .status
+                        .success()
+                {
+                    return Err(Failed::Damaged);
+                }
+            }
             if let Some(bytes) = receipt {
                 fs::File::create_new(app.join(RECEIPT))?.write_all(bytes)?;
             }
@@ -271,7 +358,10 @@ impl Versions {
     ///
     /// The answer holds this version for the running app. Keep it until the end.
     pub fn tidy(&self) -> io::Result<fs::File> {
-        let own = lock_file(&self.at(self.own, ""))?;
+        let own = match &self.mac {
+            Some(mac) => lock_file(&mac.running)?,
+            None => lock_file(&self.at(self.own, ""))?,
+        };
         own.lock_shared()?;
         let opened = self.at(self.own, ".opened").exists();
         for entry in fs::read_dir(&self.folder)? {
@@ -287,7 +377,10 @@ impl Versions {
             if version.is_none() || !entry.file_type()?.is_dir() {
                 continue;
             }
-            let older = opened && version.is_some_and(|version| version < self.own);
+            let bundle = path.join("Lalia.app");
+            let mac = !part && self.mac.is_some();
+            let actual = if mac { bundle_number(&bundle) } else { version };
+            let older = opened && actual.is_some_and(|n| n < self.own);
             if !part && !older {
                 continue;
             }
@@ -299,9 +392,22 @@ impl Versions {
             if lock.try_lock().is_err() {
                 continue;
             }
+            let _bundle = if mac {
+                // The helper locks the numbered folder and the runner locks
+                // its bundle. A swap can change which version lives here.
+                let file = lock_file(&bundle)?;
+                if file.try_lock().is_err() || bundle_number(&bundle) != actual {
+                    continue;
+                }
+                Some(file)
+            } else {
+                None
+            };
             fs::remove_dir_all(&path)?;
-            if let (false, Some(version)) = (part, version) {
-                for mark in [".opened", ".chosen", ".failed"] {
+            if let (false, Some(version)) = (part, version)
+                && version < self.own
+            {
+                for mark in [".opened", ".chosen", ".failed", ".ended"] {
                     match fs::remove_file(self.at(version, mark)) {
                         Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
                         _ => {}
@@ -516,4 +622,41 @@ pub(super) fn windows_name(name: &str) -> bool {
             stem.strip_prefix(prefix)
                 .is_some_and(|s| s.chars().count() == 1 && "0123456789¹²³".contains(s))
         })
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_exchange_leaves_the_older_bundle_under_the_new_number() {
+        let root = tempfile::tempdir().unwrap();
+        let place = root.path().join("Lalia.app");
+        let folder = root.path().join("lalia-versions");
+        let old = folder.join("5/Lalia.app");
+        for (path, n) in [(&place, "5"), (&old, "4")] {
+            fs::create_dir_all(path.join("Contents/Resources")).unwrap();
+            fs::write(path.join("Contents/Resources/lalia-release-number"), n).unwrap();
+        }
+        let mac = Mac {
+            place: place.clone(),
+            running: place,
+        };
+        mac.probe().unwrap();
+        let versions = Versions {
+            folder,
+            own: 5,
+            mac: Some(mac),
+        };
+        let held = lock_file(&old).unwrap();
+        held.lock_shared().unwrap();
+        versions.mark_opened().unwrap();
+        versions.tidy().unwrap();
+        assert!(old.exists());
+        drop(held);
+        versions.tidy().unwrap();
+        assert!(!old.exists());
+        assert!(versions.at(5, ".opened").exists());
+    }
 }

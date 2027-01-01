@@ -608,6 +608,7 @@
   pub field lalia_api::api::updates::UpdateView.ready: Option<String>
   pub field lalia_api::api::updates::UpdateView.received: u64
   pub field lalia_api::api::updates::UpdateView.removed: bool
+  pub field lalia_api::api::updates::UpdateView.restart_problem: Option<String>
   pub field lalia_api::api::updates::UpdateView.running: String
   pub field lalia_api::api::updates::UpdateView.size: u64
   pub field lalia_api::api::voice::FilmIdDto.feature: super::FeatureDto

@@ -708,6 +708,12 @@ def pack(edition, out, sdk=ROOT / "target/libs/player"):
                     ignore=windows_build_files if system == "windows" else None)
     check_fonts(app)
     if system == "macos":
+        if number != "0":
+            starter = app / "Contents/Helpers/lalia-mac-start"
+            if (not starter.is_file() or starter.is_symlink() or not os.access(starter, os.X_OK)
+                    or (app / "Contents/Resources/lalia-release-number").read_text() != number + "\n"
+                    or number != app_version((ROOT / "app/pubspec.yaml").read_text("utf-8"))[1]):
+                refuse("missing macOS starter or wrong release number")
         subprocess.run(["lipo", "-create", "-output", tools / "lalia-profile", *(
             TARGET / f"{arch}-apple-darwin/release/lalia-profile" for arch in ("aarch64", "x86_64"))], check=True)
     else:

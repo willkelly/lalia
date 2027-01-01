@@ -152,6 +152,7 @@ jobs:
           targets=
           if [ "${{ matrix.system }}" = macos ]; then
             targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
+            cargo build --release --locked -p lalia-start --bin lalia-mac-start $targets
           fi
           cargo build --release --locked -p lalia-api --lib --bins $FEATURES,installed-extensions $targets
           python3 tool/desktop-pack.py --pair-worker
@@ -523,6 +524,8 @@ jobs:
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           targets="--target aarch64-apple-darwin --target x86_64-apple-darwin"
+          cargo build --release --locked -p lalia-start --bin lalia-mac-start $targets
+          cargo test --release --locked -p lalia-start --bin lalia-mac-start
           cargo build --release --locked -p lalia-api --lib --bins $FEATURES,mac-films,installed-extensions $targets
           python3 tool/desktop-pack.py --pair-worker
           cargo build --release --locked -p lalia-voice --lib --features opus,strong $targets
@@ -534,7 +537,7 @@ jobs:
           echo "native parts built new for key ${{ steps.native.outputs.key }}"
           tar cf "$RUNNER_TEMP/native.tar" \
             target/release/lalia-highlight-worker{,.sha256} \
-            target/{aarch64,x86_64}-apple-darwin/release/{liblalia_api.dylib,lalia-profile} \
+            target/{aarch64,x86_64}-apple-darwin/release/{liblalia_api.dylib,lalia-profile,lalia-mac-start} \
             target/liblalia_voice.a target/libs/{voice,noise} \
             target/libs/player/{include,lib,rubberband,licenses,share/licenses,renderer,subtitle-licenses}
           tar tf "$RUNNER_TEMP/native.tar" > "$RUNNER_TEMP/files"
@@ -565,6 +568,8 @@ jobs:
           bash ../tool/parts/film-clock.sh
       - name: Pack and inspect the Mac trial
         run: python3 tool/desktop-pack.py macos-media out
+      - name: Try the packed helper with two disposable background apps
+        run: python3 -B tool/start/macos-test.py out/lalia-macos-media.zip
       - name: Identify the app and the signed check programs tested here
         id: digests
         run: |
