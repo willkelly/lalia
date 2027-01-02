@@ -1,9 +1,7 @@
 import 'dart:async';
 import 'dart:math';
-import 'dart:ui' show AppExitType;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show ServicesBinding;
 
 import 'core/core.dart';
 import 'core/devices.dart';
@@ -41,9 +39,7 @@ Future<void> main() async {
   await loadPrivateFonts();
   registerFontLicenses();
   answerKeyFence();
-  onTerminate(
-    () => ServicesBinding.instance.exitApplication(AppExitType.cancelable),
-  );
+  onTerminate(askToClose);
   final core = await openCore(onDraining: () => runApp(waitingScreen()));
   runApp(await firstScreen(core));
 }

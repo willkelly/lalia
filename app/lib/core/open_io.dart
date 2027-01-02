@@ -343,18 +343,26 @@ Devices watchDevices(Core core, DevicesPort port) {
   );
 }
 
-/// The ordinary exit can be refused. Only finishUpdate, after saving, commits
-/// this choice. Always forget a click that did not get that far.
-Future<void> restartForUpdate(Core core) async {
-  if (core is! FrbCore) return;
+/// Asks the engine for the ordinary close, which asks Lalia.
+Future<void> askToClose() =>
+    ServicesBinding.instance.exitApplication(AppExitType.cancelable);
+
+/// The ordinary exit can be refused. Only what Lalia itself answers to it
+/// counts, see [finishUpdate]: the engine of Windows says "cancel" here at
+/// once, before it has asked.
+Future<void> restartForUpdate(
+  Core core, {
+  Future<void> Function() askToClose = askToClose,
+}) async {
+  if (core is! Updating) return;
   final handle = await core.updates;
   if (handle == null || !await handle.restart()) return;
   core.restarting = handle;
   try {
-    await ServicesBinding.instance.exitApplication(AppExitType.cancelable);
-  } finally {
-    core.restarting = null;
-    await handle.closed(accepted: false);
+    await askToClose();
+  } on Object {
+    await finishUpdate(core, leaving: false);
+    rethrow;
   }
 }
 
@@ -364,13 +372,16 @@ void updateMedia(Core core, bool busy) {
   }
 }
 
-Future<void> finishUpdate(Core core) async {
-  if (core is FrbCore && core.restarting != null) {
-    try {
-      await core.restarting!.closed(accepted: !terminating);
-    } on String catch (reason) {
-      throw CoreFailure(reason);
-    }
+/// Every answer to an exit ends the click on "Restart now": [leaving], after
+/// everything is saved, commits its choice, and a refusal forgets it.
+Future<void> finishUpdate(Core core, {required bool leaving}) async {
+  if (core is! Updating) return;
+  final handle = core.restarting;
+  core.restarting = null;
+  try {
+    await handle?.closed(accepted: leaving && !terminating);
+  } on String catch (reason) {
+    throw CoreFailure(reason);
   }
 }
 

@@ -784,7 +784,7 @@ jobs:
 
   windows-flutter-tests:
     name: Flutter app tests on Windows x64
-    if: inputs.windows_screens != '' || (inputs.windows_voice && !inputs.macos_media)
+    if: inputs.windows_screens != '' || (inputs.windows_voice && !inputs.macos_media && inputs.release == '')
     runs-on: windows-2025
     timeout-minutes: 120
     env:

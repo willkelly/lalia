@@ -1206,11 +1206,20 @@ class _FrameWaiter {
   final Completer<void> completer = Completer<void>();
 }
 
+/// A core whose app can load a new version of itself.
+abstract interface class Updating implements Core {
+  Future<Updates?>? get updates;
+
+  /// "Restart now" was clicked, and nobody has answered the exit yet.
+  Updates? restarting;
+}
+
 /// Non-visual Doc 2 `Core` adapter speaking in-process `flutter_rust_bridge` to
 /// `lalia-api` / `lalia-node` by reading one frame after the other
 /// without touching any widget in `app/lib/ui/`.
 class FrbCore
     implements
+        Updating,
         DraftStore,
         ExtensionHost,
         PictureStore,
@@ -1617,7 +1626,9 @@ class FrbCore
   /// Where files go that the person asks for. Null is their Downloads.
   final String? downloads;
   final SessionOpenDto opened;
+  @override
   Future<Updates?>? updates;
+  @override
   Updates? restarting;
   @override
   late final extensionWindow = ExtensionWindow(opened.sessionId);

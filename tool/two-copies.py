@@ -920,7 +920,7 @@ def main():
             text = copy.log()
             if any(words in text for words in (*WRITTEN, *names, "Anna", "Ben", str(anna), str(ben))):
                 raise SystemExit(f"FAILED: the log of {copy.name} holds a text, a name or a path")
-            if broken := [line for line in text.splitlines() if not re.match(r"\d{13} (app|rust) ", line)]:
+            if broken := [line for line in text.splitlines() if not re.match(r"\d{13} (app|rust|updates) ", line)]:
                 raise SystemExit(f"FAILED: the log of {copy.name} has a damaged line: {broken[0]!r}")
         (args.out / "result.json").write_text(json.dumps({"texts": pair[0].texts(), "result": "GREEN"}))
         print("GREEN: two copies exchanged messages and files, and both kept the messages over a restart")

@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:math';
-import 'dart:ui' show AppExitResponse, AppExitType;
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
@@ -14,7 +14,8 @@ import 'package:flutter/services.dart';
 import '../core/core.dart' show CoreFailure, DiskIoFailure;
 import '../core/line_core.dart' show HistoryRecovery, RecoveryStatus;
 import '../core/network_pairing.dart' show FriendProfile;
-import '../core/open_io.dart' show closeWindow, endOf, finishUpdate, leaveApp;
+import '../core/open_io.dart'
+    show askToClose, closeWindow, endOf, finishUpdate, leaveApp;
 import '../core/voice.dart' show VoiceCore;
 import '../core/protocol.dart'
     show
@@ -414,6 +415,14 @@ class ShellState extends State<Shell> {
   }
 
   Future<AppExitResponse> _requestExit() async {
+    final answer = await _answerExit();
+    if (answer == AppExitResponse.cancel) {
+      await finishUpdate(store.core, leaving: false);
+    }
+    return answer;
+  }
+
+  Future<AppExitResponse> _answerExit() async {
     if (_switching && _closeError == null) return AppExitResponse.cancel;
     final wasClosing = _closing;
     if (!wasClosing) _stopInput();
@@ -421,7 +430,7 @@ class ShellState extends State<Shell> {
       if (await store.requestExit(
         closeWindow: () => closeWindow(store.core, () => _window('drain')),
       )) {
-        await finishUpdate(store.core);
+        await finishUpdate(store.core, leaving: true);
         if (_mac) {
           await _window('exitCode', endOf(store.core) ?? 0);
         } else if (endOf(store.core) case final code? when _windows) {
@@ -1769,11 +1778,7 @@ class ShellState extends State<Shell> {
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         Text(reason, style: TextStyle(color: Look.of(context).amber)),
-        TextButton(
-          onPressed: () =>
-              ServicesBinding.instance.exitApplication(AppExitType.cancelable),
-          child: const Text('Close'),
-        ),
+        TextButton(onPressed: askToClose, child: const Text('Close')),
       ],
     ),
   );

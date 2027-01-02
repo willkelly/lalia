@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/app_log.dart';
 import 'package:lalia/core/core.dart' show CoreFailure;
+import 'package:lalia/core/frb/api/updates.dart';
+import 'package:lalia/core/frb_core.dart' show Updating;
+import 'package:lalia/core/open_io.dart' show restartForUpdate;
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/store.dart';
 
@@ -19,6 +23,41 @@ class _Unsaved extends Staged {
 class _Broken extends Staged {
   @override
   Future<void> close() async => throw StateError('"exit" is broken');
+}
+
+/// A version that is loaded, and what became of each click on "Restart now".
+class _Ready extends Fake implements Updates {
+  final asked = <String>[];
+  var closing = false;
+
+  @override
+  Future<bool> restart() async {
+    if (closing) return false;
+    asked.add('restart');
+    return closing = true;
+  }
+
+  @override
+  Future<void> closed({required bool accepted}) async {
+    if (closing) asked.add(accepted ? 'new version' : 'stay');
+    closing = false;
+  }
+}
+
+class _Updatable extends Staged implements Updating {
+  _Updatable(this.ready);
+  final _Ready ready;
+  var saves = true;
+
+  @override
+  late final updates = Future<Updates?>.value(ready);
+  @override
+  Updates? restarting;
+
+  @override
+  Future<void> close() async {
+    if (!saves) throw const CoreFailure('Not saved: hello');
+  }
 }
 
 /// The words that the window of Windows sends and waits for.
@@ -83,6 +122,58 @@ void main() {
     },
     variant: TargetPlatformVariant.desktop(),
   );
+
+  // The engine of Windows answers a call to exit at once, always with
+  // "cancel", and asks Lalia after that. The other two ask first.
+  for (final asksFirst in [true, false]) {
+    testWidgets('a restart follows the answer of Lalia, asked '
+        '${asksFirst ? 'before' : 'after'} the engine answers', (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        const MethodChannel('lalia/window'),
+        (_) async => null,
+      );
+      final answers = <String>[];
+      Future<void> ask() async {
+        final answer = await messenger.handlePlatformMessage(
+          SystemChannels.platform.name,
+          ByteData.sublistView(utf8.encode(_words('kCloseQuestion'))),
+          null,
+        );
+        final said = SystemChannels.platform.codec.decodeEnvelope(answer!);
+        answers.add((said as Map)['response'] as String);
+      }
+
+      final ready = _Ready();
+      final core = _Updatable(ready)..saves = false;
+      await tester.pumpWidget(LaliaApp(store: Store(core, clientId: 'a')));
+
+      Future<void> click() async {
+        unawaited(
+          restartForUpdate(
+            core,
+            askToClose: () async => asksFirst ? await ask() : unawaited(ask()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+      }
+
+      await click();
+      expect(tester.takeException(), isA<CoreFailure>());
+      expect(answers, ['cancel']);
+      expect(ready.asked, ['restart', 'stay']);
+
+      core.saves = true;
+      await click();
+      expect(answers, ['cancel', 'exit']);
+      expect(ready.asked, ['restart', 'stay', 'restart', 'new version']);
+
+      // No click is left for a later close.
+      await ask();
+      expect(ready.asked, hasLength(4));
+    }, variant: TargetPlatformVariant.desktop());
+  }
 
   testWidgets('a fault in the close is no yes', (tester) async {
     // The log that a person can send says its kind and place, not its words.
