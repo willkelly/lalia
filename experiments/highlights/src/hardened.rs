@@ -74,6 +74,106 @@ fn changed_page() -> io::Result<()> {
     Ok(())
 }
 
+/// The flags in this process's signature, and the kernel's for the running
+/// process (SecCode.h and CSCommon.h of Security).
+#[cfg(test)]
+fn signature() -> Option<[i64; 2]> {
+    use std::ffi::c_void;
+    use std::ptr::null;
+    type Ref = *const c_void;
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        static kSecCodeInfoFlags: Ref;
+        static kSecCodeInfoStatus: Ref;
+        fn SecCodeCopySelf(flags: u32, code: *mut Ref) -> i32;
+        fn SecCodeCopySigningInformation(code: Ref, flags: u32, information: *mut Ref) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFDictionaryGetValue(dictionary: Ref, key: Ref) -> Ref;
+        fn CFNumberGetValue(number: Ref, kind: isize, value: *mut c_void) -> u8;
+    }
+    const DYNAMIC_INFORMATION: u32 = 1 << 3;
+    const SIGNED_64_BITS: isize = 4;
+    let (mut code, mut information) = (null(), null());
+    // SAFETY: live objects and places for one pointer or number. Both keys
+    // name numbers. The process ends soon, so nothing is released.
+    unsafe {
+        if SecCodeCopySelf(0, &mut code) != 0
+            || SecCodeCopySigningInformation(code, DYNAMIC_INFORMATION, &mut information) != 0
+        {
+            return None;
+        }
+        let number = |key| {
+            let number = CFDictionaryGetValue(information, key);
+            let mut value = 0i64;
+            let read = !number.is_null()
+                && CFNumberGetValue(number, SIGNED_64_BITS, (&raw mut value).cast()) != 0;
+            read.then_some(value)
+        };
+        Some([number(kSecCodeInfoFlags)?, number(kSecCodeInfoStatus)?])
+    }
+}
+
+/// What the kernel answers this process. Error 0 means that it gave the page.
+#[cfg(test)]
+fn answers() -> String {
+    let error = |ask: &dyn Fn()| {
+        // SAFETY: the error number of this thread.
+        unsafe { *libc::__error() = 0 };
+        ask();
+        io::Error::last_os_error().raw_os_error().unwrap_or(0)
+    };
+    let jit = error(&|| {
+        refused();
+    });
+    // The published kernel alone decides this one on Intel: it refuses with
+    // EACCES if it enforces the signature of this process.
+    let plain = error(&|| {
+        // SAFETY: a fresh private mapping. Nothing uses it.
+        unsafe {
+            libc::mmap(
+                null_mut(),
+                16 << 10,
+                libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+    });
+    let signature = signature().map_or("unknown".into(), |[signed, running]| {
+        format!("signed {signed:#x}, running {running:#x}")
+    });
+    format!("MAP_JIT error {jit}, write and execute error {plain}, flags {signature}")
+}
+
+/// Facts about this computer that explain a lock that does not hold.
+#[cfg(test)]
+fn computer() -> String {
+    [
+        &["/usr/bin/sw_vers"][..],
+        &["/usr/bin/uname", "-m"],
+        &["/usr/bin/csrutil", "status"],
+        &[
+            "/usr/sbin/sysctl",
+            "vm.cs_process_enforcement",
+            "security.mac.proc_enforce",
+            "security.mac.vm_enforce",
+        ],
+    ]
+    .map(|command| {
+        let output = std::process::Command::new(command[0])
+            .args(&command[1..])
+            .output();
+        output.map_or_else(
+            |error| format!("{}: {error}\n", command[0]),
+            |o| String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned(),
+        )
+    })
+    .concat()
+}
+
 /// Removed when an assertion fails too.
 #[cfg(test)]
 struct Folder(std::path::PathBuf);
@@ -87,14 +187,17 @@ impl Drop for Folder {
 
 #[test]
 fn changed_pages_run_only_without_the_hardened_runtime() {
+    use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, ExitStatus};
     const CHILD: &str = "LALIA_TEST_HARDENED";
+    const MARK: &str = "##";
     if let Some(step) = std::env::var_os(CHILD) {
-        if step == "ask" {
-            require();
-        } else {
-            changed_page().unwrap();
+        match step.to_str() {
+            Some("ask") => require(),
+            Some("run") => changed_page().unwrap(),
+            // Not print, which the test program would keep to itself.
+            _ => write!(io::stdout(), "{MARK}{}{MARK}", answers()).unwrap(),
         }
         std::process::exit(0);
     }
@@ -105,7 +208,7 @@ fn changed_pages_run_only_without_the_hardened_runtime() {
     let folder = std::env::temp_dir().join(format!("lalia-signatures-{}", std::process::id()));
     std::fs::create_dir(&folder).unwrap();
     let folder = Folder(folder);
-    let signed = |file: &str, options: &[&str]| -> [ExitStatus; 2] {
+    let signed = |file: &str, options: &[&str]| -> ([ExitStatus; 2], String) {
         let copy = folder.0.join(file);
         std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
         let sign = Command::new("/usr/bin/codesign")
@@ -115,16 +218,42 @@ fn changed_pages_run_only_without_the_hardened_runtime() {
             .output()
             .unwrap();
         assert!(sign.status.success(), "cannot sign the test program");
-        ["ask", "run"].map(|step| {
+        let child = |step| {
             let mut child = Command::new(&copy);
             child.args(["--exact", &name]).env(CHILD, step);
-            child.output().unwrap().status
-        })
+            child.output().unwrap()
+        };
+        let [ask, run] = ["ask", "run"].map(|step| child(step).status);
+        let told = child("tell");
+        let text = String::from_utf8_lossy(&told.stdout);
+        let answers = text.split(MARK).nth(1).unwrap_or("no answers");
+        let found = format!("{file}: probe {ask}; changed page {run}; {answers}\n");
+        ([ask, run], found)
     };
-    let [ask, run] = signed("unprotected", &[]);
-    assert_eq!(ask.code(), Some(93), "probe passed without the signature");
-    assert_eq!(run.code(), Some(0), "the page does not run anywhere");
-    let [ask, run] = signed("protected", &["--options", "runtime"]);
-    assert_eq!(ask.code(), Some(0), "hardened runtime not in force");
-    assert_eq!(run.signal(), Some(libc::SIGKILL), "a changed page ran");
+    let ([ask, run], first) = signed("unprotected", &[]);
+    let (protected, second) = signed("protected", &["--options", "runtime"]);
+    let found = format!("{}{first}{second}", computer());
+    assert_eq!(
+        ask.code(),
+        Some(93),
+        "probe passed without the signature\n{found}"
+    );
+    assert_eq!(
+        run.code(),
+        Some(0),
+        "the page does not run anywhere\n{found}"
+    );
+    let [ask, run] = protected;
+    assert_eq!(
+        ask.code(),
+        Some(0),
+        "hardened runtime not in force\n{found}"
+    );
+    assert_eq!(
+        run.signal(),
+        Some(libc::SIGKILL),
+        "a changed page ran\n{found}"
+    );
+    // A green run shows the same, past the test program, to compare the two.
+    write!(io::stderr(), "{found}").unwrap();
 }
