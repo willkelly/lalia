@@ -60,7 +60,7 @@ class Person {
     [name, ?sign].join(' · '),
     if (relayed) 'Over a relay',
     if (muted) 'Muted' else if (speaks) 'Talking',
-    if (shares != null) 'Streaming',
+    if (shares != null) 'Shares a screen',
   ];
 
   /// What the place of their screen says. [shown]: this version can.
@@ -263,7 +263,7 @@ class VoiceScreen {
         told!.mine!.muted &&
         closed == null)
       'Muted',
-    if (told!.mine!.share?.isNotEmpty ?? false) 'Streaming',
+    if (told!.mine!.share?.isNotEmpty ?? false) 'Shares a screen',
   ].join(' | ');
 
   /// Why nobody hears me, while I did not choose it.
@@ -494,6 +494,14 @@ class VoiceScreen {
     asked.add('hush');
   }
 
+  /// How many people a room has, with me.
+  int inRoom(String place) =>
+      (told!.people[place]?.length ?? 0) + (told!.mine?.place == place ? 1 : 0);
+
+  /// The same for all rooms together.
+  int get inVoice =>
+      told == null ? 0 : _tiles.fold(0, (sum, place) => sum + inRoom(place));
+
   static const _notHere = 'A video that has not arrived yet';
 
   /// The rooms of films stand below the chats, and mine first of its kind.
@@ -562,10 +570,13 @@ class VoiceScreen {
           told != null &&
           told!.people.keys.any((place) => !isFilm(place) && canJoin(place)))
         joining,
+      // Where the list is out of sight, its button says how many there are.
+      if (!wide && inVoice > 0) '$inVoice',
       if (wide && told != null)
         for (final chat in _tiles)
           [
             chats[chat] ?? _notHere,
+            '${inRoom(chat)}',
             if (mine?.place == chat) _me,
             for (final p in told!.people[chat] ?? const <Person>[])
               ..._person(p),

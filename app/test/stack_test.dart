@@ -1,6 +1,8 @@
 // N02, stacks: conversations one above the other in a column, driven
 // with the keys and the mouse as a person would.
 
+import 'dart:math';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide Badge;
 import 'package:flutter/semantics.dart';
@@ -95,8 +97,106 @@ Future<void> dragHeader(WidgetTester tester, String chat, Offset to) async {
 /// Six lines of the log's text and the padding around them.
 const sixLines = 6 * lineHeight + logPadding;
 
+Finder _messages(String chat) => find.byWidgetPredicate(
+  (widget) =>
+      widget is Semantics &&
+      (widget.properties.identifier?.startsWith('msg:$chat:') ?? false),
+);
+
 void main() {
   final desktop = TargetPlatformVariant.only(TargetPlatform.linux);
+
+  testWidgets('a pane stays itself where it goes, and only what touches it '
+      'draws it again', (tester) async {
+    final store = await withDev(tester);
+    await openBeside(tester, '@mira');
+    await openBeside(tester, '#music');
+    await tester.pumpAndSettle();
+    const open = ['#dev', '@mira', '#music'];
+    Finder log(String chat) => find.byWidgetPredicate(
+      (widget) => widget is Log && widget.chat == chat,
+    );
+    Map<String, Object> states() => {
+      for (final chat in open) chat: tester.state(log(chat)),
+    };
+    Future<Set<String>> drawnBy(Future<void> Function() change) async {
+      final before = {for (final chat in open) chat: tester.widget(log(chat))};
+      await change();
+      await tester.pumpAndSettle();
+      return {
+        for (final chat in open)
+          if (tester.widget(log(chat)) != before[chat]) chat,
+      };
+    }
+
+    final first = states();
+    final active = store.state.activeChat!;
+    expect(
+      await drawnBy(() async => say(store, '#dev', 'new', 'hello there')),
+      {'#dev'},
+    );
+    expect(find.text('hello there'), findsOneWidget);
+    expect(
+      await drawnBy(() => tester.enterText(composer(active), 'half a word')),
+      {active},
+    );
+    final next = open.firstWhere((chat) => chat != active);
+    expect(await drawnBy(() async => store.dispatch(FocusItem(next))), {
+      active,
+      next,
+    });
+    store.dispatch(const FocusItem('#dev'));
+    for (var i = 0; i < 60; i++) {
+      say(store, '#dev', 'line $i', 'line $i');
+    }
+    await tester.pumpAndSettle();
+    await tester.drag(log('#dev'), const Offset(0, 400));
+    await tester.pumpAndSettle();
+    // Where the reader is: how far it is scrolled, and the first whole line.
+    (double, String) place() {
+      final top = tester.getTopLeft(log('#dev')).dy;
+      final lines = {
+        for (final e in _messages('#dev').evaluate())
+          tester.getTopLeft(find.byElementPredicate((it) => it == e)).dy:
+              (e.widget as Semantics).properties.identifier!,
+      };
+      final scroll = tester.state<ScrollableState>(
+        find
+            .descendant(of: log('#dev'), matching: find.byType(Scrollable))
+            .first,
+      );
+      return (
+        scroll.position.pixels,
+        lines[lines.keys.where((y) => y >= top).reduce(min)]!,
+      );
+    }
+
+    final read = place();
+    expect(read.$2, isNot(contains('line 59')));
+    say(store, '@mira', 'elsewhere', 'news for another chat');
+    await tester.pumpAndSettle();
+    expect(place(), read);
+    for (final key in const [
+      LogicalKeyboardKey.bracketLeft,
+      LogicalKeyboardKey.bracketRight,
+    ]) {
+      final before = arrangement(store.state);
+      await alt(tester, key);
+      await tester.pumpAndSettle();
+      expect(arrangement(store.state), isNot(before));
+      expect(states(), first);
+      expect(place().$2, read.$2);
+    }
+    expect(place(), read);
+    store.dispatch(const OpenOverview());
+    await tester.pumpAndSettle();
+    final before = arrangement(store.state);
+    store.dispatch(ReorderColumn(before[0][0][0], before[0][2][0]));
+    await tester.pumpAndSettle();
+    expect(arrangement(store.state), isNot(before));
+    expect(states(), first);
+    expect(place(), read);
+  }, variant: desktop);
 
   testWidgets('Alt+[ puts the column on the right under the focused one, '
       'splits the height evenly and leaves focus where it was', (tester) async {

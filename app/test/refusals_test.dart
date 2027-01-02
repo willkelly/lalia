@@ -102,6 +102,7 @@ class _Node {
                   status: ready,
                   dimmed: false,
                   needsNewer: false,
+                  empty: false,
                   unconfirmed: BigInt.zero,
                 ),
             ],

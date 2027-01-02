@@ -331,45 +331,6 @@ class _ScenarioBarState extends State<ScenarioBar> {
                             ),
                           ),
                   ),
-                  // W03, with no timers: each is one of the simulator's
-                  // watch events (`doc/sim-watch.md`).
-                  if (s.core.watches)
-                    for (final (id, label, command) in [
-                      (
-                        'watch-offer',
-                        'Mira invites to watch',
-                        Command.watchOffer(
-                          active != null &&
-                                  (active == '@mira' ||
-                                      !(s.chat(active)?.isDm ?? true))
-                              ? active
-                              : null,
-                        ),
-                      ),
-                      for (final (id, label, op) in const [
-                        ('watch-join', 'Mira joins', 'watch_join'),
-                        ('watch-leave', 'Mira leaves', 'watch_leave'),
-                        ('watch-escape', 'Mira stops watching', 'watch_escape'),
-                        (
-                          'watch-request',
-                          'Mira requests control',
-                          'watch_request',
-                        ),
-                        ('watch-grant', 'Mira grants', 'watch_grant'),
-                        ('watch-drop', 'Connection drops', 'watch_disconnect'),
-                        ('watch-stall', 'Connection stalls', 'watch_negotiate'),
-                        ('watch-ready', 'Connection ready', 'watch_ready'),
-                        ('watch-end', 'Host ends', 'watch_end'),
-                        ('watch-finish', 'Media ends', 'watch_finish'),
-                      ])
-                        (id, label, Command.watchEvent(op)),
-                      (
-                        'watch-advance',
-                        'Advance 10 s',
-                        Command.watchAdvance(10000),
-                      ),
-                    ])
-                      button(id, label, () => _send(command)),
                 ],
               ),
             ),

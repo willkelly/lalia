@@ -1665,7 +1665,6 @@ void main() {
     expect(tester.getSize(find.byType(Log)).height, greaterThan(75));
     expect(byId('attach:$_chat'), findsNothing);
     expect(byId('calendar:$_chat'), findsNothing);
-    expect(byId('watch-open:$_chat'), findsNothing);
     await tester.enterText(composer(_chat), '😀' * 4000);
     await tester.pumpAndSettle();
     final counter = find.text('16,000 / 16,384 UTF-8 bytes');
@@ -3065,7 +3064,7 @@ void main() {
       final store = await pumpApp(tester, core: driver);
       await tester.pumpAndSettle();
       expect(typingGoesTo(tester, _general), isTrue);
-      for (final action in ['attach', 'calendar', 'watch-open', 'files']) {
+      for (final action in ['attach', 'calendar', 'files']) {
         expect(byId('$action:$_general'), findsNothing);
       }
       await tester.tap(byId(ident('actions', _general, incoming.id)));

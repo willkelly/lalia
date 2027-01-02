@@ -2068,6 +2068,7 @@ pub lalia_core::sync::Read::fn shared_trust(self: &Self) -> Arc<Trust>
 pub lalia_core::sync::Read::fn stage(self: &Self, event: Event) -> Result<Staged>
 pub lalia_core::sync::Read::fn trust(self: &Self) -> &Trust
 pub lalia_core::sync::Read::fn unconfirmed(self: &Self, a: AudienceId) -> Result<u64>
+pub lalia_core::sync::Read::fn untouched(self: &Self, a: AudienceId) -> Result<bool>
 pub lalia_core::sync::Read::fn verified(self: &Self, a: AudienceId, id: EntryHash) -> Result<Option<SignedEnvelope>>
 pub lalia_core::sync::Read::fn waiting(self: &Self, a: AudienceId, after: Option<(DeviceId, DeviceId)>) -> Result<Vec<Waiting>>
 pub lalia_core::sync::Read::fn waiting_for_marks(self: &Self) -> Result<bool>

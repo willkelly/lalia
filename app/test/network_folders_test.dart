@@ -10,7 +10,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, integers, lists, oneOf, sampled;
 import 'package:lalia/core/protocol.dart';
-import 'package:lalia/ui/general_watch.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/store.dart';
 
@@ -1194,8 +1193,6 @@ void main() {
       folders: {'page': _page},
     );
     await tester.pumpAndSettle();
-    expect(store.state.core.generalMediaFiles, isEmpty);
-    expect(find.text('Watch together'), findsNothing);
     final more = byId('shared-file-actions:$_chat:$_peer:$_file');
     await tester.ensureVisible(more);
     await tester.pumpAndSettle();

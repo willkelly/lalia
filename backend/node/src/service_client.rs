@@ -11,6 +11,7 @@ use std::{fmt, sync::Arc, time::Duration};
 
 /// Larger than any roster in base64.
 const LARGEST: usize = 1 << 20;
+const LARGEST_RELEASE: usize = 64 << 10;
 
 /// A server outside of our protocol can take a question and say nothing, and
 /// nothing that happens here ends that. Then it counts as unreached, and the
@@ -85,8 +86,10 @@ pub struct ServiceClient {
 /// Kept only for the read that began a load. Neither the pass nor a request
 /// error (which can include the URL) may be printed or sent to the window.
 pub struct Download {
-    service: ServiceClient,
-    authorization: header::HeaderValue,
+    http: reqwest::Client,
+    address: String,
+    /// Only the service at sign-in gets one.
+    authorization: Option<header::HeaderValue>,
     pub release: Vec<u8>,
 }
 
@@ -94,16 +97,15 @@ pub struct Body(reqwest::Response);
 
 impl Download {
     pub async fn get(self, sha256: [u8; 32]) -> std::io::Result<Body> {
-        let url = format!(
-            "{}/download/{}/update",
-            self.service.address,
-            hex::encode(sha256)
-        );
-        let reply = self
-            .service
-            .http
-            .get(url)
-            .header(header::AUTHORIZATION, self.authorization)
+        let (address, file) = (self.address, hex::encode(sha256));
+        let request = match self.authorization {
+            Some(pass) => self
+                .http
+                .get(format!("{address}/download/{file}/update"))
+                .header(header::AUTHORIZATION, pass),
+            None => self.http.get(format!("{address}/{file}-update")),
+        };
+        let reply = request
             .send()
             .await
             .map_err(|_| std::io::ErrorKind::NotConnected)?;
@@ -112,6 +114,44 @@ impl Download {
         }
         Ok(Body(reply))
     }
+}
+
+/// The release in a plain folder that a person chose: doc/design/release-key.md, section 6.
+/// It learns nothing of ours, neither who asks nor with which version.
+pub async fn read_folder(address: &str, patience: Duration) -> std::io::Result<Download> {
+    let unreached = |_| std::io::Error::from(std::io::ErrorKind::NotConnected);
+    let http = client(address, patience).map_err(std::io::Error::other)?;
+    let request = http.get(format!("{address}/release.txt")).timeout(patience);
+    let mut answer = request.send().await.map_err(unreached)?;
+    if answer.status() != StatusCode::OK {
+        return Err(std::io::ErrorKind::NotConnected.into());
+    }
+    let mut release = Vec::new();
+    while let Some(more) = answer.chunk().await.map_err(unreached)? {
+        if release.len() + more.len() > LARGEST_RELEASE {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        release.extend(more);
+    }
+    Ok(Download {
+        http,
+        address: address.to_owned(),
+        authorization: None,
+        release,
+    })
+}
+
+/// The certificates are those that the relays are checked with.
+fn client(address: &str, patience: Duration) -> anyhow::Result<reqwest::Client> {
+    let tls = CaTlsConfig::embedded().client_config(default_provider())?;
+    Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
+        .https_only(address.starts_with("https://"))
+        .redirect(redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(patience)
+        .read_timeout(patience)
+        .build()?)
 }
 
 impl Body {
@@ -125,19 +165,10 @@ impl Body {
 }
 
 impl ServiceClient {
-    /// The certificates are those that the relays are checked with. A test
-    /// asks a service on its own computer, without HTTPS. `patience` is
+    /// A test asks a service on its own computer, without HTTPS. `patience` is
     /// [`PATIENCE`] outside of tests.
     pub fn new(address: &str, patience: Duration) -> anyhow::Result<Self> {
-        let tls = CaTlsConfig::embedded().client_config(default_provider())?;
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
-            .https_only(address.starts_with("https://"))
-            .redirect(redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(patience)
-            .read_timeout(patience)
-            .build()?;
+        let http = client(address, patience)?;
         let host = address.split_once("://").map_or(address, |(_, host)| host);
         Ok(Self {
             address: address.to_owned(),
@@ -214,8 +245,9 @@ impl ServiceClient {
             let mut authorization = header::HeaderValue::from_str(&format!("Lalia {pass}")).ok()?;
             authorization.set_sensitive(true);
             Some(Download {
-                service: self.clone(),
-                authorization,
+                http: self.http.clone(),
+                address: self.address.clone(),
+                authorization: Some(authorization),
                 release: STANDARD.decode(field("release")?).ok()?,
             })
         };

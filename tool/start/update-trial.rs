@@ -1,10 +1,10 @@
 //! The window's side of the update trial, without a display. This runs in
 //! versions/N alongside the actual release library built with the same keys.
 
-use lalia_api::api::updates::open_updates;
+use lalia_api::api::updates::{UpdateView, open_updates};
 use lalia_api::api::{
-    Join, NetworkAskDto, SessionOpenDto, ask_network, close_session, open_signed_in_session,
-    prepare_sign_in, start_log, voice,
+    Join, NetworkAskDto, SessionOpenDto, ask_network, close_session, open_local_session,
+    open_signed_in_session, prepare_sign_in, start_log, voice,
 };
 use lalia_node::{DeviceId, MemberId, NetworkId, SignedEnvelope, decode_cbor};
 use lalia_proto::service::{Access, Answer, Input, Login, Service, general};
@@ -61,11 +61,146 @@ fn sign_in() -> SessionOpenDto {
     app
 }
 
+const CHANGED: &str = "The release key was changed. This version is not started.";
+
+/// "We lost both keys": version 5 is signed by a key that 4 does not have. Section 5 of
+/// doc/design/release-key.md, with a second window that changes its mind in between.
+fn lost(app: &SessionOpenDto, versions: &Versions) {
+    let open = || open_updates(app.session_id, env::var("TRIAL_SERVICE").unwrap()).unwrap();
+    let (updates, other) = (open(), open());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let view = |u: &lalia_api::api::updates::Updates| -> UpdateView {
+        runtime.block_on(u.next(0)).unwrap()
+    };
+    updates.look();
+    let first = view(&updates);
+    assert_eq!(first.answer, "The newest version cannot be checked.");
+    assert!(first.offered.is_none() && first.keys.own.is_none() && !first.looking);
+    assert_eq!(first.keys.built.len(), 1);
+
+    let line = fs::read_to_string("../new.pub").unwrap();
+    let old = fs::read_to_string("../key.pub").unwrap();
+    let why = |line: &str| updates.choose_key(Some(line.into()), None).unwrap_err();
+    assert_eq!(why("hello"), "This is not a release key.");
+    assert_eq!(why(&old), "This key came with Lalia already.");
+    assert!(!versions.folder().join("release-choice.txt").exists());
+
+    let choose =
+        |u: &lalia_api::api::updates::Updates| u.choose_key(Some(line.clone()), None).unwrap();
+    assert!(choose(&updates));
+    assert!(!choose(&updates), "the same again is no change");
+    updates.look();
+    let offered = view(&updates);
+    assert_eq!(offered.offered.as_deref(), Some("0.0.5-trial"));
+    assert_eq!(offered.keys.own, Some(updates.read_key(line.clone()).unwrap()));
+    updates.load();
+    assert_eq!(view(&updates).ready.as_deref(), Some("0.0.5-trial"));
+
+    // The other window goes back, and this one learns it at "Restart now".
+    other.look();
+    let loaded = view(&other).ready;
+    assert_eq!(loaded.as_deref(), Some("0.0.5-trial"), "one folder for both");
+    assert!(other.choose_key(None, None).unwrap());
+    assert!(!versions.is_ready(5));
+    assert!(!updates.restart());
+    let refused = view(&updates);
+    assert_eq!(refused.restart_problem.as_deref(), Some(CHANGED));
+    assert!(refused.ready.is_none() && refused.offered.is_none() && refused.keys.own.is_none());
+    assert_eq!(refused.answer, "The newest version cannot be checked.");
+
+    // A file that nobody can read stops everything until somebody chooses again.
+    let file = versions.folder().join("release-choice.txt");
+    fs::write(&file, "lalia release choice\nlater word\n").unwrap();
+    updates.look();
+    assert!(view(&updates).keys.damaged && view(&updates).answer.is_empty());
+    updates.answer(fs::read("release.txt").unwrap());
+    updates.no_release(false);
+    assert!(view(&updates).answer.is_empty());
+
+    assert!(choose(&other));
+    other.look();
+    assert!(view(&other).offered.is_some());
+    // "Load" finds the other key, loads nothing, and asks.
+    updates.answer(fs::read("release.txt").unwrap());
+    assert!(other.choose_key(None, None).unwrap());
+    updates.load();
+    assert!(!versions.is_ready(5) && view(&updates).offered.is_none());
+
+    // The maker of that key has a folder of its own. The service says nothing that counts then,
+    // and the folder is asked whenever the app asks the service.
+    let from = |address: String| updates.choose_key(Some(line.clone()), Some(address)).unwrap();
+    assert!(from(folder("nobody")));
+    updates.looking(true);
+    updates.looking(false);
+    updates.answer(fs::read("release.txt").unwrap());
+    updates.no_release(true);
+    let alone = view(&updates);
+    assert_eq!(alone.answer, "The address did not answer.");
+    assert!(alone.offered.is_none() && !alone.looking && !alone.removed);
+    assert!(from(format!(" {}/ ", folder("fork"))));
+    updates.looking(true);
+    updates.looking(false);
+    let fork = view(&updates);
+    assert_eq!(fork.offered.as_deref(), Some("0.0.5-trial"));
+    assert_eq!(fork.keys.address, Some(folder("fork")));
+    updates.load();
+
+    // While this window waits for the answer to "Close?", the file breaks, and then the other
+    // window goes back. Neither leaves version 5 to the next start.
+    let mark = versions.folder().join("5.chosen");
+    let refused = || {
+        let again = "Close this window and open Lalia again.";
+        assert_eq!(updates.closed(true).unwrap_err(), format!("{CHANGED} {again}"));
+        let after = view(&updates);
+        assert_eq!(after.restart_problem.as_deref(), Some(CHANGED));
+        assert!(after.ready.is_none() && !after.closing && !mark.exists());
+    };
+    assert!(updates.restart());
+    fs::write(&file, "lalia release choice\nlater word\n").unwrap();
+    refused();
+    assert!(from(folder("fork")));
+    assert!(updates.restart());
+    // It had gone back before, and has not looked since. So this is no change to it.
+    assert!(!other.choose_key(None, None).unwrap());
+    refused();
+    assert!(!versions.is_ready(5));
+
+    assert!(from(folder("fork")));
+    updates.look();
+    updates.load();
+    assert!(choose(&other));
+    assert!(updates.restart());
+    // Only the address is another one now. The same key signed this version, so it starts.
+    assert!(other.choose_key(Some(line.clone()), Some(folder("fork"))).unwrap());
+    updates.closed(true).unwrap();
+}
+
+fn folder(name: &str) -> String {
+    format!("{}/{name}", env::var("TRIAL_SERVICE").unwrap())
+}
+
+/// A later start of version 5, which has opened and carries the key itself.
+fn again() {
+    let app = open_local_session("profile".into(), true).unwrap();
+    let updates = open_updates(app.session_id, env::var("TRIAL_SERVICE").unwrap()).unwrap();
+    let keys = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(updates.next(0))
+        .unwrap()
+        .keys;
+    assert!(keys.own.is_none() && !keys.damaged && keys.built.len() == 2);
+    assert_eq!(keys.address, Some(folder("fork")));
+    close_session(app.session_id).unwrap();
+}
+
 fn main() {
     let versions = Versions::of(&env::current_exe().unwrap()).unwrap();
     let n = Built::this().unwrap().number;
     assert_eq!(versions.number(), n);
     println!("start {n}");
+    if env::var_os("TRIAL_AGAIN").is_some() {
+        return again();
+    }
     if n == 5 || env::var_os("LALIA_FAILED").is_some() {
         if n == 5 {
             assert!(versions.folder().join("4/start.sh").is_file());
@@ -79,6 +214,10 @@ fn main() {
     start_log("app.log".into()).unwrap();
     let app = sign_in();
     let id = app.session_id;
+    if env::var_os("TRIAL_LOST").is_some() {
+        lost(&app, &versions);
+        return close_session(id).unwrap();
+    }
     let updates = open_updates(id, env::var("TRIAL_SERVICE").unwrap()).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let view = |last| runtime.block_on(updates.next(last)).unwrap();

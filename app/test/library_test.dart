@@ -699,21 +699,47 @@ void main() {
     final b = Browser()..reviewed();
     const confirm = LibraryConfirm('opaque');
     const key = (chat: chat, sender: 'me', id: 'other');
-    final locate = b
-        .fire(
-          Inject(
-            Command.file(op: 'open', chat: chat, id: key.id),
-            locating: key,
-          ),
-        )
+    final card = {
+      'chat': chat,
+      'id': 'other',
+      'sender': 'me',
+      'recipient': peer,
+      'filename': 'other.mkv',
+      'outgoing': true,
+      'blob': {'id': 'abc', 'size': 10},
+      'access': 'open',
+      'download': 'cached',
+      'bytes': 10,
+      'retryable': false,
+      'sender_online': true,
+      'source_status': 'online',
+      'retention': 'kept',
+      'recorder': 'none',
+      'can_approve': false,
+      'controls': ['verify'],
+      'recorder_online': false,
+    };
+    b.fire(
+      CoreSnapshot(
+        snapshot(
+          6,
+          result: review,
+          extra: {
+            'files': [card],
+          },
+        ),
+      ),
+    );
+    final check = b
+        .fire(const FileAct(key, 'verify'))
         .whereType<SendCommand>()
         .single;
     expect(b.act(confirm), isEmpty);
     b.fire(
       CoreSnapshot(
         snapshot(
-          6,
-          seq: locate.seq,
+          7,
+          seq: check.seq,
           result: review,
           extra: {
             'file_pending': {
@@ -724,11 +750,10 @@ void main() {
             },
           },
         ),
-        located: locate.seq,
       ),
     );
     expect(b.act(confirm), isEmpty);
-    b.fire(CoreSnapshot(snapshot(7, result: review)));
+    b.fire(CoreSnapshot(snapshot(8, result: review)));
     expect(b.s.offering, isEmpty);
     b.send(confirm);
   });

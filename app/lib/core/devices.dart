@@ -851,3 +851,19 @@ class Devices {
 class _Over implements Exception {
   const _Over();
 }
+
+/// Only add a device number when two labels would be identical.
+Map<String, String> deviceLabels(
+  Iterable<String> ids,
+  String Function(String) name,
+) {
+  final groups = <String, List<String>>{};
+  for (final id in ids.toSet().toList()..sort()) {
+    (groups[name(id).toLowerCase()] ??= []).add(id);
+  }
+  return {
+    for (final group in groups.values)
+      for (final (i, id) in group.indexed)
+        id: group.length == 1 ? name(id) : '${name(id)} · Device ${i + 1}',
+  };
+}

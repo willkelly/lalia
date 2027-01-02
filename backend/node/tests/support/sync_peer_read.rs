@@ -263,6 +263,21 @@ fn a_new_device_cannot_lower_an_earlier_read_mark() {
                     .unwrap()
                     .unread
             };
+            // Nobody has written yet, but the first load may still bring it.
+            let empty = |h: &History, i: usize| {
+                let frame = h.peers[i]
+                    .node
+                    .channels(&[], |_| Default::default())
+                    .unwrap();
+                assert_eq!(frame.problem, None);
+                frame
+                    .list
+                    .channels
+                    .into_iter()
+                    .filter(|c| c.audience_id.is_channel_id())
+                    .map(|c| c.empty)
+                    .collect::<Vec<_>>()
+            };
             // A reads everything C posted before B joins.
             let progress = |h: &History, i: usize| {
                 let frame = h.peers[i]
@@ -276,12 +291,16 @@ fn a_new_device_cannot_lower_an_earlier_read_mark() {
             h.hold = true;
             h.only(1).await;
             assert_eq!(progress(&h, 0), Some((0, 2, false)));
+            assert_eq!(empty(&h, 0), [false, false]);
             h.features.held.take().unwrap().release.cancel();
             for i in 0..n {
                 h.post_text(1, Channel, format!("from C {i}"), totals).await;
             }
             h.settle_edges(&[1], &[]).await;
             assert_eq!(progress(&h, 0), None);
+            let mut loaded = empty(&h, 0);
+            loaded.sort_unstable();
+            assert_eq!(loaded, [false, true], "C wrote into one of the two");
             let (_, online, done, total) = h.peers[0].node.channel_progress().unwrap();
             assert_eq!((online, done, total), (true, 2, 2));
             h.cut(1, trace).await;

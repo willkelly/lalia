@@ -1,14 +1,7 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../core/core.dart'
-    show DiskFull, DiskIoFailure, EarlierTrial, ProfileBusy;
-import '../core/network_pairing.dart' show FriendProfile, sameFolder;
-import 'desktop_files.dart' show PathChoice, choosePath;
 import 'devices.dart' show PersonActs, RemovedPeople;
-import 'friend_networks.dart';
 import 'hint.dart';
 import 'ident.dart';
 import 'model.dart'
@@ -248,14 +241,10 @@ class MemberList extends StatefulWidget {
     required this.state,
     required this.directory,
     required this.dispatch,
-    this.networks,
-    this.switchNetwork,
   });
   final UiState state;
   final MembersDialog directory;
   final ValueChanged<UiEvent> dispatch;
-  final FriendNetworks? networks;
-  final void Function(FriendProfile, String)? switchNetwork;
 
   @override
   State<MemberList> createState() => _MemberListState();
@@ -268,145 +257,6 @@ class _MemberListState extends State<MemberList> {
   // Keep the input mounted if the keyboard changes which sliver hosts it.
   final _headerKey = GlobalKey();
   late List<_Entry> _entries = _directory(widget.state);
-  final _saved = <FriendProfile, ({UiState state, List<_Entry> entries})>{};
-  final _unavailable = <FriendProfile>{};
-  bool _loading = false;
-  String? _problem;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.networks case final networks?
-        when networks.folders != null || networks.remembered.isNotEmpty) {
-      _loading = true;
-      unawaited(_reload(networks));
-    }
-  }
-
-  Future<void> _reload(FriendNetworks networks) async {
-    try {
-      await _loadFolders(networks);
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  void _resetFolders(FriendNetworks networks) {
-    _problem = 'Saved network folders could not be read and were reset';
-    _saved.removeWhere((p, _) => networks.saved.contains(p));
-    _unavailable.removeAll(networks.saved);
-    networks.saved.clear();
-  }
-
-  Future<void> _loadFolders(FriendNetworks networks) async {
-    networks.current = friendProfile(networks.profiles.profile, widget.state);
-    if (networks.folders case final folders?) {
-      try {
-        final result = await folders.read();
-        if (!mounted) return;
-        if (result.reset) _resetFolders(networks);
-        networks.saved = result.folders;
-        networks.remembered.removeWhere(
-          (p) => result.folders.any((s) => sameFolder(p, s)),
-        );
-      } on Exception {
-        if (!mounted) return;
-        networks.saved = {};
-        _problem = 'Could not read saved network folders.';
-      }
-    }
-    // Only one extra history in memory at a time.
-    for (final profile in networks.listed) {
-      if (!mounted) return;
-      try {
-        final state = await networks.read(profile.path);
-        if (!mounted) return;
-        if (friendProfile(profile.path, state) != profile) {
-          throw const FormatException();
-        }
-        setState(
-          () => _saved[profile] = (state: state, entries: _directory(state)),
-        );
-      } on Exception {
-        if (mounted) setState(() => _unavailable.add(profile));
-      }
-    }
-  }
-
-  Future<void> _add() async {
-    if (_loading) return;
-    final networks = widget.networks!;
-    setState(() {
-      _loading = true;
-      _problem = null;
-    });
-    try {
-      final path = await choosePath(
-        context,
-        widget.state,
-        widget.dispatch,
-        PathChoice.folder,
-      );
-      if (!mounted || path == null) return;
-      final state = await networks.read(path);
-      if (!mounted) return;
-      final profile = friendProfile(path, state)!;
-      if (state.memberScope == widget.state.memberScope ||
-          networks.listed.any((p) => sameFolder(p, profile))) {
-        _problem = 'This profile is already listed.';
-        return;
-      }
-      if (networks.folders case final folders?) {
-        try {
-          final result = await folders.save(profile, remove: false);
-          if (!mounted) return;
-          if (result.reset) _resetFolders(networks);
-        } on Exception {
-          _problem = 'Could not save this network folder.';
-          return;
-        }
-        networks.saved.add(profile);
-      } else {
-        networks.remembered.add(profile);
-      }
-      _saved[profile] = (state: state, entries: _directory(state));
-    } on ProfileBusy {
-      _problem = 'This profile is already open.';
-    } on EarlierTrial {
-      _problem = EarlierTrial.message;
-    } on DiskFull {
-      _problem = DiskFull.message;
-    } on DiskIoFailure {
-      _problem = DiskIoFailure.message;
-    } on Exception {
-      _problem =
-          'Could not verify this folder. Choose an installed Lalia network profile.';
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _remove(FriendProfile profile) async {
-    if (_loading) return;
-    final networks = widget.networks!;
-    setState(() => _loading = true);
-    try {
-      _problem = null;
-      if (networks.saved.contains(profile)) {
-        final result = await networks.folders!.save(profile, remove: true);
-        if (!mounted) return;
-        if (result.reset) _resetFolders(networks);
-      }
-      networks.remembered.remove(profile);
-      networks.saved.remove(profile);
-      _saved.remove(profile);
-      _unavailable.remove(profile);
-    } on Exception {
-      _problem = 'Could not remove this network folder from Friends.';
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
 
   @override
   void didUpdateWidget(MemberList oldWidget) {
@@ -437,27 +287,19 @@ class _MemberListState extends State<MemberList> {
     final state = widget.state;
     final legacy = state.core.networkMembers == null;
     final directory = widget.directory;
-    final friends = directory.friends;
     final query = directory.query.trim().toLowerCase();
     final folded = foldName(query);
     List<_Entry> matches(List<_Entry> entries) => query.isEmpty
         ? entries
         : entries.where((e) => e.matches(query, folded)).toList();
     final entries = matches(_entries);
-    final others = {
-      for (final e in _saved.entries) e.key: matches(e.value.entries),
-    };
-    final count =
-        entries.length +
-        others.values.fold<int>(0, (n, rows) => n + rows.length);
+    final count = entries.length;
     final summary = query.isNotEmpty
         ? switch (count) {
             0 => 'No matches. Try a name or ID.',
             1 => '1 match',
             final n => '$n matches',
           }
-        : friends
-        ? (count == 1 ? '1 person' : '$count people')
         : switch (legacy ? state.core.networkMemberCount : _entries.length) {
             _ when state.coreStopped != null => 'Last known accounts',
             null => 'Active member count unavailable',
@@ -466,20 +308,18 @@ class _MemberListState extends State<MemberList> {
           };
     final review = directory.review;
     return Semantics(
-      identifier: friends ? 'friends-directory' : 'members-dialog',
+      identifier: 'members-dialog',
       container: true,
       explicitChildNodes: true,
       child: ConstrainedBox(
-        constraints: friends
-            ? const BoxConstraints.expand()
-            : BoxConstraints(maxHeight: 450 * lineScale(context)),
+        constraints: BoxConstraints(maxHeight: 450 * lineScale(context)),
         child: Material(
           color: look.dialog,
           child: LayoutBuilder(
             builder: (context, box) => CustomScrollView(
               key: ObjectKey(review),
               controller: _scroll,
-              shrinkWrap: !friends,
+              shrinkWrap: true,
               slivers: review != null
                   ? _review(review)
                   : [
@@ -512,50 +352,6 @@ class _MemberListState extends State<MemberList> {
                                 ),
                               ),
                             ..._blockStatus(),
-                            if (widget.networks != null) ...[
-                              TextButton.icon(
-                                onPressed: _loading ? null : _add,
-                                icon: const Glyph(Icons.add, size: 18),
-                                label: Text(
-                                  _loading
-                                      ? 'Loading networks…'
-                                      : 'Add network…',
-                                ),
-                              ),
-                              Text(
-                                'Choose a Lalia profile folder. Added networks are remembered on this computer.',
-                                style: look.detail,
-                              ),
-                              if (_problem case final message?)
-                                Text(
-                                  message,
-                                  style: look.detail.copyWith(
-                                    color: look.problem,
-                                  ),
-                                ),
-                              if (_saved.isNotEmpty &&
-                                  widget.switchNetwork == null)
-                                Text(
-                                  'End the call or playback before switching networks.',
-                                  style: look.detail,
-                                ),
-                              if (widget.networks!.currentShortcut
-                                  case final profile?)
-                                TextButton(
-                                  onPressed: _loading
-                                      ? null
-                                      : () => _remove(profile),
-                                  child: const Text(
-                                    'Remove current network shortcut',
-                                  ),
-                                ),
-                              if (_saved.isNotEmpty)
-                                Text(
-                                  'Current network · '
-                                  '${_entries.first.name}',
-                                  style: look.detail,
-                                ),
-                            ],
                             if (query.isEmpty && legacy)
                               Text(
                                 'This device may also list former members.',
@@ -569,20 +365,8 @@ class _MemberListState extends State<MemberList> {
                         itemCount: entries.length,
                         itemBuilder: (context, i) => _row(entries[i]),
                       ),
-                      if (!friends && query.isEmpty)
+                      if (query.isEmpty)
                         const SliverToBoxAdapter(child: RemovedPeople()),
-                      for (final profile
-                          in widget.networks?.listed ??
-                              const <FriendProfile>{}) ...[
-                        if (_unavailable.contains(profile) ||
-                            others.containsKey(profile))
-                          SliverToBoxAdapter(child: _section(profile)),
-                        if (others[profile] case final rows?)
-                          SliverList.builder(
-                            itemCount: rows.length,
-                            itemBuilder: (context, i) => _row(rows[i], profile),
-                          ),
-                      ],
                     ],
             ),
           ),
@@ -808,9 +592,7 @@ class _MemberListState extends State<MemberList> {
               fillColor: Look.of(context).panel,
               border: const OutlineInputBorder(),
               prefixIcon: const Glyph(Icons.search, size: 18),
-              hintText: widget.directory.friends
-                  ? 'Search friends by name or ID'
-                  : 'Name or ID',
+              hintText: 'Name or ID',
               suffixIcon: _search.text.isEmpty
                   ? null
                   : Hint.button(
@@ -830,59 +612,20 @@ class _MemberListState extends State<MemberList> {
     ),
   );
 
-  Widget _section(FriendProfile profile) {
-    final saved = _saved[profile];
-    final number = widget.networks!.listed.toList().indexOf(profile) + 1;
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            [
-              'Network $number',
-              if (saved == null)
-                'Unavailable'
-              else ...[
-                'Saved roster',
-                saved.entries.first.name,
-                if (!saved.state.core.directMessages) 'Messages unavailable',
-              ],
-            ].join(' · '),
-            style: Look.of(context).detail,
-          ),
-        ),
-        TextButton(
-          key: ValueKey(profile),
-          onPressed: _loading ? null : () => _remove(profile),
-          child: const Text('Remove'),
-        ),
-      ],
-    );
-  }
-
-  Widget _row(_Entry entry, [FriendProfile? profile]) {
+  Widget _row(_Entry entry) {
     final look = Look.of(context);
     final directory = widget.directory;
-    final state = profile == null ? widget.state : _saved[profile]!.state;
-    String scoped(String id) => profile == null
-        ? id
-        : ident('saved', profile.network, profile.endpoint, id);
-    final id = scoped(entry.id);
+    final state = widget.state;
+    final id = entry.id;
     final open = directory.expanded.contains(id);
-    final details = ident('details', id);
-    final showIds = !directory.friends || directory.expanded.contains(details);
     final blocked =
         entry.account != null && state.core.dmBlocked(entry.account!);
-    final presence = profile == null && entry.link != Presence.here
-        ? entry.link
-        : null;
+    final presence = entry.link == Presence.here ? null : entry.link;
     final n = entry.devices.length;
     final summary = [
       if (entry.own) 'You',
-      if (entry.account case final id? when profile == null) ?state.roleOf(id),
-      if (blocked)
-        profile == null
-            ? state.blockLabel(entry.account!)
-            : 'Messages unavailable',
+      if (entry.account case final id?) ?state.roleOf(id),
+      if (blocked) state.blockLabel(entry.account!),
       ?presence?.label,
       if (entry.account == null) 'Account unknown',
       if (n > 1)
@@ -892,8 +635,7 @@ class _MemberListState extends State<MemberList> {
     ].join(' · ');
     void expand() => widget.dispatch(ExpandMember(id));
     final person = entry.account;
-    final messages =
-        profile == null && person != null && state.canMessage(person);
+    final messages = person != null && state.canMessage(person);
     void message({bool beside = false}) => messages
         ? widget.dispatch(
             MessageMember(directory.scope, person, beside: beside),
@@ -959,24 +701,6 @@ class _MemberListState extends State<MemberList> {
                   Glyph(open ? Icons.expand_less : Icons.expand_more, size: 20),
                   expand,
                 ),
-              )
-            else if (entry.account case final account?
-                when state.canMessage(account))
-              Semantics(
-                key: ValueKey((profile, account)),
-                container: true,
-                identifier: scoped(ident('message-member', account)),
-                child: Hint.button(
-                  'Switch network to message ${entry.name}',
-                  const Glyph(Icons.chat_bubble_outline, size: 20),
-                  widget.switchNetwork == null || _loading
-                      ? null
-                      : () {
-                          if (mounted && _saved[profile]?.state == state) {
-                            widget.switchNetwork?.call(profile!, account);
-                          }
-                        },
-                ),
               ),
           ],
         ),
@@ -989,11 +713,9 @@ class _MemberListState extends State<MemberList> {
             ),
           ),
         if (open) ...[
-          if (entry.account case final id? when !directory.friends)
-            _identifier('Account ID', id),
+          if (entry.account case final id?) _identifier('Account ID', id),
           if (entry.account case final account?
-              when profile == null &&
-                  widget.state.otherMember(account) &&
+              when widget.state.otherMember(account) &&
                   !widget.state.core.pendingBlock(account) &&
                   (widget.state.core.directMessages ||
                       widget.state.core.checkingBlocks && !blocked))
@@ -1023,34 +745,14 @@ class _MemberListState extends State<MemberList> {
                 ),
               ),
             ),
-          if (directory.friends)
-            Semantics(
-              identifier: details,
-              expanded: showIds,
-              child: TextButton.icon(
-                onPressed: () => widget.dispatch(ExpandMember(details)),
-                icon: Glyph(
-                  showIds ? Icons.expand_less : Icons.expand_more,
-                  size: 18,
-                ),
-                label: Text('Account and device IDs', style: look.detail),
-              ),
+          for (final endpoint in entry.devices) ...[
+            _identifier(
+              'Device ID · ${Presence.device(state, endpoint).detail}',
+              endpoint,
             ),
-          if (showIds) ...[
-            if (entry.account case final id? when directory.friends)
-              _identifier('Account ID', id),
-            for (final endpoint in entry.devices) ...[
-              _identifier(
-                profile == null
-                    ? 'Device ID · ${Presence.device(state, endpoint).detail}'
-                    : 'Device ID',
-                endpoint,
-              ),
-              if (entry.account case final id? when profile == null)
-                PersonActs(id, device: endpoint),
-            ],
+            if (entry.account case final id?) PersonActs(id, device: endpoint),
           ],
-          if (entry.account case final id? when profile == null) PersonActs(id),
+          if (entry.account case final id?) PersonActs(id),
           const Divider(),
         ],
       ],

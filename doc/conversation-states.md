@@ -634,7 +634,7 @@ submission, unlike simply lacking a current connection.
 
 ## Blind storage UI
 
-Use a separate **Blind storage** list in network settings, never Friends.
+Use a separate **Blind storage** list in network settings, never Members.
 Bind each command and pending choice to the profile, exact endpoint key
 and displayed authority. One correlated write at a time. Recheck on
 completion and keep the last committed values on refusal.
@@ -973,7 +973,7 @@ Because the budget is shared, a single signed continuation moves the
 whole set. No old change or draft crosses the boundary. Test old
 writers returning and interruption on both sides of publication.
 
-## Friends
+## Members
 
 Each profile's backend projects the existing authenticated roster:
 unopened → loading → ready on a verified snapshot; ready → ready on a
@@ -988,53 +988,17 @@ route wins, preferring direct over relay. A missing route is not evidence
 of an offline person. Without a live link say “Not connected”; when the
 core stops or cannot interpret a route, show status unavailable. The
 local endpoint is “This device”, never a connection to ourselves.
-Use that same result in Friends, Members, the DM list and header. Keep
+Use that same result in Members, the DM list and header. Keep
 per-device route detail behind disclosure. A transport link is neither
 readiness to receive audio nor membership in a Watch room.
 
 | UI state | Event | Next state and effect |
 | --- | --- | --- |
-| Chat | Friends | Directory; park chat focus and retain pane layout, scroll and drafts |
+| Chat | Members | Directory; park chat focus and retain pane layout, scroll and drafts |
 | Directory | search or expand | Directory with filter and per-account detail; no automatic recipient |
 | Directory | roster changed | Recompute matches and remove stale actions, keeping the query |
 | Directory | Message in current profile | Check the current roster and block state, then open that account's DM, or remain with a reason |
-| Directory | Message in another available profile | Switching; request that exact profile, without sending any text |
-| Switching | profile ready | Chat on matching network, local identity and eligible recipient; otherwise directory with a reason |
-| Switching | failure or cancellation | Return to directory with the original profile and a reason |
-| Directory | Chat or Escape | Restore the prior chat focus and draft |
-
-### Linux: other networks in Friends
-
-Keep one running chat, audio runner and player. **Add network…** in
-Friends selects an installed profile folder. Remember only explicitly
-added folders and their reviewed network, endpoint and account in a
-private local preference under `$XDG_STATE_HOME/lalia` (default
-`~/.local/state/lalia`). Never scan for profiles, sync this list or include
-it in a profile or managed backup. Keep the return path after a switch
-in this window only unless explicitly added. Hide the current profile
-from the saved sections; switching never edits the preference.
-The extra section shows the network and
-local identity, identifies the roster as saved rather than live, and
-shares the search box. Distinguish equal names and IDs across sections.
-Only the active profile can show presence, change blocks or start calls.
-
-| Backend input | Check and result |
-| --- | --- |
-| `network friends` | Take the ordinary profile lock; check the installed signing grant, selected history and roster. Project the live member map and names limited to those endpoints. Check DM eligibility against private replay and the independent head, without running delivery, reconciliation or network services. Return only directory fields and restrictions for active accounts, never posts, routes, credentials, historical names or nonmember blocks. |
-| Busy, unverifiable or incomplete profile | Fail the lookup. If only DM eligibility is unknown, omit Message. Never initialize an empty profile. |
-| `network open NETWORK ENDPOINT ACCOUNT` | Under the chat lock require all three reviewed IDs and the current local grant before running the usual chat. Never fall through to pairing. The recipient is local UI state, not a command-line argument. |
-
-| Friends input | Transition |
-| --- | --- |
-| Enter Friends | Read the preference and verify each saved binding again under the profile lock. Show the active installation only once, even through another path; remove its shortcut by the exact saved binding. A changed or unavailable folder offers only **Remove**. Forget the projection when leaving Friends. |
-| Add network, then choose a folder | Load a saved directory. Ignore cancellation or verification results after leaving this visit. Refuse duplicate profiles. Commit the reviewed binding before showing it as saved. |
-| Remove | Forget only this exact shortcut, including a temporary return path. Never edit the profile. |
-| Preference edit | Under a local lock, reread, apply just this change and atomically replace. Preserve unrelated edits by other windows. On failure explain inline; never substitute another binding. |
-| Local state directory admits other users | Under the directory lock restore owner-only permissions before reading shortcuts. Never follow a link in place of the directory. If the permission change is refused, leave the contents alone. |
-| Unreadable preference on load or edit | Under the same lock move the entry itself, without following links, into a fresh private `friends.bad-*` directory. Sync before continuing with an empty list and applying any edit. Show “Saved network folders could not be read and were reset” once inline. If isolation fails, leave the entry alone and report the error. |
-| Message in a saved section | Bind the exact folder, network, local endpoint and account, and recipient. Refuse during a call, pending voice consent or playback. Drain drafts and release the old profile as for setup; a blocked save keeps the original chat. |
-| New chat ready | Recheck the full identity and current Message eligibility, including blocks, before opening that DM. Never transfer text, focus callbacks or pending commands between Stores. |
-| Failed or changed destination | Close the attempted peer, reopen the original by its own exact binding, restore Friends and its query, and explain the failure. If the original also fails, show a reopen error. Never choose a different profile or recipient. |
+| Directory | Close or Escape | Restore the prior chat focus and draft |
 
 ## Property checks
 
@@ -1042,6 +1006,6 @@ Drive Hegel and Flutter properties with event sequences and check each
 prefix, including interrupted writes, restart, two devices per account,
 renames, name reuse, late acknowledgments, block and removal. Check the
 outgoing effects as well as visible state. Bombadil walks should exercise
-New message, Friends, device expansion, search, Message, block/unblock,
+New message, Members, device expansion, search, Message, block/unblock,
 invalid commands with continued typing, history across conversations and
 restoring the unfinished draft. No walk may require private data.

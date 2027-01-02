@@ -197,6 +197,16 @@ extension VoiceControls on UiState {
   /// The microphone opens only while something is held.
   bool get holdsToTalk => voice?.way == VoiceWayDto.hold;
 
+  /// How many people are in voice anywhere, with me.
+  int get inVoice =>
+      (voice?.everybody.length ?? 0) + (voice?.mine == null ? 0 : 1);
+
+  /// For a screen reader, where the rooms themselves are not in sight.
+  String get inVoiceWords => [
+    '${_people(inVoice)} in voice',
+    if (voice?.mine != null) 'you are here',
+  ].join(', ');
+
   bool canJoinVoice(String chat) =>
       hasSound && voice != null && voice!.place != chat && _open(chat);
 
@@ -265,6 +275,12 @@ extension FilmRooms on UiState {
       voice?.filmNames[film] ?? 'A video that has not arrived yet';
 }
 
+String _people(int n) => n == 1 ? '1 person' : '$n people';
+
+/// What a screen reader says of a room in the list.
+String voiceRoomWords(String name, int people, {required bool here}) =>
+    'Voice room $name, ${_people(people)}${here ? ', you are here' : ''}';
+
 String? _names(List<VoicePersonDto> people) {
   final names = {for (final p in people) p.name}.toList();
   return switch (names) {
@@ -311,7 +327,7 @@ enum VoiceSign {
   relayed('Over a relay'),
   talking('Talking'),
   muted('Muted'),
-  streaming('Streaming');
+  streaming('Shares a screen');
 
   const VoiceSign(this.words);
   final String words;

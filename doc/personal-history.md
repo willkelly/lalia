@@ -234,7 +234,7 @@ fall back to treating an unsupported service as a person.
 | Search helper | Answer [opt-in searches](storage-sqlite.md#wave-3-search-settings-and-coverage) only within current public read scope. Never infer permission from possessing a copy or from the asker's membership. |
 | Verify traffic | Accept only enrollment, sync and authorized service operations. Services can relay original signatures but never author posts (including Safe), DMs, notes, files, Watch actions, reactions, voice or other content. Enforce at receivers on live input and replay, not just in the UI. |
 | Verify governance | Services cannot invite, hold trust or office, succeed an administrator, vote or count toward any threshold, including three-account co-signing. Check the stable marker even on an undesignated installation. |
-| Present | Project the verified marker consistently on live and saved rosters. Show services as services, including **History sharing** and **Always-on copies** where applicable. Never list them as people in Members, DM targets (including commands), mentions, Friends, presence, voice or call invitations. Do not filter their membership proofs out of channel or copy verification. |
+| Present | Project the verified marker consistently on live and saved rosters. Show services as services, including **History sharing** and **Always-on copies** where applicable. Never list them as people in Members, DM targets (including commands), mentions, presence, voice or call invitations. Do not filter their membership proofs out of channel or copy verification. |
 
 The native fragment and POST select `service_account=new` for first
 enrollment or `service_account=<exact revision>` for another installation.

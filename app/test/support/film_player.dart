@@ -15,12 +15,11 @@ import 'package:flutter/widgets.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/core/player_device.dart';
 import 'package:lalia/core/protocol.dart' show generalChannel;
-import 'package:lalia/ui/film.dart' show filmSpeeds;
+import 'package:lalia/ui/film.dart' show filmSpeeds, rateLabel;
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/hint.dart' show Hint, HintsAbove;
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/player_channel.dart' show LocalSound, SoundLevel;
-import 'package:lalia/ui/watch.dart' show rateLabel;
 
 import 'app.dart' show byId;
 import 'profiles.dart' show takeFilm;

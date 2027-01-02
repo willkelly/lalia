@@ -377,6 +377,28 @@ class MessageFile extends StatelessWidget {
   /// With less, what happens to a file breaks into a tower of short lines.
   static const _wordsWidth = 160;
 
+  static bool _plays(FileUse? use, {required bool film}) =>
+      film && use?.state != FileUseState.noAccess;
+
+  /// Whether the buttons of a file find room beside its words, if the whole
+  /// card is [width] wide.
+  static bool fits(
+    BuildContext context,
+    Store store,
+    FileUse? use,
+    double width, {
+    required bool film,
+  }) => _beside(
+    context,
+    width - _inset.horizontal - 2,
+    fileSteps(store, use, null).length + (_plays(use, film: film) ? 1 : 0),
+  );
+
+  static bool _beside(BuildContext context, double width, int buttons) =>
+      width - 30 - 48 * buttons >= _wordsWidth * iconScale(context);
+
+  static const _inset = EdgeInsets.fromLTRB(12, 6, 4, 6);
+
   /// Null for a file that is no film.
   final VoidCallback? onPlay;
 
@@ -400,7 +422,7 @@ class MessageFile extends StatelessWidget {
       explicitChildNodes: true,
       child: Container(
         margin: const EdgeInsets.symmetric(vertical: 3),
-        padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+        padding: _inset,
         decoration: BoxDecoration(
           border: Border.all(color: look.line),
           borderRadius: BorderRadius.circular(Lalia.radius),
@@ -411,8 +433,7 @@ class MessageFile extends StatelessWidget {
             LayoutBuilder(
               builder: (context, box) {
                 final buttons = [
-                  if (onPlay case final play?
-                      when use?.state != FileUseState.noAccess)
+                  if (onPlay case final play? when _plays(use, film: true))
                     Hint.button(
                       playLabel(store.state, named.name),
                       const Icon(Icons.play_arrow, size: 20),
@@ -477,8 +498,7 @@ class MessageFile extends StatelessWidget {
                   ),
                 ];
                 // Below the words where they would get a narrow column.
-                final besides = box.maxWidth - 30 - 48 * buttons.length;
-                return besides >= _wordsWidth * iconScale(context)
+                return _beside(context, box.maxWidth, buttons.length)
                     ? Row(children: [...words, ...buttons])
                     : Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,

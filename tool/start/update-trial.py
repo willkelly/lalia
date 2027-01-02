@@ -36,13 +36,16 @@ def build(home):
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, source / name)
     shutil.copyfile(ROOT / "tool/start/update-trial.rs", source / "backend/api/examples/update_trial.rs")
-    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "trial", "-C", "LALIA-UPDATE-TRIAL", "-f", home / "key")
-    (source / "backend/release/keys.txt").write_text("keys 1\n" + (home / "key.pub").read_text())
+    for name in ("key", "new"):
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "trial", "-C", "LALIA-UPDATE-TRIAL", "-f", home / name)
     target = Path(os.environ.get("CARGO_TARGET_DIR", source / "target")).resolve() / "release"
     os.environ["CARGO_TARGET_DIR"] = str(target.parent)
     cargo = ["cargo", "build", "--release", "--locked", "--offline"]
     run(*cargo, "-p", "lalia-release", "--bin", "sign-release", cwd=source)
     for n in (4, 5):
+        # Version 5 brings a second key, and can be signed with either.
+        keys = [(home / f"{name}.pub").read_text() for name in ("key", "new")[:n - 3]]
+        (source / "backend/release/keys.txt").write_text(f"keys {n - 3}\n" + "".join(keys))
         run(*cargo, "-p", "lalia-api", "--features", "updates", "--lib", "--example", "update_trial",
             cwd=source, env=os.environ | {"LALIA_RELEASE": f"{n} 0.0.{n}-trial {COMMIT}"})
         folder = home / str(n)
@@ -62,8 +65,8 @@ void main(List<String> args) {{
     return target / "sign-release", marks
 
 
-def trial(home, signer, marks, broken):
-    work = home / ("broken" if broken else "good")
+def trial(home, signer, marks, broken, lost):
+    work = home / (("broken" if broken else "good") + ("-lost" if lost else ""))
     app = work / "lalia"
     versions = app / "versions"
     versions.mkdir(parents=True)
@@ -84,12 +87,12 @@ def trial(home, signer, marks, broken):
     answer = work / "answer"
     answer.write_text("#!/bin/sh\necho trial\n")
     answer.chmod(0o700)
-    run(signer, home / "key", "first", archive, "--without=macos-universal",
+    run(signer, home / ("new" if lost else "key"), "first", archive, "--without=macos-universal",
         "--without=windows-x64", work / "signed", cwd=work,
         env=os.environ | {"SSH_ASKPASS": str(answer), "SSH_ASKPASS_REQUIRE": "force"})
     release = (work / "signed/release.txt").read_bytes()
     (work / "release.txt").write_bytes(release)
-    requests = []
+    requests, folder = [], []
 
     def encode(data):
         return base64.b64encode(data).decode()
@@ -105,17 +108,31 @@ def trial(home, signer, marks, broken):
             requests.append("read")
             self.send_response(200)
             self.end_headers()
-            if len(requests) == 14:
+            if len(requests) == 14 and not lost:
                 self.wfile.write(b'{"refused":"device_removed"}')
                 return
             self.wfile.write(json.dumps({"roster": encode((work / "roster").read_bytes()),
                                          "pass": f"trial-{len(requests)}",
-                                         "release": encode(b"bad" if len(requests) == 13 else release)}).encode())
+                                         "release": encode(b"bad" if len(requests) == 13 and not lost else release)}).encode())
 
         def do_GET(self):
+            if not self.path.startswith("/download/"):
+                # A folder of somebody else learns nothing of ours.
+                assert sorted(name.lower() for name in self.headers) == ["accept", "host"]
+                folder.append(self.path)
+                body = {"/fork/release.txt": release, f"/fork/{sha}-update": content}.get(self.path)
+                self.send_response(200 if body else 404)
+                self.end_headers()
+                self.wfile.write(body or b"")
+                return
             assert self.path == f"/download/{sha}/update"
             assert self.headers["Authorization"] == f"Lalia trial-{len(requests)}"
             requests.append("get")
+            if lost:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(content)
+                return
             if len(requests) == 2:
                 self.send_response(302)
                 self.send_header("Location", "/different")
@@ -138,23 +155,39 @@ def trial(home, signer, marks, broken):
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            env = os.environ | {"TRIAL_MARKS": str(marks), "TRIAL_SERVICE": f"http://127.0.0.1:{server.server_port}"}
+            env = os.environ | ({"TRIAL_LOST": "1"} if lost else {}) | {"TRIAL_MARKS": str(marks), "TRIAL_SERVICE": f"http://127.0.0.1:{server.server_port}"}
             # The restart inherits stdout. EOF means the whole chain ended.
             output = subprocess.check_output([app / "lalia"], cwd=work, env=env, text=True)
+            choice = versions / "release-choice.txt"
+            assert choice.exists() == lost
+            assert not lost or "\nkey " in choice.read_text(), "only an opened version removes it"
+            if lost and not broken:
+                output += subprocess.check_output([app / "lalia"], cwd=work, env=env | {"TRIAL_AGAIN": "1"}, text=True)
+                address = f"{env['TRIAL_SERVICE']}/fork"
+                assert choice.read_text() == f"lalia release choice\naddress {address}\n"
         finally:
             server.shutdown()
             thread.join()
     print(output)
-    assert requests == ["read", "get"] * 6 + ["read", "read"]
     log = (work / "app.log").read_text()
-    assert "updates bad signature" in log and "updates failed here" in log
+    if lost:
+        # Nothing is asked while the choice cannot be read, nor once there is an address.
+        assert requests == ["read"] * 3 + ["get"] + ["read"] * 4, requests
+        assert folder == ["/nobody/release.txt"] + (["/fork/release.txt"] * 2 + [f"/fork/{sha}-update"]) * 2
+        assert "fork" not in log and "nobody" not in log
+        assert "updates unknown key" in log and "updates other release key" in log
+        assert "SHA256" not in log and "AAAA" not in log
+    else:
+        assert requests == ["read", "get"] * 6 + ["read", "read"]
+        assert "updates bad signature" in log and "updates failed here" in log
     assert "trial-" not in log and sha not in log and "/download/" not in log
     assert [s for s in output.splitlines() if s.startswith("start ")] == (
-        ["start 4", "start 5", "start 4"] if broken else ["start 4", "start 5"])
+        ["start 4", "start 5", "start 4"] if broken else ["start 4", "start 5"] + ["start 5"] * lost)
     assert (versions / "5.opened").exists() != broken
     assert (versions / "5.failed").exists() == broken
     assert (versions / "5.chosen").exists() != broken
-    assert (versions / "4/start.sh").is_file()
+    # A later start of a version that has opened tidies the one before away.
+    assert (versions / "4/start.sh").is_file() == (broken or not lost)
     assert not (versions / "5.part").exists()
 
 
@@ -162,5 +195,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp)
         signer, marks = build(home)
-        for broken in (False, True):
-            trial(home, signer, marks, broken)
+        for lost in (False, True):
+            for broken in (False, True):
+                trial(home, signer, marks, broken, lost)

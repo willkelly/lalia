@@ -1,10 +1,9 @@
 part of 'app.dart';
 
 class TitleBar extends StatelessWidget {
-  const TitleBar({super.key, required this.store, this.friends = false});
+  const TitleBar({super.key, required this.store});
 
   final Store store;
-  final bool friends;
 
   @override
   Widget build(BuildContext context) {
@@ -25,23 +24,19 @@ class TitleBar extends StatelessWidget {
     final look = Look.of(context);
     final state = store.state;
     final review =
-        !friends &&
         (store.draftError != null ||
-            store.unsavedDrafts != null ||
-            store.draftBackup != null ||
-            store.draftsUnchecked ||
-            state.core.recoveredWork.isNotEmpty ||
-            state.core.recoveryMissed);
+        store.unsavedDrafts != null ||
+        store.draftBackup != null ||
+        store.draftsUnchecked ||
+        state.core.recoveredWork.isNotEmpty ||
+        state.core.recoveryMissed);
     final scaler = MediaQuery.textScalerOf(context);
     final em = scaler.scale(13);
     // Reserve both actions and room for the space first. Allow one
     // em per letter for the labels, even with a wide font.
     const label = 'Review drafts';
-    final tabs = friends || state.hasFriends;
-    final overview = !friends && state.activeItem != null;
-    final available = width - 17 - 2 * 12 - (overview ? target : 0);
-    final words = available >= 15 * em + (review ? 2 : 1) * target + 40;
-    final room = available - (tabs ? (words ? 11 * em + 40 : 2 * target) : 0);
+    final overview = state.activeItem != null;
+    final room = width - 17 - 2 * 12 - (overview ? target : 0);
     final brandWidth = 'Lalia'.length * em;
     final brand = room >= (review ? 2 : 1) * target + brandWidth + 4 * em;
     final remaining = room - (brand ? brandWidth : 0);
@@ -73,11 +68,6 @@ class TitleBar extends StatelessWidget {
               fontWeight: FontWeight.w600,
             ),
           ),
-        if (tabs) ...[
-          if (brand) const SizedBox(width: Lalia.gap),
-          for (final people in [false, true])
-            _tab(context, people, words, target),
-        ],
         if (review)
           Pressable(
             identifier: 'review-drafts',
@@ -100,46 +90,42 @@ class TitleBar extends StatelessWidget {
           ),
         // Where the person is, and what waits elsewhere (N03).  It
         // scrolls, so no number of waiting conversations overflows.
-        if (friends)
-          const Spacer()
-        else
-          Expanded(
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: m.Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (state.activeSpace.name case final name?) ...[
-                    const Center(
-                      child: SizedBox(
-                        height: 16,
-                        child: VerticalDivider(width: 12),
-                      ),
+        Expanded(
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: m.Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (state.activeSpace.name case final name?) ...[
+                  const Center(
+                    child: SizedBox(
+                      height: 16,
+                      child: VerticalDivider(width: 12),
                     ),
-                    Center(
-                      child: Semantics(
-                        identifier: 'space',
-                        container: true,
-                        label: 'Space on screen',
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 180),
-                          child: Text(
-                            name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 13, color: look.soft),
-                          ),
+                  ),
+                  Center(
+                    child: Semantics(
+                      identifier: 'space',
+                      container: true,
+                      label: 'Space on screen',
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 180),
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, color: look.soft),
                         ),
                       ),
                     ),
-                  ],
-                  RoomChip(store: store),
-                  for (final id in state.activity)
-                    _activity(context, state, id, target),
+                  ),
                 ],
-              ),
+                for (final id in state.activity)
+                  _activity(context, state, id, target),
+              ],
             ),
           ),
+        ),
         const SizedBox(width: 12),
         _status(context, statusWidth, target, em),
         if (overview)
@@ -157,53 +143,6 @@ class TitleBar extends StatelessWidget {
             ),
           ),
       ],
-    );
-  }
-
-  Widget _tab(BuildContext context, bool people, bool words, double target) {
-    final look = Look.of(context);
-    final selected = friends == people;
-    final label = people ? 'Friends' : 'Chat';
-    final color = selected ? look.accent : look.textDim;
-    return Pressable(
-      identifier: people ? 'show-friends' : 'show-chat',
-      label: label,
-      selected: selected,
-      radius: Lalia.radius,
-      showHint: !words,
-      onTap: () {
-        if (selected) return;
-        store.dispatch(
-          people ? const OpenMembers(friends: true) : const Escape(),
-        );
-      },
-      child: Container(
-        alignment: Alignment.center,
-        constraints: BoxConstraints(minWidth: target, minHeight: target),
-        padding: EdgeInsets.symmetric(horizontal: words ? 8 : 0),
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(
-              color: selected ? look.accent : Colors.transparent,
-              width: 2,
-            ),
-          ),
-        ),
-        child: words
-            ? Text(
-                label,
-                style: TextStyle(
-                  color: color,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              )
-            : Glyph(
-                people ? Icons.people_outline : Icons.chat_bubble_outline,
-                size: 18,
-                color: color,
-              ),
-      ),
     );
   }
 

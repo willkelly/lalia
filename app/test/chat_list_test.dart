@@ -26,6 +26,9 @@ class _List {
 
   final newest = <String, int?>{};
   final unread = <String, int>{};
+
+  /// Those of which the core cannot say anything now.
+  final unclear = <String>{};
   final archived = <String>{};
   final drafts = <String>{};
   final files = <String>{};
@@ -57,8 +60,11 @@ class _List {
   bool quiet(String id) =>
       !archived.contains(id) &&
       !pinned.contains(id) &&
-      folded.contains(id) &&
-      !kept.contains(id);
+      !kept.contains(id) &&
+      (folded.contains(id) || empty(id) && days > 0);
+
+  /// What the core says. It knows of anything that came, read or not.
+  bool empty(String id) => !unclear.contains(id) && newest[id] == null;
 
   List<String> get channels => [
     for (final id in pinned)
@@ -69,9 +75,12 @@ class _List {
 
   void settle() {
     for (final id in ids) {
-      if (archived.contains(id) || needed(id) || (unread[id] ?? 0) > 0) {
+      final clear = !unclear.contains(id);
+      if (archived.contains(id) ||
+          needed(id) ||
+          clear && (unread[id] ?? 0) > 0) {
         kept.add(id);
-      } else if (newest[id] case final last?) {
+      } else if (newest[id] case final last? when clear) {
         days > 0 && last < sorted - days * _day ? folded.add(id) : kept.add(id);
       }
     }
@@ -91,8 +100,9 @@ Snapshot _snapshot(int rev, _List list, {bool reverse = false}) => Snapshot(
         name: id,
         kind: 'channel',
         encrypted: true,
-        newestMessage: list.newest[id],
-        unread: list.unread[id] ?? 0,
+        newestMessage: list.unclear.contains(id) ? null : list.newest[id],
+        empty: list.empty(id),
+        unread: list.unclear.contains(id) ? null : list.unread[id] ?? 0,
         archived: list.archived.contains(id),
       ),
   ],
@@ -159,9 +169,9 @@ void main() {
       final before = (_ids(s.channels), list.sorted, list.days);
       final unknown = {
         for (final id in list.ids)
-          if (list.newest[id] == null) id,
+          if (list.newest[id] == null || list.unclear.contains(id)) id,
       };
-      switch (tc.draw(integers(min: 0, max: 11))) {
+      switch (tc.draw(integers(min: 0, max: 12))) {
         case 0:
           list.now += tc.draw(integers(min: 0, max: 20)) * _day;
           snapshot();
@@ -230,11 +240,17 @@ void main() {
           list.ids.addAll([_id(list.ids.length), _id(list.ids.length + 1)]);
           snapshot();
           run(CoreSnapshot(_snapshot(++rev, list, reverse: true)));
+          list.settle();
           expect(s.numbers, numbers);
           expect(_ids(s.channels), list.channels);
           run(JumpDigit(n % 10));
           expect(s.activeChat, id);
           list.open = id;
+        case 12:
+          list.unclear.contains(id)
+              ? list.unclear.remove(id)
+              : list.unclear.add(id);
+          snapshot();
       }
       list.settle();
       number();
@@ -281,9 +297,40 @@ void main() {
     },
   );
 
+  test('a channel without a message is quiet until somebody writes', () {
+    final list = _List([_id(1), _id(2)])..unclear.add(_id(2));
+    var s = UiState(clientId: 't');
+    void snapshot(int rev) => s = step(
+      s,
+      CoreSnapshot(_snapshot(rev, list)),
+      calendarTime: (nowMs: _start, offset: utcOffset),
+    ).state;
+    list.newest[_id(1)] = _start;
+    snapshot(1);
+    expect(_ids(s.channels), [_id(1), _id(2)]);
+    list.unclear.clear();
+    snapshot(2);
+    expect(_ids(s.channels), [_id(1)]);
+    expect(_ids(s.quietChannels), [_id(2)]);
+    // Something came that cannot be read yet.
+    list.unclear.add(_id(2));
+    snapshot(3);
+    expect(_ids(s.channels), [_id(1), _id(2)]);
+    list.unclear.clear();
+    // Read elsewhere at once, so it never counts as unread here.
+    list.newest[_id(2)] = _start;
+    snapshot(4);
+    expect(_ids(s.channels), [_id(1), _id(2)]);
+    expect(s.quietChannels, isEmpty);
+  });
+
   test('the numbers follow a saved list that is read late', () {
     final list = _List([_id(1), _id(2), _id(3)]);
-    list.newest[_id(1)] = _start - 20 * _day;
+    list.newest.addAll({
+      _id(1): _start - 20 * _day,
+      _id(2): _start,
+      _id(3): _start,
+    });
     UiState run(UiState s, UiEvent event) =>
         step(s, event, calendarTime: (nowMs: _start, offset: utcOffset)).state;
     final first = run(UiState(clientId: 't'), CoreSnapshot(_snapshot(1, list)));

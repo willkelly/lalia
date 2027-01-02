@@ -299,7 +299,13 @@ void main() {
       final typed = _type(start, '/units x');
       expect(typed.commandChoice, isNull);
       expect(submit(typed).state.privateCard, isNull);
-      final only = _type(openCommands([a]), '/units x');
+      final word = _type(openCommands([a]), '/unit');
+      final only = _type(word, '/units x');
+      // Any pane may show the choice, but not what is typed on.
+      const typing = DraftChanged(_general, '/units x', 8, 8);
+      expect(only.commandChoice, a);
+      expect(touchedPanes(typing, word, only), isNull);
+      expect(touchedPanes(typing, only, _type(only, '/units xy')), {_general});
       final added = step(
         only,
         Submit(_general, offer: only.offerFor(_general)),

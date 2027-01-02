@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::manifest::{File, MAX_LEN};
 use crate::update::Offer;
-use crate::{Built, Manifest};
+use crate::{Built, Choice, Keys, Manifest};
 
 const PROGRAM: &str = if cfg!(windows) {
     "lalia.exe"
@@ -190,25 +190,32 @@ impl Versions {
         Some(bytes)
     }
 
-    pub fn installed(&self, built: &Built) -> Option<Manifest> {
-        let release = crate::open(&self.receipt(self.own)?, &built.keys).ok()?;
+    /// The receipt only tells two releases of one number apart. This version may be one of
+    /// the chosen key and not have that key in its own list.
+    pub fn installed(&self, built: &Built, choice: &Choice) -> Option<Manifest> {
+        let receipt = self.receipt(self.own)?;
+        let release = crate::open(&receipt, choice.keys(built))
+            .or_else(|_| crate::open(&receipt, &built.keys))
+            .ok()?;
         (release.number == self.own && release.commit == built.commit).then_some(release)
     }
 
     /// A directory alone (for example a half-finished manual copy) is no
     /// evidence of a completed update. Recheck the signed receipt inside it.
-    pub fn waiting(&self, built: &Built, system: &str) -> io::Result<Option<Offer>> {
-        let installed = self.installed(built);
+    pub fn waiting(
+        &self,
+        built: &Built,
+        choice: &Choice,
+        system: &str,
+    ) -> io::Result<Option<Offer>> {
+        let installed = self.installed(built, choice);
         let mut ready: Option<Offer> = None;
-        for entry in fs::read_dir(&self.folder)? {
-            let Some(n) = number(&entry?.path()) else {
-                continue;
-            };
-            if n <= self.own || self.failed(n) || !self.is_ready(n) {
+        for n in self.newer()? {
+            if self.failed(n) || !self.is_ready(n) {
                 continue;
             }
             if let Some(bytes) = self.receipt(n)
-                && let Ok(offer) = Offer::check(built, installed.as_ref(), system, bytes)
+                && let Ok(offer) = Offer::check(built, choice, installed.as_ref(), system, bytes)
                 && offer.number() == n
                 && ready.as_ref().is_none_or(|r| n > r.number())
             {
@@ -216,6 +223,92 @@ impl Versions {
             }
         }
         Ok(ready)
+    }
+
+    fn newer(&self) -> io::Result<Vec<u64>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&self.folder)? {
+            found.extend(number(&entry?.path()).filter(|n| *n > self.own));
+        }
+        Ok(found)
+    }
+
+    /// Whether the folder of `version` needs no loading: it is complete, and came with
+    /// this receipt or has opened already.
+    fn holds(&self, version: u64, receipt: Option<&[u8]>) -> io::Result<bool> {
+        Ok(self.is_ready(version)
+            && (receipt.is_none()
+                || self.receipt(version).as_deref() == receipt
+                || self.at(version, ".opened").try_exists()?))
+    }
+
+    pub(crate) fn holds_offer(&self, offer: &Offer) -> bool {
+        self.holds(offer.number(), Some(offer.object()))
+            .is_ok_and(|holds| holds)
+    }
+
+    pub(crate) fn has_opened(&self) -> bool {
+        self.at(self.own, ".opened").exists()
+    }
+
+    /// The loaded versions that none of `keys` signed, each with its lock. One that has
+    /// opened never goes back, and another copy holds the lock of one that runs. What a hand
+    /// has unpacked has no receipt, and is not among them either.
+    fn unsigned(&self, keys: Option<&Keys>) -> io::Result<Vec<(u64, fs::File)>> {
+        let unsigned = |n| {
+            let signed = |receipt: Vec<u8>| keys.is_some_and(|k| crate::open(&receipt, k).is_ok());
+            let unsigned = self.receipt(n).is_some_and(|receipt| !signed(receipt));
+            Ok::<_, io::Error>(unsigned && !self.at(n, ".opened").try_exists()?)
+        };
+        let mut found = Vec::new();
+        for n in self.newer()? {
+            if !unsigned(n)? {
+                continue;
+            }
+            let lock = match lock_file(&self.at(n, "")) {
+                // Another copy has just deleted it.
+                Err(why) if why.kind() == io::ErrorKind::NotFound => continue,
+                opened => opened?,
+            };
+            // Or it has replaced it just before.
+            if lock.try_lock().is_ok() && unsigned(n)? {
+                found.push((n, lock));
+            }
+        }
+        Ok(found)
+    }
+
+    /// No start takes a loaded version any more that none of `keys` signed.
+    pub(crate) fn unchoose_unsigned(&self, keys: Option<&Keys>) -> io::Result<()> {
+        for (n, _lock) in self.unsigned(keys)? {
+            self.unmark(n, ".chosen")?;
+        }
+        Ok(())
+    }
+
+    /// The same, and then it is deleted. All marks go first: one without its folder would
+    /// put aside, or choose, the next version with this number. Then the receipts: what a
+    /// stop leaves of a folder is no version, and loading replaces it.
+    pub(crate) fn drop_unsigned(&self, keys: &Keys) -> io::Result<()> {
+        let unsigned = self.unsigned(Some(keys))?;
+        for mark in [".chosen", ".failed"] {
+            for (n, _lock) in &unsigned {
+                self.unmark(*n, mark)?;
+            }
+        }
+        for (n, _lock) in &unsigned {
+            let folder = self.at(*n, "");
+            fs::remove_file(folder.join(RECEIPT))?;
+            fs::remove_dir_all(folder)?;
+        }
+        Ok(())
+    }
+
+    fn unmark(&self, version: u64, mark: &str) -> io::Result<()> {
+        match fs::remove_file(self.at(version, mark)) {
+            Err(why) if why.kind() != io::ErrorKind::NotFound => Err(why),
+            _ => Ok(()),
+        }
     }
 
     fn choice(&self, number: u64) -> io::Result<PathBuf> {
@@ -315,11 +408,7 @@ impl Versions {
         lock.try_lock().map_err(busy)?;
         let done = (|| {
             // Another copy may have finished while this one was starting.
-            if self.is_ready(version)
-                && (receipt.is_none()
-                    || self.receipt(version).as_deref() == receipt
-                    || self.at(version, ".opened").try_exists()?)
-            {
+            if self.holds(version, receipt)? {
                 return Ok(());
             }
             for old in fs::read_dir(&part)? {
@@ -491,10 +580,7 @@ impl Versions {
             }
             if !part && version < self.own {
                 for mark in [".opened", ".chosen", ".failed", ".ended"] {
-                    match fs::remove_file(self.at(version, mark)) {
-                        Err(why) if why.kind() != io::ErrorKind::NotFound => return Err(why),
-                        _ => {}
-                    }
+                    self.unmark(version, mark)?;
                 }
             }
         }
@@ -509,7 +595,7 @@ impl Versions {
         self.folder.join(format!("{version}{rest}"))
     }
 
-    fn sync(&self) -> io::Result<()> {
+    pub(crate) fn sync(&self) -> io::Result<()> {
         sync_folder(&self.folder)
     }
 }

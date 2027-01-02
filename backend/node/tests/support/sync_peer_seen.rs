@@ -18,6 +18,8 @@ pub const OLD_KEYS: [&str; 2] = [
     "sibling confirmed after it joined read under a later key from before",
 ];
 pub const ROTATIONS: &str = "rotations";
+/// A wrap came in between a record and the first look at it.
+pub const KEY_TAKEN_AFTER: &str = "sending key given up right after a record under it";
 pub const WRITER_LOSSES: &str = "writer losses";
 pub const WRITER_REGAINS: &str = "writer regains";
 pub const DAMAGED_WRAPS: &str = "damaged wraps";

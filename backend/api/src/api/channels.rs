@@ -30,6 +30,7 @@ impl SessionRuntime {
                 dimmed: c.summary.dimmed,
                 needs_newer: c.summary.needs_newer,
                 newest_message: c.newest_message,
+                empty: c.empty,
                 unconfirmed: c.unconfirmed,
                 unconfirmed_at_leave: c.unconfirmed_at_leave,
             })

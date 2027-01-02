@@ -3,6 +3,8 @@
   pub field lalia_release::Built.keys: crate::keys::Keys
   pub field lalia_release::Built.number: u64
   pub field lalia_release::Built.version: String
+  pub field lalia_release::Choice.address: Option<Address>
+  pub field lalia_release::Choice.key: Option<crate::Keys>
   pub field lalia_release::File.sha256: [u8; 32]
   pub field lalia_release::File.size: u64
   pub field lalia_release::Keys.generation: u64
@@ -41,6 +43,7 @@
   pub field lalia_release::package::Rights.shown: bool
   pub field lalia_release::package::Rights.unread: bool
   variant lalia_release::Answer::BadSignature
+  variant lalia_release::Answer::Below { version: String, number: u64 }
   variant lalia_release::Answer::Newer { release: crate::manifest::Manifest, file: crate::manifest::File }
   variant lalia_release::Answer::NotForThisSystem { version: String }
   variant lalia_release::Answer::OtherContent
@@ -77,9 +80,12 @@
   variant lalia_release::update::Problem::Offline
   variant lalia_release::update::Problem::Permission
   variant lalia_release::update::Problem::Stopped
+impl Clone for lalia_release::Address
 impl Clone for lalia_release::Answer
 impl Clone for lalia_release::BadKeys
 impl Clone for lalia_release::Built
+impl Clone for lalia_release::Choice
+impl Clone for lalia_release::Damaged
 impl Clone for lalia_release::File
 impl Clone for lalia_release::Keys
 impl Clone for lalia_release::Manifest
@@ -93,19 +99,25 @@ impl Clone for lalia_release::update::Problem
 impl Clone for lalia_release::update::Request
 impl Clone for lalia_release::update::Update
 impl Copy for lalia_release::BadKeys
+impl Copy for lalia_release::Damaged
 impl Copy for lalia_release::Refused
 impl Copy for lalia_release::Unreadable
 impl Copy for lalia_release::package::Rights
 impl Copy for lalia_release::update::Problem
 impl Copy for lalia_release::update::Request
+impl Debug for lalia_release::Address
 impl Debug for lalia_release::Answer
 impl Debug for lalia_release::BadKeys
 impl Debug for lalia_release::Built
+impl Debug for lalia_release::Choice
+impl Debug for lalia_release::Damaged
 impl Debug for lalia_release::Failed
 impl Debug for lalia_release::File
+impl Debug for lalia_release::Forget
 impl Debug for lalia_release::Keys
 impl Debug for lalia_release::Manifest
 impl Debug for lalia_release::Refused
+impl Debug for lalia_release::Trust
 impl Debug for lalia_release::Unreadable
 impl Debug for lalia_release::Versions
 impl Debug for lalia_release::package::Invalid
@@ -116,15 +128,20 @@ impl Debug for lalia_release::update::Offer
 impl Debug for lalia_release::update::Problem
 impl Debug for lalia_release::update::Request
 impl Debug for lalia_release::update::Update
+impl Default for lalia_release::Choice
 impl Default for lalia_release::package::Request
 impl Default for lalia_release::package::Rights
 impl Default for lalia_release::update::Update
 impl Display for lalia_release::BadKeys
 impl Display for lalia_release::Unreadable
 impl Display for lalia_release::package::Invalid
+impl Eq for lalia_release::Address
 impl Eq for lalia_release::Answer
 impl Eq for lalia_release::BadKeys
+impl Eq for lalia_release::Choice
+impl Eq for lalia_release::Damaged
 impl Eq for lalia_release::File
+impl Eq for lalia_release::Keys
 impl Eq for lalia_release::Manifest
 impl Eq for lalia_release::Refused
 impl Eq for lalia_release::Unreadable
@@ -141,9 +158,13 @@ impl Error for lalia_release::package::Invalid
 impl From<Error> for lalia_release::Failed
 impl From<Refused> for lalia_release::Answer
 impl From<Refused> for lalia_release::Refused
+impl PartialEq for lalia_release::Address
 impl PartialEq for lalia_release::Answer
 impl PartialEq for lalia_release::BadKeys
+impl PartialEq for lalia_release::Choice
+impl PartialEq for lalia_release::Damaged
 impl PartialEq for lalia_release::File
+impl PartialEq for lalia_release::Keys
 impl PartialEq for lalia_release::Manifest
 impl PartialEq for lalia_release::Refused
 impl PartialEq for lalia_release::Unreadable
@@ -154,9 +175,13 @@ impl PartialEq for lalia_release::update::Offer
 impl PartialEq for lalia_release::update::Problem
 impl PartialEq for lalia_release::update::Request
 impl PartialEq for lalia_release::update::Update
+impl StructuralPartialEq for lalia_release::Address
 impl StructuralPartialEq for lalia_release::Answer
 impl StructuralPartialEq for lalia_release::BadKeys
+impl StructuralPartialEq for lalia_release::Choice
+impl StructuralPartialEq for lalia_release::Damaged
 impl StructuralPartialEq for lalia_release::File
+impl StructuralPartialEq for lalia_release::Keys
 impl StructuralPartialEq for lalia_release::Manifest
 impl StructuralPartialEq for lalia_release::Refused
 impl StructuralPartialEq for lalia_release::Unreadable
@@ -181,17 +206,32 @@ pub fn lalia_release::package::open(object: &[u8]) -> Result<Package<'_>, Invali
 pub fn lalia_release::package::oversized(file: impl std::io::Read) -> std::io::Result<Invalid>
 pub fn lalia_release::package::signed_header(publisher: &str, name: &str, declarations: &str, rights: &str, component: &[u8]) -> Result<String, Invalid>
 pub fn lalia_release::package::valid_name(name: &str) -> bool
-pub lalia_release::Built::fn answer(self: &Self, object: &[u8], installed: Option<&Manifest>, system: &str) -> Answer
+pub lalia_release::Address::fn as_str(self: &Self) -> &str
+pub lalia_release::Address::fn is_local(self: &Self) -> bool
+pub lalia_release::Address::fn read(line: &str) -> Option<Self>
+pub lalia_release::Built::fn answer(self: &Self, choice: &Choice, object: &[u8], installed: Option<&Manifest>, system: &str) -> Answer
 pub lalia_release::Built::fn find(library: &[u8]) -> Option<Self>
 pub lalia_release::Built::fn this() -> Option<Self>
+pub lalia_release::Choice::fn keys<'a>(self: &'a Self, built: &'a Built) -> &'a Keys
+pub lalia_release::Keys::fn fingerprints(self: &Self) -> impl Iterator<Item = String>
+pub lalia_release::Keys::fn hold(self: &Self, other: &Self) -> bool
 pub lalia_release::Keys::fn lines(self: &Self) -> impl Iterator<Item = String>
+pub lalia_release::Keys::fn one(line: &str) -> Option<Self>
+pub lalia_release::Keys::fn public(self: &Self) -> impl Iterator<Item = String>
 pub lalia_release::Keys::fn read(text: &str) -> Result<Self, BadKeys>
 pub lalia_release::Keys::fn sha256(self: &Self) -> [u8; 32]
 pub lalia_release::Manifest::fn write(self: &Self) -> Result<String, Unreadable>
+pub lalia_release::Trust::fn check(self: &Self, release: Vec<u8>) -> Option<Result<Offer, Box<Answer>>>
+pub lalia_release::Trust::fn choose(self: &mut Self, wanted: &Choice) -> (Option<Forget>, io::Result<()>)
+pub lalia_release::Trust::fn follow(self: &mut Self) -> Option<Forget>
+pub lalia_release::Trust::fn follow_ready(self: &mut Self, ready: &Offer) -> Option<Forget>
+pub lalia_release::Trust::fn saved(self: &Self) -> Result<&Choice, Damaged>
+pub lalia_release::Trust::fn start(built: Built, versions: Versions, system: &'static str) -> io::Result<(Self, Option<Offer>)>
 pub lalia_release::Versions::fn choose(self: &Self, number: u64) -> io::Result<()>
+pub lalia_release::Versions::fn clear_stopped_saves(self: &Self) -> io::Result<()>
 pub lalia_release::Versions::fn failed(self: &Self, number: u64) -> bool
 pub lalia_release::Versions::fn folder(self: &Self) -> &Path
-pub lalia_release::Versions::fn installed(self: &Self, built: &Built) -> Option<Manifest>
+pub lalia_release::Versions::fn installed(self: &Self, built: &Built, choice: &Choice) -> Option<Manifest>
 pub lalia_release::Versions::fn is_ready(self: &Self, version: u64) -> bool
 pub lalia_release::Versions::fn load(self: &Self, version: u64, file: &File, source: impl Read, progress: impl FnMut(u64)) -> Result<(), Failed>
 pub lalia_release::Versions::fn load_offer(self: &Self, offer: &Offer, source: impl Read, progress: impl FnMut(u64), wanted: impl Fn() -> bool) -> Result<(), Failed>
@@ -200,13 +240,15 @@ pub lalia_release::Versions::fn number(self: &Self) -> u64
 pub lalia_release::Versions::fn of(program: &Path) -> Option<Self>
 pub lalia_release::Versions::fn place_folder(self: &Self) -> &Path
 pub lalia_release::Versions::fn restart(self: &Self) -> io::Result<()>
+pub lalia_release::Versions::fn save_choice(self: &Self, choice: &Choice) -> io::Result<()>
+pub lalia_release::Versions::fn saved_choice(self: &Self) -> Result<Choice, Damaged>
 pub lalia_release::Versions::fn starter(self: &Self) -> PathBuf
 pub lalia_release::Versions::fn tidy(self: &Self) -> io::Result<fs::File>
 pub lalia_release::Versions::fn try_choice(self: &Self, number: u64) -> io::Result<()>
-pub lalia_release::Versions::fn waiting(self: &Self, built: &Built, system: &str) -> io::Result<Option<Offer>>
+pub lalia_release::Versions::fn waiting(self: &Self, built: &Built, choice: &Choice, system: &str) -> io::Result<Option<Offer>>
 pub lalia_release::package::Request::fn parse(declarations: &str, rights: &str) -> Result<Self, Invalid>
 pub lalia_release::package::Rights::fn valid(self: Self) -> bool
-pub lalia_release::update::Offer::fn check(built: &Built, installed: Option<&Manifest>, system: &str, object: Vec<u8>) -> Result<Self, Box<Answer>>
+pub lalia_release::update::Offer::fn check(built: &Built, choice: &Choice, installed: Option<&Manifest>, system: &str, object: Vec<u8>) -> Result<Self, Box<Answer>>
 pub lalia_release::update::Offer::fn file(self: &Self) -> &File
 pub lalia_release::update::Offer::fn number(self: &Self) -> u64
 pub lalia_release::update::Offer::fn object(self: &Self) -> &[u8]
@@ -216,6 +258,7 @@ pub lalia_release::update::Update::fn cancel(self: &mut Self)
 pub lalia_release::update::Update::fn closed(self: &mut Self, accepted: bool) -> Option<u64>
 pub lalia_release::update::Update::fn closing(self: &Self) -> bool
 pub lalia_release::update::Update::fn finish(self: &mut Self, id: Request, result: Result<(), Problem>)
+pub lalia_release::update::Update::fn forget(self: &mut Self, now: Forget)
 pub lalia_release::update::Update::fn fresh(self: &mut Self, id: Request, next: Offer) -> Option<Offer>
 pub lalia_release::update::Update::fn load(self: &mut Self) -> Option<Request>
 pub lalia_release::update::Update::fn loading(self: &Self) -> Option<Request>
@@ -233,11 +276,16 @@ pub lalia_release::update::Update::fn target(self: &Self) -> Option<&Offer>
 pub mod lalia_release
 pub mod lalia_release::package
 pub mod lalia_release::update
+pub struct lalia_release::Address
 pub struct lalia_release::BadKeys
 pub struct lalia_release::Built
+pub struct lalia_release::Choice
+pub struct lalia_release::Damaged
 pub struct lalia_release::File
+pub struct lalia_release::Forget
 pub struct lalia_release::Keys
 pub struct lalia_release::Manifest
+pub struct lalia_release::Trust
 pub struct lalia_release::Unreadable
 pub struct lalia_release::Versions
 pub struct lalia_release::package::Package<'a>
@@ -246,14 +294,19 @@ pub struct lalia_release::package::Rights
 pub struct lalia_release::update::Offer
 pub struct lalia_release::update::Request
 pub struct lalia_release::update::Update
+pub use lalia_release::Address (= choice::Address)
 pub use lalia_release::Answer (= answer::Answer)
 pub use lalia_release::BadKeys (= keys::BadKeys)
 pub use lalia_release::Built (= built::Built)
+pub use lalia_release::Choice (= choice::Choice)
+pub use lalia_release::Damaged (= choice::Damaged)
 pub use lalia_release::Failed (= versions::Failed)
 pub use lalia_release::File (= manifest::File)
+pub use lalia_release::Forget (= choice::Forget)
 pub use lalia_release::Keys (= keys::Keys)
 pub use lalia_release::Manifest (= manifest::Manifest)
 pub use lalia_release::Refused (= signature::Refused)
+pub use lalia_release::Trust (= choice::Trust)
 pub use lalia_release::Unreadable (= manifest::Unreadable)
 pub use lalia_release::Versions (= versions::Versions)
 pub use lalia_release::no_way_back (= versions::no_way_back)

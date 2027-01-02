@@ -13,7 +13,6 @@ import 'package:flutter/services.dart';
 
 import '../core/core.dart' show CoreFailure, DiskIoFailure;
 import '../core/line_core.dart' show HistoryRecovery, RecoveryStatus;
-import '../core/network_pairing.dart' show FriendProfile;
 import '../core/open_io.dart'
     show askToClose, closeWindow, endOf, finishUpdate, leaveApp;
 import '../core/voice.dart' show VoiceCore;
@@ -35,18 +34,15 @@ import 'dialogs.dart';
 import 'extension_pane.dart' show ExtensionPane, PaneDrafts;
 import 'file_browser.dart';
 import 'file_card.dart' show byteSize;
-import 'friend_networks.dart';
 import 'hint.dart';
 import 'ident.dart';
 import 'key_fence.dart';
 import 'keys.dart';
-import 'members.dart';
 import 'layout_sides.dart';
 import 'message_text.dart';
 import 'model.dart';
 import 'pane.dart';
 import 'replacement.dart';
-import 'room.dart';
 import 'scenario.dart';
 import 'share.dart';
 import 'sidebar.dart';
@@ -193,7 +189,6 @@ class LaliaApp extends StatelessWidget {
     this.onOpenSetup,
     this.onRecoveryFolder,
     this.onReopenChat,
-    this.networks,
     this.around,
     this.look = Look.standard,
   });
@@ -207,7 +202,6 @@ class LaliaApp extends StatelessWidget {
   final void Function({required bool showAlerts})? onOpenSetup;
   final Future<void> Function(String)? onRecoveryFolder;
   final VoidCallback? onReopenChat;
-  final FriendNetworks? networks;
 
   /// Whether what is typed into a composer the keyboard is leaving is
   /// passed on to the active item's: in a browser, where the keys come
@@ -234,7 +228,6 @@ class LaliaApp extends StatelessWidget {
       onOpenSetup: onOpenSetup,
       onRecoveryFolder: onRecoveryFolder,
       onReopenChat: onReopenChat,
-      networks: networks,
     ),
   );
 }
@@ -251,7 +244,6 @@ class Shell extends StatefulWidget {
     this.onOpenSetup,
     this.onRecoveryFolder,
     this.onReopenChat,
-    this.networks,
   });
 
   final Store store;
@@ -260,7 +252,6 @@ class Shell extends StatefulWidget {
   final void Function({required bool showAlerts})? onOpenSetup;
   final Future<void> Function(String)? onRecoveryFolder;
   final VoidCallback? onReopenChat;
-  final FriendNetworks? networks;
 
   @override
   State<Shell> createState() => ShellState();
@@ -273,10 +264,6 @@ class ShellState extends State<Shell> {
   final _paneDrafts = PaneDrafts();
   final Map<String, FocusNode> _focus = {};
   final _headerFocus = FocusNode(debugLabel: 'header');
-  // Friends is a workspace, not a modal. Tab must reach the call bar.
-  final _friendsFocus = FocusScopeNode(
-    traversalEdgeBehavior: TraversalEdgeBehavior.parentScope,
-  );
   late final AppLifecycleListener _lifecycle;
 
   Store get store => widget.store;
@@ -286,43 +273,6 @@ class ShellState extends State<Shell> {
   bool _missedDrop = false;
   final _soundMenu = MenuController();
   String? _closeError;
-  bool _switching = false;
-
-  Future<void> _switchNetwork(FriendProfile target, String recipient) async {
-    final networks = widget.networks!;
-    final source = friendProfile(networks.profiles.profile, state);
-    final dialog = state.dialog;
-    if (_closing ||
-        source == null ||
-        !state.inFriends ||
-        dialog is! MembersDialog ||
-        dialog.review != null ||
-        dialog.scope != state.memberScope ||
-        !networks.listed.contains(target) ||
-        store.usingMedia) {
-      return;
-    }
-    _switching = true;
-    _stopInput();
-    try {
-      final closed = await _exitForSetup('Switch network');
-      if (!mounted) return;
-      if (!closed) {
-        _switching = false;
-        _resumeInput();
-        return;
-      }
-      await networks.switchTo(source, target, recipient, dialog.query);
-    } on Object catch (error, stack) {
-      _trace(error, stack);
-      if (mounted) {
-        setState(
-          () => _closeError =
-              'Could not switch networks or reopen chat. Restart Lalia.',
-        );
-      }
-    }
-  }
 
   Future<void> _openSetup() async {
     final dialog = state.dialog;
@@ -348,7 +298,8 @@ class ShellState extends State<Shell> {
     // reattaching; none of those arrivals is a new call.
     if (_usesSessions) _announce();
     setState(() => _closing = false);
-    _onState();
+    // The time zone can have changed while nobody listened.
+    store.dayChanged();
     if (_missedDrop) {
       _missedDrop = false;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -423,7 +374,6 @@ class ShellState extends State<Shell> {
   }
 
   Future<AppExitResponse> _answerExit() async {
-    if (_switching && _closeError == null) return AppExitResponse.cancel;
     final wasClosing = _closing;
     if (!wasClosing) _stopInput();
     try {
@@ -699,7 +649,6 @@ class ShellState extends State<Shell> {
   void dispose() {
     _dateChange?.cancel();
     _lifecycle.dispose();
-    _friendsFocus.dispose();
     _headerFocus.dispose();
     FocusManager.instance.removeEarlyKeyEventHandler(_onKey);
     FocusManager.instance.removeListener(_onFocus);
@@ -790,27 +739,24 @@ class ShellState extends State<Shell> {
     return conv.editing?.msg == edit ? conv.editing!.draft : null;
   }
 
-  FocusNode focusNode(String chat) =>
-      _focus.putIfAbsent(chat, () {
-          final node = FocusNode(debugLabel: 'compose:$chat');
-          // Whatever is being written in is the active item, however
-          // the keyboard came to it: so that what is typed next, and
-          // Enter, go where the caret is.  The keyboard leads only from
-          // where the state had put it: while it is on its way to an
-          // item the state has just made active, or is given back to
-          // an earlier one by a menu that closes, the state leads.
-          node.addListener(() {
-            if (!node.hasFocus) return;
-            if (chat == _focusTarget) {
-              _arrived = true;
-            } else if (_arrived && _onTop && state.isOpen(chat)) {
-              store.dispatch(FocusItem(chat));
-            }
-          });
-          return node;
-        })
-        // Tab moves within the active pane; a click activates another.
-        ..skipTraversal = chat != state.activeChat;
+  FocusNode focusNode(String chat) => _focus.putIfAbsent(chat, () {
+    final node = FocusNode(debugLabel: 'compose:$chat');
+    // Whatever is being written in is the active item, however
+    // the keyboard came to it: so that what is typed next, and
+    // Enter, go where the caret is.  The keyboard leads only from
+    // where the state had put it: while it is on its way to an
+    // item the state has just made active, or is given back to
+    // an earlier one by a menu that closes, the state leads.
+    node.addListener(() {
+      if (!node.hasFocus) return;
+      if (chat == _focusTarget) {
+        _arrived = true;
+      } else if (_arrived && _onTop && state.isOpen(chat)) {
+        store.dispatch(FocusItem(chat));
+      }
+    });
+    return node;
+  });
 
   void _onTyped(String chat, String? edit, DraftController c) {
     final now = _text(chat, edit);
@@ -1349,7 +1295,6 @@ class ShellState extends State<Shell> {
             onLeft: sides!.left.containsKey(col.key),
           ),
         );
-        final friends = state.inFriends;
         final gap = Look.of(context).gap;
         final chats = m.Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1367,7 +1312,7 @@ class ShellState extends State<Shell> {
             ],
             Expanded(
               key: const ValueKey('strip'),
-              child: _withRoom(fit, drawer, mentions),
+              child: _strip(fit, drawer, mentions),
             ),
             if (sides != null)
               for (final col in sides.right.entries) ...[
@@ -1389,28 +1334,15 @@ class ShellState extends State<Shell> {
             Padding(
               padding: inset,
               child: ExcludeSemantics(
-                excluding: _covered && !friends,
+                excluding: _covered,
                 child: ExcludeFocus(
-                  excluding: _covered && !friends,
+                  excluding: _covered,
                   child: Column(
                     children: [
-                      TitleBar(store: store, friends: friends),
+                      TitleBar(store: store),
                       if (state.coreStopped case final reason?)
                         _stopped(reason),
-                      Expanded(
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            ExcludeFocus(
-                              excluding: friends,
-                              child: Offstage(offstage: friends, child: chats),
-                            ),
-                            if (state.dialog case MembersDialog directory
-                                when friends)
-                              _friends(directory),
-                          ],
-                        ),
-                      ),
+                      Expanded(child: chats),
                       if (state.core.simulated) ScenarioBar(store: store),
                     ],
                   ),
@@ -1433,7 +1365,7 @@ class ShellState extends State<Shell> {
                 child: sidebar,
               ),
             ],
-            if (state.dialog != null && !friends)
+            if (state.dialog != null)
               state.dialog is AppearanceDialog
                   ? LaliaColours(child: dialog)
                   : dialog,
@@ -1537,86 +1469,6 @@ class ShellState extends State<Shell> {
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _friends(MembersDialog directory) => FocusScope(
-    node: _friendsFocus,
-    autofocus: true,
-    child: Center(
-      child: Container(
-        constraints: const BoxConstraints(maxWidth: 720),
-        padding: const EdgeInsets.all(Lalia.pad),
-        decoration: BoxDecoration(
-          color: Look.of(context).dialog,
-          borderRadius: Look.of(context).tileCorners,
-        ),
-        child: directory.scope != state.memberScope || state.coreStopped != null
-            ? const Text('This network’s directory is unavailable.')
-            : MemberList(
-                state: state,
-                directory: directory,
-                dispatch: store.dispatch,
-                networks: widget.networks,
-                switchNetwork: store.usingMedia ? null : _switchNetwork,
-              ),
-      ),
-    ),
-  );
-
-  /// The strip, and the old watch room while its panel is open: as one more
-  /// column beside the chat where two fit, and above the chat where one
-  /// does.  The strip is the same child either way, so no pane is built
-  /// anew when the room comes or goes.
-  Widget _withRoom(int fit, bool drawer, bool mentions) {
-    final look = Look.of(context);
-    final open = store.watch.open;
-    final beside = fit > 1;
-    Widget panel() => RoomPanel(store: store);
-    return LayoutBuilder(
-      builder: (context, box) => Flex(
-        direction: beside ? Axis.horizontal : Axis.vertical,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (open && !beside) ...[
-            SizedBox(
-              key: const ValueKey('room'),
-              // By the window: when somebody comes and the bar of voice grows,
-              // the chat gives way, and the film's buttons stay.
-              // In a short window, or with large text, its buttons need more.
-              height: min(
-                max(
-                  MediaQuery.sizeOf(context).height * .46,
-                  320 * lineScale(context),
-                ),
-                max(0, box.maxHeight - look.gap) * .66,
-              ),
-              child: ClipRRect(borderRadius: look.tileCorners, child: panel()),
-            ),
-            SizedBox(height: look.gap),
-          ],
-          Expanded(
-            key: const ValueKey('strip'),
-            child: _strip(open && beside ? fit - 1 : fit, drawer, mentions),
-          ),
-          if (open && beside) ...[
-            SizedBox(width: look.gap),
-            SizedBox(
-              key: const ValueKey('room'),
-              // Give the picture spare width, leaving a readable column
-              // for each chat. A short window needs less room for video.
-              width: max(
-                (box.maxWidth - look.gap) / fit,
-                min(
-                  box.maxHeight * 4 / 3,
-                  box.maxWidth - look.gap - 360 * (fit - 1),
-                ),
-              ),
-              child: ClipRRect(borderRadius: look.tileCorners, child: panel()),
-            ),
-          ],
-        ],
       ),
     );
   }
@@ -2142,6 +1994,12 @@ class ShellState extends State<Shell> {
     double scale,
     int lines,
   ) {
+    // Tab moves within the active pane; a click activates another.
+    for (final MapEntry(key: chat, value: node) in _focus.entries) {
+      node.skipTraversal = chat != state.activeChat;
+    }
+    final shown = {for (final item in state.visibleItems) item.number};
+    _paneViews.removeWhere((number, _) => !shown.contains(number));
     final focused = state.activeSpace.column;
     final gap = Look.of(context).gap;
     double width(int j) =>
@@ -2218,6 +2076,44 @@ class ShellState extends State<Shell> {
     });
   }
 
+  /// The same pane as the last time, if nothing but the store can have changed
+  /// it: a pane hears of that by itself.
+  PaneView _paneView(
+    LayoutItem item, {
+    required bool drawer,
+    required bool arrange,
+    required bool folded,
+  }) {
+    final chat = item.chat;
+    final setup = widget.onOpenSetup != null, passOn = widget.passOn;
+    final last = _paneViews[item.number];
+    if (last != null &&
+        last.chat == chat &&
+        last.store == store &&
+        last.canOpenSetup == setup &&
+        last.passOn == passOn &&
+        last.showMenu == drawer &&
+        last.arrange == arrange &&
+        last.folded == folded) {
+      return last;
+    }
+    return _paneViews[item.number] = PaneView(
+      key: ValueKey(ident('pane', chat)),
+      store: store,
+      chat: chat,
+      canOpenSetup: setup,
+      passOn: passOn,
+      focusNode: focusNode(chat),
+      paneDrafts: _paneDrafts,
+      headerFocus: _headerFocus,
+      showMenu: drawer,
+      arrange: arrange,
+      folded: folded,
+    );
+  }
+
+  final _paneViews = <int, PaneView>{};
+
   /// A column in [box]: its items one above the other at the [heights]
   /// the model gives them, [unit] pixels to the line and each with the
   /// divider above it, or its focused item alone when there are none to
@@ -2232,22 +2128,15 @@ class ShellState extends State<Shell> {
     bool drawer,
   ) {
     Widget pane(LayoutItem item, Rect at) => Positioned.fromRect(
-      key: ValueKey(ident('item', item.chat)),
+      key: ValueKey(('item', item.number)),
       rect: at,
       child: MetaData(
         metaData: (fileChat: item.chat),
         child: ClipRRect(
           borderRadius: Look.of(context).tileCorners,
-          child: PaneView(
-            key: ValueKey(ident('pane', item.chat)),
-            store: store,
-            chat: item.chat,
-            canOpenSetup: widget.onOpenSetup != null,
-            passOn: widget.passOn,
-            focusNode: focusNode(item.chat),
-            paneDrafts: _paneDrafts,
-            headerFocus: _headerFocus,
-            showMenu: drawer,
+          child: _paneView(
+            item,
+            drawer: drawer,
             arrange: arrange,
             folded: heights == null && column.items.length > 1,
           ),

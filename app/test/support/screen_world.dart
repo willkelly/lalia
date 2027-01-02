@@ -19,7 +19,7 @@ import 'app_service.dart';
 import 'extension_gestures.dart';
 import 'note_gestures.dart' show closeNotes;
 import 'profiles.dart';
-import 'app.dart' show chord, coveredByReactions;
+import 'app.dart' show checkPanesCurrent, chord, coveredByReactions;
 import 'screen_devices.dart';
 import 'screen_erases.dart';
 import 'screen_model.dart';
@@ -1174,6 +1174,11 @@ class World {
     _done.clear();
   }
 
+  /// That no pane was left as it was, with what only a real core sends.
+  Future<void> checkPanes() async {
+    if (window.runs) await checkPanesCurrent(tester, window.store, _doing);
+  }
+
   final _covered = <String>{};
   var _ended = false;
 
@@ -1246,7 +1251,6 @@ _Front _page(UiEvent open) => (
 final _fronts = <String, _Front>{
   'settings': _page(const OpenSettings()),
   'overview': _page(const OpenOverview()),
-  'friends': _page(const OpenMembers(friends: true)),
   'members': _page(const OpenMembers()),
   'search': _page(const OpenPicker()),
   'drafts': _page(const ReviewDrafts()),

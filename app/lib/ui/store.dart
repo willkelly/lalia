@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:convert' show jsonEncode;
-import 'dart:developer' show Timeline, log;
+import 'dart:developer' show log;
 import 'dart:math' show min;
 
 import 'package:flutter/foundation.dart';
@@ -35,18 +35,15 @@ import 'desktop_media.dart';
 import 'drafts.dart';
 import 'drafts_io.dart';
 import 'film.dart';
-import 'general_watch.dart';
 import 'klipy.dart';
 import 'launch.dart';
 import 'mention_names.dart';
 import 'model.dart';
 import 'path.dart';
 import 'path_io.dart' show downloadPath;
-import 'player.dart';
 import 'player_channel.dart' show LocalSound;
 import 'subtitle_choices.dart';
 import 'theme_file.dart';
-import 'watch.dart';
 
 part 'store_drafts.dart';
 part 'store_extensions.dart';
@@ -87,85 +84,20 @@ class Store extends ChangeNotifier {
     }
     final storage = drafts ?? draftsFor(core);
     _drafts = storage == null ? null : _DraftQueue(this, storage);
-    _born = now();
     if (core case final ExtensionHost host) {
       unawaited(_checkExtensions(host));
     }
-    // Listened to from the start and for as long as the window lives:
-    // a device closes its players when nobody listens.
-    _said = player?.events.listen(
-      (event) => _play(DeviceSaid(event, nowMs: now(), sinceMs: _born)),
-      onError: (Object e) =>
-          _play(DeviceLost(e is PlayerFailure ? e.kind : 'unknown')),
-      onDone: () => _play(const DeviceLost('closed')),
-    );
+    // A device closes its players when nobody listens.
+    _said = player?.events.listen(null, onError: (Object _) {});
     if (player case final LocalSound sound) {
       sound.chosen.addListener(_keepVolume);
     }
-    void receive(Snapshot s, int at) {
+    void receive(Snapshot s) {
       _clearOpening();
-      final late = _state.baseline && s.rev <= _state.core.rev;
       final request = _registrations.remove(s.seq);
-      final action = _watching.remove(s.seq);
-      final op = _watch.outstanding[action];
-      final located = _locating.remove(s.seq);
-      dispatch(
-        CoreSnapshot(
-          request == null && action == null && located == null
-              ? s
-              : s.unprompted,
-          located: located == null ? null : s.seq,
-        ),
-      );
+      dispatch(CoreSnapshot(request == null ? s : s.unprompted));
       if (_state.coreStopped != null) return;
       register(AccountArrived(s.account, seq: request, answer: s.answer));
-      final network = _state.core.networkId != null;
-      // An overtaken answer can settle a request but cannot reinstate
-      // an invitation or a withdrawn file. Reconcile before using a path.
-      _applyWatch(
-        WatchArrived.from(
-          network && late ? _state.core : s.settled,
-          atMs: at,
-          seq: action,
-        ),
-      );
-      if (network) {
-        _follow(at, answered: !late && s.error == null ? op : null);
-      }
-      if (located != null) {
-        // The path and its stamp, from this one answer.
-        final (file, request, streamSize) = located;
-        final path = s.error == null ? s.filePath : null;
-        final usable =
-            path != null &&
-            switch (streamSize) {
-              final size? =>
-                !late &&
-                    s.watchStreaming &&
-                    _state.file(file)?.blob.size == size &&
-                    validStream(path, s.fileStamp, size),
-              null when network =>
-                !late &&
-                    !s.watchStreaming &&
-                    !(s.fileStamp?.startsWith('stream:') ?? false) &&
-                    !path.contains('\x00') &&
-                    pathProblem(path) == null,
-              null => isFullPath(path),
-            };
-        final busy = s.fileError == 'file_busy' || s.errorKind == 'file_busy';
-        _play(
-          !usable
-              ? MediaRefused(
-                  file,
-                  request: request,
-                  kind: busy ? 'file_busy' : 'file',
-                )
-              : s.fileStampBad
-              ? MediaRefused(file, request: request, kind: 'stamp')
-              : MediaLocated(file, path, request: request, stamp: s.fileStamp),
-        );
-      }
-      if (!network) _follow(at);
     }
 
     if (core case final LineCore peer) {
@@ -188,11 +120,7 @@ class Store extends ChangeNotifier {
     _snapshots = core.snapshots.listen(
       (s) {
         if (_state.coreStopped != null) return;
-        // Preserve the time of arrival even while reading the checkpoint.
-        final at = now();
-        if (_drafts?.defer(s.settled, () => receive(s, at)) != true) {
-          receive(s, at);
-        }
+        if (_drafts?.defer(s.settled, () => receive(s)) != true) receive(s);
       },
       onError: (Object e) {
         if (e is LockedCore) locked = e;
@@ -656,13 +584,11 @@ class Store extends ChangeNotifier {
   /// by the `seq` it went out with.
   final Map<int, int> _registrations = {};
 
-  /// This device's monotonic clock, in milliseconds: when a snapshot
-  /// came, and how long ago that is when the playhead is drawn.  Read,
-  /// never waited on.
+  /// A clock in milliseconds that never goes back, for a film that I watch
+  /// alone.
   final int Function() now;
 
-  /// Calendar instants are wall time, independent of the player's
-  /// monotonic clock. Read on input, foregrounding and core arrivals.
+  /// Calendar instants are wall time, not of [now]. Read on input, foregrounding and core arrivals.
   final int Function() wallClock;
   final CalendarOffset calendarOffset;
   int _zoneRevision = 0;
@@ -683,111 +609,13 @@ class Store extends ChangeNotifier {
   CalendarMoment get calendarTime =>
       (nowMs: wallClock(), offset: calendarOffset);
 
-  /// The one clock for the room's playhead and for what a player says
-  /// (`at_us`): microseconds of `CLOCK_MONOTONIC` on Linux, kept in
-  /// milliseconds.  [Timeline.now] reads that clock with its own origin
-  /// (the VM's `Timeline_getTraceClock` is `OS::GetCurrentMonotonicMicros`,
-  /// which on Linux is `clock_gettime(CLOCK_MONOTONIC)`), so it gives
-  /// the origin once; a [Stopwatch], which runs on the same clock but
-  /// counts from its own start, carries it forward.  Where the origin
-  /// cannot be had the clock still runs, from zero, and a player's
-  /// moments are then seen not to be on it (`PlayerUi.foreign`).
   static int Function() _monotonic() {
-    final origin = Timeline.now;
     final watch = Stopwatch()..start();
-    return () =>
-        ((origin > 0 ? origin : 0) + watch.elapsedMicroseconds) ~/ 1000;
+    return () => watch.elapsedMilliseconds;
   }
 
-  /// What the window adds to the core's watch room, which [watchStep]
-  /// decides.
-  WatchUi get watch => _watch;
-  WatchUi _watch = WatchUi();
-
-  bool get usingMedia =>
-      _playing.active ||
-      _playing.host != null ||
-      _joining != null ||
-      _film != null ||
-      _watch.busy ||
-      _watch.room?.joined == true ||
-      _state.voice?.mine != null;
-
-  /// The room's request each watch command sent answers to, by the
-  /// `seq` it went out with.
-  final Map<int, int> _watching = {};
-
-  /// Whether the event sent a watch command.
-  bool watching(WatchEvent event, {WatchRoom? observed}) {
-    if (_state.core.networkId != null) {
-      // Only the core and the measured player supply these inputs.
-      if (event is WatchArrived ||
-          event is HostFile ||
-          event is PlayerInPlace) {
-        return false;
-      }
-      if (observed != null &&
-          (observed.session != _watch.room?.session ||
-              observed.chat != _watch.room?.chat ||
-              observed.mediaId != _watch.room?.mediaId ||
-              observed.revision != _watch.room?.revision)) {
-        return false;
-      }
-      if (_watch.room?.localOnly == true && !_playing.active) {
-        // Keyboard shortcuts and a scrub begun before the missing block
-        // must stop with the decoder, just like the transport buttons.
-        if (event is TogglePressed ||
-            event is SeekBy ||
-            event is ScrubMoved ||
-            event is ScrubEnded ||
-            event is ActionPressed &&
-                event.op != 'leave' &&
-                event.op != 'escape') {
-          return false;
-        }
-      }
-    }
-    return _applyWatch(event);
-  }
-
-  bool _applyWatch(WatchEvent event) {
-    final view = _state.core;
-    final disabled =
-        view.textOnly ||
-        view.networkId != null &&
-            (!view.generalWatch && view.generalRoom?.localOnly != true ||
-                _state.coreStopped != null);
-    if (disabled && event is! WatchStopped) {
-      if (event is! WatchArrived) return false;
-      // Settle outstanding requests without offering a stale room or
-      // triggering automatic ready/dismiss commands.
-      event = WatchArrived(
-        watches: false,
-        available: false,
-        chats: const [],
-        room: null,
-        atMs: event.atMs,
-        seq: event.seq,
-      );
-    }
-    final (next, effects) = watchStep(_watch, event);
-    if (view.networkId != null &&
-        event is ActionPressed &&
-        event.op == 'join' &&
-        effects.isNotEmpty) {
-      _joining = (next.room!.session, next.room!.chat, next.room!.mediaId);
-      _streaming = view.watchStreaming;
-    }
-    if (disabled) next.open = false;
-    _watch = next;
-    _checkHost();
-    notifyListeners();
-    for (final WatchSend(:command, :seq) in effects) {
-      _watching[_state.nextSeq] = seq;
-      dispatch(Inject.watch(command, view));
-    }
-    return effects.isNotEmpty;
-  }
+  /// Whether a film or a call is open.
+  bool get usingMedia => _film != null || _state.voice?.mine != null;
 
   /// The device a room's media is played with, if this build has one.
   final PlayerDevice? player;
@@ -1143,320 +971,20 @@ class Store extends ChangeNotifier {
     if (film is RoomFilm) dispatch(const DoVoice(LeaveVoice()));
   }
 
-  /// The room's player, which [playerStep] decides.
-  PlayerUi _playing = PlayerUi();
-
-  /// What the room's surface shows of it; null where there is no device
-  /// to play with, or no player is wanted.
-  PlayerView? get playerShown =>
-      player == null ? null : playerView(_playing, streaming: _streaming);
-
-  /// What is shown of the file the person asked to watch together,
-  /// while they are asked whether to.
-  HostView? get hostShown =>
-      player == null ? null : hostView(_playing, streaming: _streaming);
-
-  /// Whether "Watch together" is offered on [f]'s card: this device can
-  /// play it and a room can be hosted in its chat now.
-  bool canHostFile(FileRow f) =>
-      player != null &&
-      _state.canPlayFile(f) &&
-      _state.coreStopped == null &&
-      (_state.core.networkId != null || validWatchMedia(fileMediaId(f))) &&
-      _watch.canHostIn(f.chat);
-
-  HostOffer _offer(FileRow f) =>
-      offerFor(f, network: _state.core.networkId != null);
-
-  /// "Watch together" on a file's card: opens it here, paused, and asks.
-  /// Nothing is hosted until [confirmHost].
-  void hostFile(FileKey file) {
-    final f = _state.file(file);
-    if (f == null || !canHostFile(f) || _state.dialog is WatchHostDialog) {
-      return;
-    }
-    dispatch(HostFileOpened(file));
-    if (_state.dialog is WatchHostDialog) {
-      _streaming = _state.core.watchStreaming;
-      _play(HostAsked(_offer(f)));
-    }
-  }
-
-  /// The person saw the title, the chat and the length, and said yes.
-  void confirmHost() {
-    _checkHost();
-    if (_state.dialog is WatchHostDialog) _play(const HostConfirmed());
-  }
-
-  /// A withdrawn offer, changed file or lost route invalidates this
-  /// question for good. Leave the explanation up until it is dismissed.
-  void _checkHost() {
-    final offer = _playing.host;
-    if (offer == null) return;
-    if (_streaming != _state.core.watchStreaming) {
-      _play(const HostCancelled());
-      return;
-    }
-    if (_playing.confirmed) {
-      if (_state.core.networkId != null &&
-          (_state.coreStopped != null ||
-              _state.generalWatchFile(offer.mediaId, offer.file.chat) ==
-                  null)) {
-        _play(const HostCancelled());
-      }
-      return;
-    }
-    final f = _state.file(offer.file);
-    if (_state.dialog is! WatchHostDialog ||
-        f == null ||
-        !canHostFile(f) ||
-        _offer(f) != offer ||
-        _playing.locating == null && _state.fileBusy(f)) {
-      _play(const HostCancelled());
-    }
-  }
-
-  /// Bind the answer to the requested file, attempt and, for a stream,
-  /// the plaintext size of the offer when we asked.
-  final Map<int, (FileKey, int, int?)> _locating = {};
-
-  /// What the players say.
+  /// Kept for as long as the window lives.
   StreamSubscription<PlayerEvent>? _said;
-
-  /// When, on [now]'s clock, this store began.
-  int _born = 0;
-
-  // A preview grants no playback. Bind Join to the room and file seen
-  // at the click, even if other views arrive before its answer.
-  (String?, String?, String?)? _joining;
-
-  // A change of playback mode needs a new choice, not an automatic
-  // fallback from streaming to opening a full decrypted file.
-  bool _streaming = false;
-
-  WatchRoom? _playerRoom(Snapshot view, String? answered) {
-    final room = _watch.room;
-    if (view.networkId == null) return room;
-    if (_streaming != view.watchStreaming) {
-      _joining = null;
-      return null;
-    }
-    final joining =
-        room != null && _joining == (room.session, room.chat, room.mediaId);
-    if (!joining || !_watch.outstanding.containsValue('join')) _joining = null;
-    if (room == null) return null;
-    final wanted = _playing.wanted;
-    final following =
-        wanted?.session == room.session &&
-        wanted?.chat == room.chat &&
-        wanted?.media == room.mediaId;
-    final prior = _playing.basis?.room;
-    if (room.localOnly || prior?.localOnly == true && following) {
-      return room.localOnly &&
-              following &&
-              prior != null &&
-              prior.solo &&
-              prior.me == room.me &&
-              prior.durationMs == room.durationMs
-          ? room
-          : null;
-    }
-    if (!room.joined) return following && room.canContinue ? room : null;
-    // Only a successful answer to this guest's explicit choice can carry
-    // the player to another session. A new invitation never takes it over.
-    if ((answered == 'solo' || answered == 'rehost') &&
-        prior != null &&
-        prior.canContinue &&
-        room.solo == (answered == 'solo') &&
-        room.host == view.localEndpoint &&
-        room.session != prior.session &&
-        room.chat == prior.chat &&
-        room.mediaId == prior.mediaId &&
-        room.durationMs == prior.durationMs) {
-      return room;
-    }
-    final hosting =
-        _playing.confirmed &&
-        room.host == view.localEndpoint &&
-        room.chat == _playing.host?.file.chat &&
-        room.mediaId == _playing.host?.mediaId;
-    return joining || following || hosting ? room : null;
-  }
-
-  Media _roomMedia(WatchRoom room) => _state.core.networkId == null
-      ? mediaOf(room, _state.core.files ?? const [])
-      : generalMediaOf(
-          _state.generalWatchFile(room.mediaId, room.chat, playable: false),
-          streaming: _state.core.watchStreaming,
-        );
-
-  /// Locate a preview exactly as the player would, without opening media.
-  /// Paired offers can arrive before their posts; samples have no post.
-  FileKey? get inviteFile {
-    final room = _watch.room;
-    if (_watch.open ||
-        room == null ||
-        room.status != 'preview' && room.status != 'dismissed') {
-      return null;
-    }
-    final key = switch (_roomMedia(room)) {
-      MediaAbsent() => null,
-      MediaHere(:final file) || MediaAway(:final file) => file,
-    };
-    if (key != null && !_watch.network) {
-      final file = _state.file(key);
-      if (file == null || _state.filePost(file) == null) return null;
-    }
-    return key;
-  }
-
-  /// Shows the player the room as it now is.
-  void _follow(int atMs, {String? answered}) {
-    if (player == null) return;
-    final view = _state.core;
-    final room = _playerRoom(view, answered);
-    final network = view.networkId != null;
-    _play(
-      RoomShown(
-        room: room,
-        simulated: _watch.simulated,
-        network: network,
-        hosting: _watch.outstanding.containsValue('host'),
-        media: room == null ? null : _roomMedia(room),
-        atMs: atMs,
-      ),
-    );
-  }
-
-  void playing(PlayerInput input) {
-    // Network paths and device reports come only from their consumers
-    // above, never from a room widget.
-    if (_state.core.networkId != null &&
-        input is! ReloadPressed &&
-        input is! RetryPressed) {
-      return;
-    }
-    _play(input);
-  }
-
-  void _play(PlayerInput input) {
-    final device = player;
-    if (device == null || _disposed) return;
-    final (next, effects) = playerStep(_playing, input);
-    _playing = next;
-    notifyListeners();
-    for (final effect in effects) {
-      switch (effect) {
-        case LocateMedia(:final file, :final request):
-          final view = _state.core;
-          final media = _playing.host?.mediaId ?? _playing.wanted?.media;
-          final card = _state.generalWatchFile(media, file.chat);
-          final allowed = view.networkId == null
-              ? _state.canShare(file.chat)
-              : card != null && card.sameKey(file.chat, file.sender, file.id);
-          if (_state.coreStopped != null || !allowed) {
-            _play(MediaRefused(file, request: request));
-            break;
-          }
-          if (_playing.host != null && _state.diskBusy) {
-            _play(MediaRefused(file, request: request, kind: 'file_busy'));
-            break;
-          }
-          _locating[_state.nextSeq] = (
-            file,
-            request,
-            view.watchStreaming ? card?.blob.size : null,
-          );
-          dispatch(
-            Inject.watch(
-              Command.file(
-                op: view.playerOp,
-                chat: file.chat,
-                id: file.id,
-                sender: file.sender,
-              ),
-              view,
-              locating: file,
-            ),
-          );
-        case OpenPlayer(
-          player: final id,
-          :final path,
-          :final revision,
-          :final stamp,
-        ):
-          unawaited(_start(device, id, path, revision, stamp));
-        case SetTarget(player: final id, :final target):
-          unawaited(_aim(device, id, target));
-        case ClosePlayer(player: final id):
-          unawaited(_close(device, id));
-        case ReportReady(:final session, :final target):
-          _applyWatch(PlayerInPlace(session, target));
-        case HostRoom(:final offer, :final durationMs):
-          final sent = _applyWatch(
-            HostFile(
-              chat: offer.file.chat,
-              mediaId: offer.mediaId,
-              title: offer.title,
-              durationMs: durationMs,
-            ),
-          );
-          if (sent) {
-            dispatch(const HostFileClosed());
-          } else {
-            _play(const HostCancelled());
-          }
-      }
-    }
-  }
-
-  Future<void> _start(
-    PlayerDevice device,
-    int id,
-    String path,
-    int revision,
-    String? stamp,
-  ) async {
-    try {
-      final surface = await device.open(id, path, revision, stamp: stamp);
-      _play(DeviceOpened(id, surface, nowMs: now()));
-    } on PlayerFailure catch (e) {
-      _play(DeviceRefused(id, e.kind));
-    }
-  }
-
-  Future<void> _aim(PlayerDevice device, int id, PlayerTarget target) async {
-    try {
-      await device.target(id, target);
-    } on PlayerFailure catch (e) {
-      // A player that does not take its target is not following.
-      _play(TargetRefused(id, target.revision, e.kind));
-    }
-  }
-
-  Future<void> _close(PlayerDevice device, int id) async {
-    try {
-      await device.close(id);
-    } on PlayerFailure {
-      // It is gone either way.
-    }
-  }
 
   void _stopped() {
     _film?.close();
     _registrations.clear();
-    _watching.clear();
-    _locating.clear();
-    _joining = null;
-    watching(const WatchStopped());
-    _follow(now());
     register(const AccountArrived(null));
   }
 
   void register(AccountEvent event) {
     final (next, effects) = accountStep(_account, event);
     _account = next;
-    notifyListeners();
+    // No chat shows the account.
+    _tell(const {});
     for (final effect in effects) {
       switch (effect) {
         case AccountSend(:final command, :final seq):
@@ -1484,6 +1012,29 @@ class Store extends ChangeNotifier {
       // A missing handler may be reported as false or a platform exception.
     }
     if (!_disposed) register(opened ? BrowserOpened(seq) : BrowserFailed(seq));
+  }
+
+  /// While listeners are told of a change: the chats whose panes it touches.
+  /// Null: any pane.
+  Set<String>? get touched => _touched;
+  Set<String>? _touched;
+  List<Object?>? _ofExtensions;
+
+  @override
+  void notifyListeners() => _tell(null);
+
+  void _tell(Set<String>? touched) {
+    // A listener can change something else, which is told at once.
+    final before = _touched;
+    // What extensions do comes beside the messages.
+    final shown = _extensionHost?.extensionWindow.shown;
+    _touched = alike(_ofExtensions, shown) ? touched : null;
+    _ofExtensions = shown;
+    try {
+      super.notifyListeners();
+    } finally {
+      _touched = before;
+    }
   }
 
   void dispatch(UiEvent event) {
@@ -1610,8 +1161,7 @@ class Store extends ChangeNotifier {
     if (previous.coreStopped == null && _state.coreStopped != null) {
       _stopped();
     }
-    _checkHost();
-    notifyListeners();
+    _tell(touchedPanes(event, previous, _state));
     var voiceRefused = false;
     BigInt? failedRelease;
     for (final effect in result.effects) {
@@ -1887,8 +1437,6 @@ class Store extends ChangeNotifier {
       if (_state.dialog is! DraftsDialog) _refusedExit = null;
       return false;
     }
-    // An invitation can arrive while the switch is waiting on draft I/O.
-    if (button != null && _state.inFriends && usingMedia) return false;
     // The core checkpoints local reading positions on EOF, independently
     // of whether this platform has a draft writer.
     await close();
@@ -1950,8 +1498,6 @@ class Store extends ChangeNotifier {
     // A player does not outlive the window.
     _film?.dispose();
     _theme.dispose();
-    final device = player, open = _playing.player ?? _playing.opening;
-    if (device != null && open != null) unawaited(_close(device, open));
     unawaited(_said?.cancel());
     super.dispose();
   }

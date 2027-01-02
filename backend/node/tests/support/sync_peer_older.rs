@@ -217,6 +217,8 @@ fn first_sync_finishes_with_a_held_seal_damage_or_a_newer_feature() {
     store::grant_with(&mut db, roster, &chats, &[1, 2, 3]);
     let due = |db: &CoreStore| db.sync().unwrap().channels_to_fetch().unwrap();
     assert_eq!(due(&db), chats.into());
+    let untouched = |db: &CoreStore| chats.map(|a| db.sync().unwrap().untouched(a).unwrap());
+    assert_eq!(untouched(&db), [true; 3]);
     let send = |db: &mut CoreStore, chat, feature| {
         deliver(db, feature, &post((chat, message(1)), "late".into()), 1)
     };
@@ -280,6 +282,10 @@ fn first_sync_finishes_with_a_held_seal_damage_or_a_newer_feature() {
     assert!(read.holds_damage(broken).unwrap());
     assert!(read.holds_unread(broken).unwrap());
     assert!(db.holds_unshown(newer).unwrap());
+    for chat in [held, newer] {
+        assert_eq!(db.newest_message(chat).unwrap(), None);
+    }
+    assert_eq!(untouched(&db), [false; 3], "something is there, not shown");
     drop(db);
     assert!(due(&store::open(core)).is_empty());
 }

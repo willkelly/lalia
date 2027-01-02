@@ -12,6 +12,7 @@ import 'package:lalia/core/protocol.dart';
 import 'package:lalia/core/reference_core.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/calendar_time.dart';
+import 'package:lalia/ui/film_view.dart' show FilmView;
 import 'package:lalia/ui/hint.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/key_fence.dart';
@@ -362,6 +363,7 @@ Future<void> alt(
 /// Shift-clicks the sidebar row of [chat]: opens it beside.
 Future<void> openBeside(WidgetTester tester, String chat) async {
   await tester.ensureVisible(byId(ident('chat', chat)));
+  await tester.pump();
   await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
   await tester.tap(byId(ident('chat', chat)));
   await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
@@ -653,4 +655,54 @@ bool _places(RenderParagraph p, Rect rect) {
     found = found || (at.center - rect.center).distance < 1;
   });
   return found;
+}
+
+/// The panes show all that the store knows: to build each of them again
+/// changes nothing. A change tells only the panes that it touches. They are
+/// built again with the [State] that they have, not from scratch: what a State
+/// itself holds on to is not found here.
+Future<void> checkPanesCurrent(
+  WidgetTester tester,
+  Store store,
+  String why,
+) async {
+  // A film goes on by itself, and its player says how far it is.
+  bool showsFilm(Element pane) => find
+      .descendant(
+        of: find.byElementPredicate((e) => e == pane),
+        matching: find.byType(FilmView),
+      )
+      .evaluate()
+      .isNotEmpty;
+  List<List<String>> drawn() => [
+    for (final pane in find.byType(PaneView).evaluate())
+      pane.renderObject!
+          .toStringDeep(minLevel: DiagnosticLevel.info, wrapWidth: 1 << 20)
+          // Each build has its own objects, and the boundaries count them.
+          // What lies outside the window waits to be painted, which says
+          // nothing about what it shows.
+          .replaceAll(
+            RegExp(
+              '#[0-9a-f]{5}| NEEDS-PAINT|(metrics|diagnosis): .*'
+              '${showsFilm(pane) ? '|[0-9]+(:[0-9]{2})+' : ''}',
+            ),
+            '',
+          )
+          .split('\n'),
+  ];
+  await tester.pump();
+  final before = drawn();
+  store.dayChanged();
+  await tester.pump();
+  final after = drawn();
+  expect(
+    [
+      for (final (i, pane) in before.indexed)
+        for (final (j, line) in pane.indexed)
+          if (after.elementAtOrNull(i)?.elementAtOrNull(j) != line)
+            (line, after.elementAtOrNull(i)?.elementAtOrNull(j)),
+    ].take(8),
+    isEmpty,
+    reason: 'a pane was left as it was\n$why',
+  );
 }

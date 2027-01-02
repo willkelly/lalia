@@ -100,6 +100,7 @@
   pub field lalia_node::sync::alerts::Unread.upto: i64
   pub field lalia_node::sync::app::Channel.archived: bool
   pub field lalia_node::sync::app::Channel.audience_id: lalia_proto::ids::AudienceId
+  pub field lalia_node::sync::app::Channel.empty: bool
   pub field lalia_node::sync::app::Channel.kind: &'static str
   pub field lalia_node::sync::app::Channel.name: String
   pub field lalia_node::sync::app::Channel.newest_message: Option<i64>
@@ -981,6 +982,7 @@ impl StructuralPartialEq for lalia_node::voice::Shared
 impl StructuralPartialEq for lalia_node::voice::Sound
 impl StructuralPartialEq for lalia_node::voice::Source
 impl StructuralPartialEq for lalia_node::voice::View
+pub async fn lalia_node::service_client::read_folder(address: &str, patience: std::time::Duration) -> std::io::Result<Download>
 pub const lalia_node::film::MAX_READ: u32
 pub const lalia_node::link_io::ALPN: &[u8]
 pub const lalia_node::link_io::DATAGRAMS: usize

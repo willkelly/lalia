@@ -10,6 +10,7 @@ import 'devices.dart';
 import 'hint.dart';
 import 'licenses.dart';
 import 'model.dart' show CalendarMoment;
+import 'release_key.dart';
 import 'theme.dart';
 import 'version_setting.dart';
 
@@ -64,6 +65,7 @@ class _UpdateWindowState extends State<UpdateWindow> {
 
   @override
   Widget build(BuildContext context) => UpdateScope(
+    updates: _updates,
     view: _view,
     hidden: _hidden,
     hide: () => setState(() => _hidden = true),
@@ -77,6 +79,7 @@ class _UpdateWindowState extends State<UpdateWindow> {
 class UpdateScope extends InheritedWidget {
   const UpdateScope({
     super.key,
+    required this.updates,
     required this.view,
     required this.hidden,
     required this.hide,
@@ -86,6 +89,7 @@ class UpdateScope extends InheritedWidget {
     required super.child,
   });
 
+  final Updates? updates;
   final UpdateView? view;
   final bool hidden;
   final VoidCallback hide, load, cancel, restart;
@@ -112,6 +116,7 @@ class UpdateLine extends StatelessWidget {
     }
     final ready = v.ready;
     final offered = v.offered;
+    final own = v.keys.own == null ? '' : ' (your own release key)';
     final canHide = !settings && !v.loading && !v.closing && !v.busy;
     final loading = v.loading && !v.asking && v.size > BigInt.zero;
     final percent = loading
@@ -142,16 +147,19 @@ class UpdateLine extends StatelessWidget {
           ExcludeSemantics(
             child: LinearProgressIndicator(value: percent / 100),
           ),
-        if (action != null)
+        if (action != null || canHide)
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            mainAxisAlignment: action == null
+                ? MainAxisAlignment.end
+                : MainAxisAlignment.spaceBetween,
             children: [
-              Flexible(
-                child: FilledButton.tonal(
-                  onPressed: press,
-                  child: Text(action, textAlign: TextAlign.center),
+              if (action != null)
+                Flexible(
+                  child: FilledButton.tonal(
+                    onPressed: press,
+                    child: Text(action, textAlign: TextAlign.center),
+                  ),
                 ),
-              ),
               if (canHide)
                 Hint.button(
                   'Hide update',
@@ -165,29 +173,32 @@ class UpdateLine extends StatelessWidget {
     );
 
     if (v.closing) {
-      return line('Saving, then version $ready starts', null, null);
+      return line('Saving, then version $ready starts$own', null, null);
     }
     final lines = [
+      // Nothing is left that could start: another window has changed the key.
+      if (v.restartProblem case final why? when ready == null)
+        line(why, null, null),
       if (ready != null && (!settings || !v.loading))
         if (v.busy)
-          line('Version $ready is ready', 'After the call', null)
+          line('Version $ready is ready$own', 'After the call', null)
         else
           line(
-            v.restartProblem ?? 'Version $ready is ready',
+            v.restartProblem ?? 'Version $ready is ready$own',
             'Restart now',
             v.loading ? null : scope.restart,
           ),
       if (offered != null && !v.busy && (settings || ready == null))
         if (v.loading)
           line(
-            'Loading version $offered',
+            'Loading version $offered$own',
             'Cancel',
             scope.cancel,
             progress: true,
           )
         else
           line(
-            v.problem ?? 'Version $offered is ready to load',
+            v.problem ?? 'Version $offered is ready to load$own',
             'Load',
             scope.load,
           ),
@@ -219,7 +230,8 @@ class UpdateSettings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final view = UpdateScope.of(context)?.view;
+    final scope = UpdateScope.of(context);
+    final view = scope?.view;
     final devices = DevicesScope.of(context)?.devices;
     final state = devices?.state.value;
     final removed = view?.removed == true || state?.gone != null;
@@ -245,6 +257,7 @@ class UpdateSettings extends StatelessWidget {
             FilledButton.tonal(
               onPressed:
                   view.looking ||
+                      view.keys.damaged ||
                       view.closing ||
                       view.loading ||
                       state?.job?.step == DeviceStep.running
@@ -256,7 +269,8 @@ class UpdateSettings extends StatelessWidget {
               ),
             ),
             VersionSetting(
-              key: ValueKey(view.failed),
+              // Another key can take a version away that was put aside.
+              key: ValueKey((view.failed, view.keys.own, view.keys.damaged)),
               failed: view.failed,
               answer: view.answer,
             ),
@@ -265,6 +279,10 @@ class UpdateSettings extends StatelessWidget {
                 'Last looked: ${_when(stamp.toInt())}',
                 style: text.bodySmall,
               ),
+            if (scope?.updates case final updates?) ...[
+              const SizedBox(height: Lalia.gap),
+              ReleaseKeySetting(updates: updates, keys: view.keys),
+            ],
           ],
         ],
       ],

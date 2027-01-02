@@ -315,6 +315,8 @@ pub struct ChannelViewDto {
     /// When the newest message was written, in milliseconds since 1970.
     /// Absent without one, and while the chat is prepared.
     pub newest_message: Option<i64>,
+    /// Nobody has written here yet, as far as this device can know.
+    pub empty: bool,
     pub unconfirmed: u64,
     pub unconfirmed_at_leave: Option<u64>,
 }

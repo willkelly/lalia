@@ -380,9 +380,9 @@ the reply will make that check. Each player has its own bus.
 
 The release build that checked the player together with the older core has gone
 with that core. `python3 tool/linux-player-test.py -v` still runs in the build
-shell. `Transcript` checks simulated runner output. `NativeCardDelay` feeds
-timestamped GStreamer samples to the watch fixture queue, including skipped
-frames, clear and overflow. Neither plays media.
+shell. `NativeCardDelay` feeds timestamped GStreamer samples to the queue that
+only that check used, including skipped frames, clear and overflow. It plays no
+media.
 
 `python3 tool/linux-player.py BUNDLE --stream` runs just the replacement
 case with a `tool/player_check.dart` bundle. Run under the build's time

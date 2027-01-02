@@ -713,7 +713,7 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
     live
 }
 
-pub(super) fn directed() -> [String; 6] {
+pub(super) fn directed() -> [String; 7] {
     [
         format!("Chat refused {}", features::SAME_EVENT),
         cell(HALF_STOP),
@@ -721,6 +721,7 @@ pub(super) fn directed() -> [String; 6] {
         features::TAKEN_BACK.into(),
         voice::cell("app ended"),
         files::GIVEN_UP.into(),
+        seen::KEY_TAKEN_AFTER.into(),
     ]
 }
 
@@ -728,7 +729,7 @@ pub(super) fn directed() -> [String; 6] {
 pub(super) fn on_purpose(totals: &Seen) {
     let dir = tempfile::tempdir().unwrap();
     worker::run(async {
-        let [same, half, edit, back, ended, gone] = directed();
+        let [same, half, edit, back, ended, gone, taken] = directed();
         first::step("directed", 0, None, format_args!("{same}"));
         let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
         h.connect().await;
@@ -774,6 +775,11 @@ pub(super) fn on_purpose(totals: &Seen) {
         let mut h = History::new(disk.path(), [3_600_000; 2], false).await;
         h.give_up_file().await;
         totals.add_of(&h.features.seen, &gone);
+
+        first::step("directed", 5, Some(1), format_args!("{taken}"));
+        let mut seen = Seen::default();
+        restore::key_taken_after(&mut seen).await;
+        totals.add_of(&seen, &taken);
     });
 }
 

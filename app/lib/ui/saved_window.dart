@@ -226,11 +226,13 @@ class SavedWindow {
 
   void _restore(UiState s) {
     if (s.coreStopped != null || s.dialog != null || !s.baseline) return;
+    final before = s.items.toList();
     s
       ..spaces = [for (final sp in _spaces) sp.copy()]
       ..space = _active
       ..trial = null
       .._previousLayout = null;
+    _keepNumbers(s, before);
     for (final item in s.items) {
       if (!s.core.startsPrivateChats) _rememberDirect(s, item.chat);
       if (item.slot == null && !s.listed(item.chat)) {

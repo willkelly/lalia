@@ -26,6 +26,8 @@ import 'support/app.dart';
 import 'support/fonts.dart';
 import 'support/hegel.dart';
 import 'support/player.dart' show Staged;
+import 'support/voice.dart' show viewOf;
+import 'support/voice_model.dart' show Mic, Person, Sound, Way;
 import 'shared_layout_test.dart' show current, layout;
 
 const _chat = '#general';
@@ -955,6 +957,51 @@ void main() {
     core.counts[6]!.complete(0);
     await tester.pumpAndSettle();
     expect(tester.getSemantics(byId('show-chat-list')).label, 'Show chat list');
+    // Who is in voice is not in sight, so the strip says how many.
+    for (final (mine, others, sign) in [
+      (true, 1, ', 2 people in voice, you are here'),
+      (false, 1, ', 1 person in voice'),
+      (false, 0, ''),
+    ]) {
+      store.dispatch(
+        VoiceTold(
+          viewOf((
+            mine: mine
+                ? (
+                    join: 1,
+                    place: generalChannel.id,
+                    mic: Mic.off,
+                    opening: null,
+                    unheard: null,
+                    muted: false,
+                    sound: Sound.running,
+                    share: null,
+                    shareSound: null,
+                  )
+                : null,
+            people: {
+              if (others > 0) '#dev': const [Person('Mira')],
+            },
+            volumes: const {},
+            places: const {},
+            notice: null,
+            way: Way.hold,
+            muted: false,
+          )),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.getSemantics(byId('show-chat-list')).label,
+        'Show chat list$sign',
+      );
+      for (final n in [1, 2]) {
+        expect(
+          textIn('show-chat-list', '$n'),
+          n == others + (mine ? 1 : 0) ? findsOneWidget : findsNothing,
+        );
+      }
+    }
   });
 
   testWidgets('late counts and pages cannot restore a stale preview', (

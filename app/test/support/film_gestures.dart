@@ -25,7 +25,7 @@ import 'screen_world.dart';
 import 'voice_calls.dart';
 import 'voice_gestures.dart';
 import 'voice_model.dart' show chatOf, filmPlace, isFilm;
-import 'voice_on.dart' show plain, textsIn;
+import 'voice_on.dart' show plain, pressJoin, textsIn;
 
 /// All that people do with films that they watch together. A film comes with
 /// an ordinary message, so all that is done to messages is done to it too.
@@ -889,12 +889,7 @@ class FilmGestures extends ScreenFeature {
     },
     window: (d, place) {
       final (chat, item, part) = _id(place);
-      return d.tap(
-        find.descendant(
-          of: byId(ident('film-place', chat, item, '$part')),
-          matching: find.text('Join'),
-        ),
-      );
+      return pressJoin(d.tester, ident('film-place', chat, item, '$part'));
     },
     headless: (d, place) => d.store.watchPosted(_id(place)),
     deed: (w, d, press) async {
@@ -1254,7 +1249,9 @@ class FilmGestures extends ScreenFeature {
       film.pause();
       await w.quiet();
       final mine = film.positionMs;
-      w.note('${d.name}: and together again at $mine ms');
+      // Where it stands depends on how long the answers took, so the history,
+      // which one seed gives twice, does not say it.
+      w.note('${d.name}: and together again');
       await press(null);
       voice.calls(w).join(me, place, w.now);
       if (voice.caller(w.across(d)).place == place) {

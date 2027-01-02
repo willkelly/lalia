@@ -760,9 +760,7 @@ There is no endpoint, signing session or chat snapshot during the choice.
 
 An unverified or failed result offers setup in a separate empty folder. Reject
 the original folder, its descendants (including backups), links to
-them and folders containing existing files. A switch from Friends shows
-the recovery decision before waiting for a snapshot and abandons the
-pending Message action across recovery.
+them and folders containing existing files.
 
 **Custody presence.** A fill adds the manifest ID and a 64-bit mask of
 newly held slots in the same commit as the bodies. Disjoint entries for

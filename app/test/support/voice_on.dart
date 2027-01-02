@@ -1,4 +1,6 @@
 // What a person can read about voice on the screen.
+import 'dart:math' show max;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lalia/ui/hint.dart';
@@ -9,7 +11,8 @@ import 'app.dart';
 /// Without the marks that keep a name in its own direction.
 String plain(String words) => words.replaceAll(RegExp('[\u2068\u2069]'), '');
 
-Iterable<String> textsIn(Finder within) sync* {
+/// [scrolled]: also what is scrolled away or covered.
+Iterable<String> textsIn(Finder within, {bool scrolled = false}) sync* {
   // An icon with a name is read out like a word.
   String? words(Widget w) => switch (w) {
     Text(:final data) => data,
@@ -18,7 +21,7 @@ Iterable<String> textsIn(Finder within) sync* {
   };
   final all = find.byWidgetPredicate((w) => words(w) != null);
   final texts = find.descendant(of: within, matching: all);
-  for (final e in texts.hitTestable().evaluate()) {
+  for (final e in (scrolled ? texts : texts.hitTestable()).evaluate()) {
     yield plain(words(e.widget)!);
   }
 }
@@ -91,6 +94,81 @@ Iterable<String> _sentence(
   return [if (isAbove) plain(tester.widget<Text>(all).data!)];
 }
 
+/// The rooms stand above the chats, in a third of the list at most, and fade
+/// where there are more of them.
+void checkVoiceRooms(WidgetTester tester) {
+  final rooms = byId('voice-rooms');
+  if (rooms.evaluate().isEmpty) return;
+  final list = find.ancestor(
+    of: rooms,
+    matching: find.byType(CustomScrollView),
+  );
+  final at = tester.getRect(rooms), all = tester.getRect(list);
+  expect(at.height, lessThanOrEqualTo(all.height / 3 + .01), reason: 'a third');
+  expect(at.top, greaterThanOrEqualTo(all.top), reason: 'never scrolled away');
+  final inside = tester.state<ScrollableState>(
+    find.descendant(of: rooms, matching: find.byType(Scrollable)),
+  );
+  final fades = [
+    for (final e
+        in find
+            .descendant(
+              of: rooms,
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is DecoratedBox &&
+                    switch (w.decoration) {
+                      BoxDecoration(gradient: LinearGradient()) => true,
+                      _ => false,
+                    },
+              ),
+            )
+            .evaluate())
+      tester.getRect(find.byElementPredicate((it) => it == e)),
+  ];
+  expect(
+    [
+      for (final fade in fades)
+        if ((fade.top - at.top).abs() < .01)
+          'above'
+        else if ((fade.bottom - at.bottom).abs() < .01)
+          'below',
+    ],
+    [
+      if (inside.position.extentBefore >= 1) 'above',
+      if (inside.position.extentAfter >= 1) 'below',
+    ],
+    reason: 'the rooms fade where there are more',
+  );
+  final hidden = max(inside.position.extentBefore, inside.position.extentAfter);
+  for (final fade in fades) {
+    expect(
+      fade.height,
+      lessThanOrEqualTo(hidden + .01),
+      reason: 'the fade is no higher than what it hides',
+    );
+  }
+  final scrolled = tester.state<ScrollableState>(
+    find.descendant(of: list, matching: find.byType(Scrollable)).first,
+  );
+  final chats = _named('chat:');
+  if (chats.evaluate().isEmpty) return;
+  expect(
+    tester.getTopLeft(chats.first).dy + scrolled.position.pixels,
+    greaterThanOrEqualTo(at.bottom),
+    reason: 'the rooms stand above the chats',
+  );
+}
+
+/// Joins from the list, which scrolls by itself to the room.
+Future<void> pressJoin(WidgetTester tester, String room) async {
+  final join = find.descendant(of: byId(room), matching: find.text('Join'));
+  await tester.ensureVisible(join);
+  await tester.pumpAndSettle();
+  await tester.tap(join);
+  await tester.pumpAndSettle();
+}
+
 /// The words about voice that a person can see, from top to bottom.
 List<String> voiceOn(WidgetTester tester, String open, {required bool wide}) {
   final buttons = find.byWidgetPredicate(
@@ -116,10 +194,19 @@ List<String> voiceOn(WidgetTester tester, String open, {required bool wide}) {
       .descendant(of: _switches, matching: find.text('Try again'))
       .evaluate();
   return [
-    ...textsIn(byId('voice-list-words')),
+    if (!wide)
+      ...textsIn(
+        find.byKey(const ValueKey('action:Conversations')),
+        scrolled: true,
+      ),
+    // The rooms scroll by themselves. [checkVoiceRooms] says where.
+    ...textsIn(byId('voice-list-words'), scrolled: true),
     for (final kind in const ['voice-place:', 'film-place:'])
       for (final e in _named(kind).evaluate())
-        textsIn(find.byElementPredicate((it) => it == e)).join(' | '),
+        textsIn(
+          find.byElementPredicate((it) => it == e),
+          scrolled: true,
+        ).join(' | '),
     if (wide)
       // The open panel may cover it until a click beside closes the panel.
       for (final e

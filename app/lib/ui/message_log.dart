@@ -733,10 +733,16 @@ class _LogState extends State<Log> with _TranscriptSelection {
     if (!more && !older) return null;
     final failed = failure != null && (more || _order.isEmpty);
     final prepared = part.prepared;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: Lalia.gap),
+    // Below the rows it is as high as one line. So one message that takes its
+    // place is enough to fill it, and the text above does not sink.
+    return Container(
+      padding: EdgeInsets.symmetric(vertical: older ? Lalia.gap : 0),
+      constraints: BoxConstraints(
+        minHeight: older ? 0 : lineHeight * lineScale(context),
+      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Text(
             failed
@@ -767,7 +773,20 @@ class _LogState extends State<Log> with _TranscriptSelection {
     );
   }
 
-  int? _revision;
+  Snapshot? _core;
+
+  /// Whether these are the rows that the core has now. What it said since of
+  /// other chats did not build this log again.
+  bool get _current {
+    final core = widget.store.state.core;
+    if (_core case final drawn? when drawn.rev != core.rev) {
+      if (core.changedChats(drawn)?.contains(widget.chat) != false) {
+        return false;
+      }
+      _core = core;
+    }
+    return _core != null;
+  }
 
   @override
   LogPosition _position(Row row) => widget.store.state.positionOf(row);
@@ -882,7 +901,7 @@ class _LogState extends State<Log> with _TranscriptSelection {
   void _reportDisplay() {
     final s = widget.store.state;
     if (!s.canReportEdits(widget.chat) ||
-        _revision != s.core.rev ||
+        !_current ||
         ModalRoute.of(context)?.isCurrent == false) {
       return;
     }
@@ -909,9 +928,9 @@ class _LogState extends State<Log> with _TranscriptSelection {
     _updateTranscript(s, rows);
     final changed =
         s.core.networkId == null ||
-        _revision != s.core.rev ||
+        _core?.rev != s.core.rev ||
         rows.length != _order.length;
-    _revision = s.core.rev;
+    _core = s.core;
     if (changed) _follow(rows);
     final search = s.finding;
     final back = s.mentionReturn;

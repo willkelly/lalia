@@ -39,7 +39,6 @@ import 'calendar_time.dart';
 import 'commands.dart';
 import 'desktop_media.dart';
 import 'file_card.dart';
-import 'general_watch.dart';
 import 'path.dart';
 import 'subtitle_choices.dart';
 import 'theme_file.dart';
@@ -65,6 +64,7 @@ part 'files_model.dart';
 part 'folder_model.dart';
 part 'library_model.dart';
 part 'mentions_model.dart';
+part 'pane_part.dart';
 part 'poll_model.dart';
 part 'post_model.dart';
 part 'search_model.dart';
@@ -710,20 +710,6 @@ class FileOfferDialog extends Dialog {
     'selection': ?selection,
     'sent': ?sent,
     'refused': ?refused,
-  };
-}
-
-/// Asks whether to watch [file] together, once it has been opened and
-/// measured on this device (`player.dart` has what is shown).
-class WatchHostDialog extends Dialog {
-  const WatchHostDialog(this.file, {this.back});
-  final FileKey file;
-  final FilesDialog? back;
-  @override
-  Map<String, Object?> toJson() => {
-    'dialog': 'watch-host',
-    'file': [file.chat, file.sender, file.id],
-    'back': ?back?.toJson(),
   };
 }
 
@@ -1629,15 +1615,6 @@ class UiState {
     profile: core.identity,
     localAccount: core.networkMembers?[core.localEndpoint],
   );
-  bool get hasFriends =>
-      core.networkId != null &&
-      !core.simulated &&
-      memberScope.localAccount != null;
-  bool get inFriends => switch (dialog) {
-    MembersDialog(:final friends) => friends,
-    _ => false,
-  };
-
   bool canMessage(String account) =>
       coreStopped == null &&
       directMember(account) &&
@@ -1673,7 +1650,7 @@ class UiState {
   }
 
   String blockedHint(String chat) =>
-      '${blockLabel(chat.substring(1))}. Check Friends.';
+      '${blockLabel(chat.substring(1))}. Check Members.';
 
   bool directMember(String account) =>
       core.messagesPeople && otherMember(account);
@@ -1959,7 +1936,7 @@ class UiState {
 
   /// Whether the film goes on without its pane. A dialog over the panes does
   /// not count, or the small bar would come and go with each question.
-  bool get filmHidden => film != null && (inFriends || !visible(filmPane));
+  bool get filmHidden => film != null && !visible(filmPane);
 
   /// Whether the window is too narrow to show two columns side by side.
   bool get narrow => fit == 1;
@@ -2499,7 +2476,7 @@ class UiState {
       f.bytes > 0 &&
       f.bytes <= 2 * 1024 * 1024 &&
       _imageName.hasMatch(f.filename) &&
-      _media.files[f.id] == f;
+      _media[f.id] == f;
 
   static final _imageName = RegExp(
     const bool.fromEnvironment('dart.library.js_interop')
@@ -2522,59 +2499,31 @@ class UiState {
       a.blob.size == b.blob.size;
 
   Snapshot? _mediaSource;
-  ({Map<String, FileRow> files, Set<String> chats})? _mediaIndex;
+  Map<String, FileRow> _mediaFiles = const {};
 
-  ({Map<String, FileRow> files, Set<String> chats}) get _media {
-    if (_mediaSource != core) {
-      _mediaSource = core;
-      _mediaIndex = (
-        files: core.verifiedMediaFiles,
-        chats: core.publicWatchChats.toSet(),
-      );
+  /// A picture is shown only of a unique, visible signed offer.
+  Map<String, FileRow> get _media {
+    if (_mediaSource == core) return _mediaFiles;
+    _mediaSource = core;
+    final rejected = {
+      for (final row in core.rows)
+        if (row.status == 'rejected') row.eventId,
+    };
+    final unique = <String, FileRow>{};
+    for (final file in core.sharedFiles) {
+      if (unique.containsKey(file.id)) rejected.add(file.id);
+      unique[file.id] = file;
     }
-    return _mediaIndex!;
+    unique.removeWhere(
+      (id, file) =>
+          file.access != 'open' ||
+          file.postRejected == true ||
+          rejected.contains(id) ||
+          !isEndpointId(id) ||
+          !isEndpointId(file.blob.id),
+    );
+    return _mediaFiles = unique;
   }
-
-  /// An unplayable card can still point to the files list.
-  FileRow? generalWatchFile(
-    String? media,
-    String? chat, {
-    bool playable = true,
-  }) {
-    if (media == null ||
-        chat == null ||
-        !isPublicChannel(chat) ||
-        core.watch?.localOnly == true) {
-      return null;
-    }
-    final index = _media;
-    final file = index.files[generalMediaEvent(media)];
-    if (file == null ||
-        generalMediaId(file) != media ||
-        file.chat != chat ||
-        !index.chats.contains(chat)) {
-      return null;
-    }
-    if (!core.generalWatchReady) {
-      // Losing the last watch link need not stop an authorized local
-      // player. This exception is only for its exact signed file.
-      final room = core.watch;
-      if (room == null ||
-          room.chat != chat ||
-          room.mediaId != media ||
-          !(room.solo || room.canContinue)) {
-        return null;
-      }
-    }
-    if (playable && !generalPlayable(file, streaming: core.watchStreaming)) {
-      return null;
-    }
-    return file;
-  }
-
-  bool canPlayFile(FileRow file) => core.networkId == null
-      ? canShare(file.chat) && file.controls.contains('open')
-      : generalWatchFile(generalMediaId(file), file.chat) == file;
 
   /// Only a pairing or simulator can fall back to the presence of
   /// `files` when `file_offer_chats` is absent.
@@ -2663,7 +2612,7 @@ class UiState {
   }
 
   static bool _diskAction(String op) =>
-      const {'open', 'stream', 'export', 'verify', 'preview'}.contains(op);
+      const {'open', 'export', 'verify', 'preview'}.contains(op);
 
   FileRow? _exportCard(FileExportDialog d) {
     final f = file(d.file);
@@ -3072,15 +3021,11 @@ sealed class UiEvent {
 class CoreSnapshot extends UiEvent {
   /// The window keeps what it is shown, so it is never shown what only
   /// the account screen may have.
-  CoreSnapshot(Snapshot snapshot, {this.located})
+  CoreSnapshot(Snapshot snapshot)
     : preview = snapshot.filePreview,
       snapshot = snapshot.settled;
   final Snapshot snapshot;
   final String? preview;
-
-  /// A player open has its own consumer. It releases the card but must
-  /// never launch an external application or expose a path here.
-  final int? located;
 }
 
 /// The film is called so now, or there is none any more and its pane goes.
@@ -3676,63 +3621,11 @@ class ConfirmExport extends UiEvent {
   const ConfirmExport();
 }
 
-/// Asks whether to watch [file] together; and puts the question away.
-class HostFileOpened extends UiEvent {
-  const HostFileOpened(this.file);
-  final FileKey file;
-}
-
-class HostFileClosed extends UiEvent {
-  const HostFileClosed();
-}
-
 /// Sends a command straight to the core: the connection switch and the
 /// scenario controls that simulate network events.
 class Inject extends UiEvent {
-  const Inject(this.command, {this.locating}) : watchSource = null;
-  const Inject.watch(this.command, this.watchSource, {this.locating});
+  const Inject(this.command);
   final Command command;
-  final FileKey? locating;
-
-  /// The view against which the room or player issued this command.
-  final Snapshot? watchSource;
-
-  bool permitsNetworkWatch(UiState s) {
-    final view = s.core;
-    if (watchSource != view) return false;
-    final action = command.args['action'];
-    final room = view.generalRoom;
-    final restricted = !view.generalWatch || room?.localOnly == true;
-    if (locating case final key?) {
-      final card = s.file(key);
-      return !restricted &&
-          command.op == 'file' &&
-          card != null &&
-          s.canPlayFile(card) &&
-          action is Map<String, Object?> &&
-          action.length == 4 &&
-          action['op'] == view.playerOp &&
-          action['chat'] == key.chat &&
-          action['sender'] == key.sender &&
-          action['id'] == key.id;
-    }
-    if (command.op != 'watch' || action is! Map<String, Object?>) return false;
-    final op = action['op'];
-    if (op is! String || restricted && room?.localControl(op) != true) {
-      return false;
-    }
-    if (op == 'host') {
-      final media = action['media_id'];
-      final chat = action['chat'];
-      return chat is String &&
-          media is String &&
-          s.generalWatchFile(media, chat) != null;
-    }
-    return room != null &&
-        room.allows(op) &&
-        command.args['session'] == room.session &&
-        command.args['revision'] == room.revision;
-  }
 }
 
 // Effects.
@@ -4280,7 +4173,7 @@ void _onSnapshot(
   // needs fresh verification, even if its digest did not change.
   for (final image in s._images.values.toList()) {
     final card = image.card;
-    final current = s._media.files[card.id];
+    final current = s._media[card.id];
     if (current == null ||
         !UiState._sameFile(card, current) ||
         !s.canPreviewImage(current)) {
@@ -4796,8 +4689,7 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       _catalogEvent(s, event, effects);
     case ExtensionEvent():
       _extensionEvent(s, event);
-    case CoreSnapshot(:final snapshot, :final located):
-      if (located != null) s.filing.remove(located);
+    case CoreSnapshot(:final snapshot):
       _onSnapshot(s, snapshot, effects, event.preview);
     case CoreStopped(:final reason):
       // The chat stream stopped. Voice has its own stream and the local
@@ -4877,12 +4769,11 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       s.browsing.clear();
       s.stopping.clear();
     case ReviewDrafts():
-      if (s.dialog == null || s.dialog is NetworkSetupDialog || s.inFriends) {
+      if (s.dialog == null || s.dialog is NetworkSetupDialog) {
         s.dialog = const DraftsDialog();
       }
     case CopyRecovered(:final row):
       if (s.dialog is! DraftsDialog ||
-          s.inFriends ||
           s.coreStopped != null ||
           row.note != null ||
           !s.core.recoveredWork.contains(row) ||
@@ -4911,7 +4802,6 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       s.dialog = null;
     case DiscardRecovered(:final review):
       if (s.dialog is DraftsDialog &&
-          !s.inFriends &&
           s.coreStopped == null &&
           s.core.recoveryReview == review) {
         _send(s, effects, Command.discardRecovered(review));
@@ -4991,8 +4881,6 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       } else if (s.dialog case MembersDialog d when d.review != null) {
         if (s.savingBlocks) return;
         s.dialog = d.review!.fromChat ? null : d.update();
-      } else if (s.dialog case WatchHostDialog(:final back)) {
-        s.dialog = back;
       } else if (s.dialog is CatalogDialog) {
         _toChats(s);
       } else if (s.dialog case PostDialog(sent: _?)) {
@@ -5386,9 +5274,8 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       s.mentionsColumn = mentions;
     case DrawerChanged(:final open):
       s.drawerOpen = open;
-    case Inject(:final command, :final locating):
+    case Inject(:final command):
       if (s.coreStopped != null || command.op == 'folder') return;
-      // Watch, player and preview callbacks can outlive their controls.
       // Chat submissions go through Submit, never this side channel.
       final action = command.args['action'];
       if ((s.core.networkId != null ||
@@ -5402,12 +5289,8 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
             'register_status',
             'register_finish',
             'register_cancel',
-          }.contains(command.op) &&
-          !event.permitsNetworkWatch(s)) {
+          }.contains(command.op)) {
         return;
-      }
-      if (locating != null) {
-        s.filing[s.nextSeq] = (file: locating, op: s.core.playerOp);
       }
       _send(s, effects, command);
     case ShowFileImage(:final card):
@@ -5511,8 +5394,7 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
         return;
       }
       // A real core has a file to save, and is asked where. To open
-      // it externally is to save a copy and open that. Only the in-app
-      // player may ask for the verified file itself.
+      // it externally is to save a copy and open that.
       if ((op == 'export' || op == 'open') && !s.core.simulated) {
         // From the card in the chat or from the one in the list.
         if (f.controls.contains('export') &&
@@ -5821,21 +5703,6 @@ void _apply(UiState s, UiEvent event, List<Effect> effects) {
       }
       s.stopping[s.nextSeq] = seq;
       _send(s, effects, Command.fileCancelPending(seq));
-    case HostFileOpened(:final file):
-      // From its card, in the log or in the list of files.
-      final back = s.dialog;
-      if (back is! FilesDialog?) return;
-      final f = s.file(file);
-      if (f == null ||
-          !s.canPlayFile(f) ||
-          s.fileBusy(f) ||
-          s.diskBusy ||
-          s.coreStopped != null) {
-        return;
-      }
-      s.dialog = WatchHostDialog(file, back: back);
-    case HostFileClosed():
-      if (s.dialog is WatchHostDialog) s.dialog = null;
     case ExportPath(:final path):
       final d = s.dialog;
       // What has been sent is not changed under the answer to it.

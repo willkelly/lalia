@@ -111,6 +111,13 @@ class ChatWindowState {
       items = before.items,
       rows = before.rows;
 
+  /// The same rows as before. They stay the same objects too, as screens that
+  /// show only them need not be drawn again.
+  ChatWindowState.same(this.window, ChatWindowState before)
+    : loaded = window,
+      items = before.items,
+      rows = before.rows;
+
   final WindowDto window;
 
   /// The answer that brought the rows.
@@ -763,6 +770,7 @@ Row? _rowOf(
             dimmed: c.dimmed,
             needsNewer: c.needsNewer,
             newestMessage: c.newestMessage,
+            empty: c.empty,
             archived: c.archived,
             unread: c.unreadCount,
           ),
@@ -800,6 +808,10 @@ Row? _rowOf(
                 when w.status.state == StateDto.failed ||
                     _prepares(w.status) && w.at != null =>
               ChatWindowState.kept(w, before),
+            final before?
+                when identical(w.rows, before.loaded.rows) &&
+                    defaultHex == state.defaultChatIdHex =>
+              ChatWindowState.same(w, before),
             _ => ChatWindowState(w, mapChat),
           },
       });

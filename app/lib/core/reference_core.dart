@@ -108,7 +108,16 @@ class _Row {
       this.ts == ts &&
       this.file == file;
 
-  Row view() => Row(
+  /// The same as before, if nothing of it has changed.
+  Row get view {
+    final now = _view, next = _draw();
+    return now != null && alike(now.toJson(), next.toJson())
+        ? now
+        : _view = next;
+  }
+
+  Row? _view;
+  Row _draw() => Row(
     chat: chat,
     id: id,
     author: author,
@@ -242,7 +251,7 @@ class ReferenceMachine {
       online: _online,
       simulated: true,
       chats: chats,
-      rows: [for (final r in _rows) r.view()],
+      rows: [for (final r in _rows) r.view],
       account: _accountView,
       answer: _answer?.answer,
       filePeer: simulatedFilePeer,

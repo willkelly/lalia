@@ -428,9 +428,31 @@ class _MessageLineState extends State<MessageLine> {
               time.isNotEmpty && box.maxWidth - menuWidth >= 16 * em;
           final timeMenu = showTime && !touchTargets(context);
           final room = box.maxWidth - (timeMenu ? 0 : menuWidth);
+          // What a file gets beside the time, the nick and the menu.
+          late final fileWidth =
+              room -
+              (showTime
+                  ? textWidth(context, time, _stampStyle(look.soft)) +
+                        (timeMenu ? 12 * iconScale(context) : Lalia.gap)
+                  : 0) -
+              min(textWidth(context, nickText, nickStyle), room * .4) -
+              Lalia.gap;
           // Let short messages wrap beside the nick instead of leaving
           // it on a line by itself. Give paragraphs the whole width.
           bool crowded(Row post) {
+            if (post.files.indexed.any(
+              (file) =>
+                  !showsPicture(store, file.$2) &&
+                  !MessageFile.fits(
+                    context,
+                    store,
+                    s.fileUse(post, file.$1),
+                    fileWidth,
+                    film: store.canPlayPosted(post, file.$2),
+                  ),
+            )) {
+              return true;
+            }
             if (post.file != null || post.preview != null) {
               return room < FileCard.maxWidth * scale + (showTime ? 8 : 4) * em;
             }
@@ -1270,8 +1292,8 @@ class _PaletteState extends State<_Palette> {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 8),
-    child: m.Row(
-      mainAxisSize: MainAxisSize.min,
+    // Large signs need wider cells, and then a second row.
+    child: Wrap(
       children: [
         for (final emoji in reactionChoices)
           Pressable(
@@ -1284,8 +1306,8 @@ class _PaletteState extends State<_Palette> {
             },
             radius: 6,
             child: SizedBox(
-              width: 30,
-              height: 36,
+              width: 30 * max(1, lineScale(context)),
+              height: 36 * max(1, lineScale(context)),
               child: Center(
                 child: Text(
                   emoji,

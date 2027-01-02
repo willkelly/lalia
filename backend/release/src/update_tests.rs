@@ -2,7 +2,7 @@ use hegel::{TestCase, generators as gs};
 
 use crate::signature_tests::{PLAIN, keys, signing};
 use crate::update::{Offer, Problem, Update};
-use crate::{Built, Manifest};
+use crate::{Built, Choice, Manifest};
 
 fn offer(number: u64) -> Offer {
     let built = Built {
@@ -15,7 +15,8 @@ fn offer(number: u64) -> Offer {
     release.number = number;
     release.version = format!("0.0.{number}");
     let object = signing(PLAIN).object(&release.write().unwrap());
-    Offer::check(&built, None, "linux-x64", object.into_bytes()).unwrap()
+    let choice = Choice::default();
+    Offer::check(&built, &choice, None, "linux-x64", object.into_bytes()).unwrap()
 }
 
 /// Two windows, one disk. The oracle keeps receipts for the clicks and the

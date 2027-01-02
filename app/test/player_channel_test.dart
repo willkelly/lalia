@@ -5,15 +5,26 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hegeltest_flutter/hegeltest_flutter.dart';
 import 'package:lalia/core/player_device.dart';
 import 'package:lalia/ui/film.dart';
 import 'package:lalia/ui/film_view.dart' show filmProblem;
-import 'package:lalia/ui/player.dart';
 import 'package:lalia/ui/player_channel.dart';
+
+import 'support/hegel.dart';
 
 const MethodChannel methods = MethodChannel('lalia/player');
 const MethodChannel stream = MethodChannel('lalia/player/events');
 const MethodCodec codec = StandardMethodCodec();
+
+const _reports = {
+  'aligned': PlayerAligned,
+  'position': PlayerPosition,
+  'stalled': PlayerStalled,
+  'slow': PlayerSlow,
+  'resumed': PlayerResumed,
+  'ended': PlayerEnded,
+};
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -54,6 +65,87 @@ void main() {
     }
     return 'no failure';
   }
+
+  property(
+    'event maps keep their type and fields; each required field is checked',
+    (tc) {
+      int number() => tc.draw(booleans(p: 0.2))
+          ? 0
+          : tc.draw(integers(min: -17179869184, max: 17179869184));
+      final player = number(), revision = number(), position = number();
+      final ms = number(), fraction = tc.draw(integers(min: 0, max: 999));
+      // Whole milliseconds truncate towards zero even before the origin.
+      final us = ms * 1000 + ms.sign * fraction;
+      final rate = tc.draw(integers(min: -4000, max: 4000));
+      final playing = tc.draw(booleans());
+      final kind = tc.draw(sampled(['', 'playback', 'future $position']));
+      final future = 'new $ms';
+      final extra = tc.draw(
+        sampled<Object?>([
+          null,
+          0.0,
+          false,
+          'later',
+          [position],
+        ]),
+      );
+      expect(() => decodeEvent(extra), throwsFormatException);
+      // A whole double is also an int on the web.
+      final nonIntegers = <Object>[1.0, 1.5, '1', false]
+        ..removeWhere((v) => v is int);
+      for (final name in [..._reports.keys, 'error', future]) {
+        final map = <String, Object>{
+          'event': name,
+          'player': player,
+          'revision': revision,
+          if (name == 'error') 'kind': kind,
+          if (_reports.containsKey(name)) ...{
+            'position_ms': position,
+            'at_us': us,
+            'rate_milli': rate,
+            'playing': playing,
+          },
+        };
+        final event = decodeEvent({...map, 'extension': extra})!;
+        expect((event.player, event.revision), (player, revision));
+        if (name == 'error') {
+          if (event is! PlayerBroke) fail('Expected error, got $event');
+          expect(event.kind, kind.isEmpty ? 'unknown' : kind);
+        } else if (name == future) {
+          expect(event, isA<PlayerOther>());
+        } else {
+          expect(event.runtimeType, _reports[name]);
+          if (event is! PlayerReport) fail('Expected report, got $event');
+          expect(
+            (event.positionMs, event.atMs, event.rateMilli, event.playing),
+            (position, ms, rate, playing),
+          );
+        }
+        for (final key in map.keys) {
+          final wrong = switch (map[key]) {
+            int() => tc.draw(sampled(nonIntegers)),
+            bool() => 1,
+            _ => true,
+          };
+          for (final bad in [
+            {...map}..remove(key),
+            {...map, key: null},
+            {...map, key: wrong},
+          ]) {
+            if (name == future && key != 'event') {
+              expect(decodeEvent(bad), isNull);
+            } else {
+              expect(
+                () => decodeEvent(bad),
+                throwsFormatException,
+                reason: '$name.$key',
+              );
+            }
+          }
+        }
+      }
+    },
+  );
 
   test('open, target and close go out as the boundary has them', () async {
     runner(
@@ -203,7 +295,7 @@ void main() {
       ]) {
         expect(await kindOf(call), code);
       }
-      final text = failureText(code);
+      final text = filmProblem(code);
       expect(text, endsWith('.'));
       expect(text.contains('/store'), isFalse);
       words.add(text);
@@ -213,7 +305,6 @@ void main() {
       filmProblem('apart'),
       'The picture and sound of this video are too far apart to play here.',
     );
-    expect(failureText('apart'), filmProblem('apart'));
   });
 
   test('a code this version does not know is a failure all the same', () async {
@@ -222,7 +313,10 @@ void main() {
       await kindOf(ChannelPlayerDevice().open(1, '/store/abc', 1)),
       'overheated',
     );
-    expect(failureText('overheated'), 'This device could not play this video.');
+    expect(
+      filmProblem('overheated'),
+      'This video cannot be played (overheated).',
+    );
   });
 
   test('an answer that is not what was promised is refused', () async {
@@ -657,8 +751,8 @@ void main() {
     expect(device.sound, isNull);
   });
 
-  test('a runner without a player is "No player on this device yet", for '
-      'every method, and listening to it is no error', () async {
+  test('a runner without a player says so for every method, and listening '
+      'to it is no error', () async {
     // Nothing answers: an older runner, or the web.
     final device = ChannelPlayerDevice();
     final heard = <Object>[];
@@ -675,7 +769,10 @@ void main() {
     await listening.cancel();
     await pumpEventQueue();
     expect(heard, isEmpty);
-    expect(failureText(PlayerFailure.absent), 'No player on this device yet');
+    expect(
+      filmProblem(PlayerFailure.absent),
+      'Lalia cannot play videos on this computer yet.',
+    );
   });
 
   test(

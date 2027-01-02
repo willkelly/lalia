@@ -7,6 +7,7 @@ use broken::Damage;
 use features::Ask;
 use lalia_core::CoreStore;
 use lalia_core::sync::Record;
+use lalia_node::FeatureDef;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug)]
@@ -1326,6 +1327,42 @@ fn a_wrap_returns_before_the_next_job() {
             }
         });
     });
+}
+
+/// The writer forgets that it confirmed device 4, and sends again under the key
+/// that it gave to it. The wrap comes back right after that, and takes the key
+/// from the next record only. A random history of batch 7 found it.
+pub(super) async fn key_taken_after(totals: &mut Seen) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut run = auto::Run::default();
+    run.set_auto(1, true);
+    let mut h = History::with(dir.path(), [3_600_000; 2], false, run).await;
+    h.features.only = Some(ChatFeature::LABEL);
+    let mut t = Trace::default();
+    for kind in [Approved(1, 1), Missing, Approved(1, 1)] {
+        h.service(h.head.next().with(4, kind)).await;
+    }
+    h.post(1, Direct, totals).await;
+    h.restore(Step::Copy(1), &mut t, totals).await;
+    assert_eq!(h.confirm(1, Direct, 4).await, Confirmation::Saved);
+    h.post(1, Direct, totals).await;
+    h.connect().await;
+    h.drain(0).await;
+    h.restore(Step::Apart, &mut t, totals).await;
+    h.restore(Step::PutBack(1), &mut t, totals).await;
+
+    let key = Key(2, 0);
+    assert!(h.peers[1].model.keys[&(Direct, key)]);
+    h.restore(Step::Late(1, false, 0), &mut t, totals).await;
+    let versions: Vec<_> = h.restored.versions.values().map(|v| v.key).collect();
+    assert_eq!(versions, [key; 2]);
+    assert_eq!(totals.of(seen::KEY_TAKEN_AFTER), 1);
+    assert!(!h.peers[1].model.keys[&(Direct, key)]);
+    h.post(1, Direct, totals).await;
+    assert_eq!(h.last_post(1, Direct).2, Key(2, 1));
+    for p in &h.peers {
+        live::close(p).await;
+    }
 }
 
 /// Between two sign-ins the time of the service has moved on by more than a

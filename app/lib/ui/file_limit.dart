@@ -3,6 +3,7 @@ import 'dart:io' show stderr;
 import 'package:flutter/material.dart';
 
 import '../core/core.dart' show FileRoom;
+import 'pane.dart' show lineScale;
 import 'theme.dart';
 
 const _gb = 1000 * 1000 * 1000;
@@ -72,28 +73,41 @@ class _FileLimitSettingState extends State<FileLimitSetting> {
   Widget build(BuildContext context) {
     final room = _room;
     final limit = room == null ? null : (room.limit,);
+    final choice = DropdownButton<(int?,)>(
+      value: limit,
+      items: [
+        for (final bytes in {..._choices, if (limit != null) limit.$1})
+          DropdownMenuItem(value: (bytes,), child: Text(_label(bytes))),
+      ],
+      onChanged: limit == null ? null : (chosen) => _choose(chosen!.$1),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Semantics(
           identifier: 'file-limit',
           container: true,
-          child: ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Room for files from others'),
-            subtitle: const Text(
-              'When it is full, the files that you have not opened for longest '
-              'are removed from this device. Saved copies stay. Without a limit '
-              'nothing is removed, and on a full disk no more files arrive.',
-            ),
-            trailing: DropdownButton<(int?,)>(
-              value: limit,
-              items: [
-                for (final bytes in {..._choices, if (limit != null) limit.$1})
-                  DropdownMenuItem(value: (bytes,), child: Text(_label(bytes))),
-              ],
-              onChanged: limit == null ? null : (chosen) => _choose(chosen!.$1),
-            ),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final below = box.maxWidth < 200 * lineScale(context);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Room for files from others'),
+                    subtitle: const Text(
+                      'When it is full, the files that you have not opened for '
+                      'longest are removed from this device. Saved copies '
+                      'stay. Without a limit nothing is removed, and on a full '
+                      'disk no more files arrive.',
+                    ),
+                    trailing: below ? null : choice,
+                  ),
+                  if (below) choice,
+                ],
+              );
+            },
           ),
         ),
         if (room != null)

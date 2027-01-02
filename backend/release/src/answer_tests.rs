@@ -3,7 +3,7 @@ use hegel::generators as gs;
 
 use crate::manifest_tests::manifests;
 use crate::signature_tests::{PLAIN, keys, signing};
-use crate::{Answer, Built, Manifest, Refused};
+use crate::{Answer, Built, Choice, Manifest, Refused};
 
 const HERE: &str = "linux-x64";
 
@@ -30,7 +30,7 @@ fn generation_and_number_decide_together(tc: TestCase) {
     (release.keys, release.number) = (tc.draw(small()), tc.draw(small()));
     let app = running(tc.draw(small()), tc.draw(small()));
     let object = signed(&release);
-    let answer = app.answer(object.as_bytes(), None, HERE);
+    let answer = app.answer(&Choice::default(), object.as_bytes(), None, HERE);
 
     let newer = release.keys > app.keys.generation
         || release.keys == app.keys.generation && release.number > app.number;
@@ -49,7 +49,7 @@ fn generation_and_number_decide_together(tc: TestCase) {
     // Once installed it is no offer any more.
     if newer {
         let app = running(release.keys, release.number);
-        let answer = app.answer(object.as_bytes(), Some(&release), HERE);
+        let answer = app.answer(&Choice::default(), object.as_bytes(), Some(&release), HERE);
         assert_eq!(answer, Answer::SameOrOlder);
     }
 }
@@ -61,7 +61,12 @@ fn the_same_number_with_other_content_is_told_apart() {
     other.commit = [7; 20];
     let app = running(1, 7);
     let answer = |installed: Option<&Manifest>, offered: &Manifest| {
-        app.answer(signed(offered).as_bytes(), installed, HERE)
+        app.answer(
+            &Choice::default(),
+            signed(offered).as_bytes(),
+            installed,
+            HERE,
+        )
     };
     assert_eq!(answer(Some(&mine), &mine), Answer::SameOrOlder);
     assert_eq!(answer(Some(&mine), &other), Answer::OtherContent);
@@ -97,5 +102,8 @@ fn each_refusal_has_its_row() {
         assert_eq!(Answer::from(why), row, "{why:?}");
     }
     let app = running(1, 7);
-    assert_eq!(app.answer(b"", None, HERE), Answer::Unreadable);
+    assert_eq!(
+        app.answer(&Choice::default(), b"", None, HERE),
+        Answer::Unreadable
+    );
 }

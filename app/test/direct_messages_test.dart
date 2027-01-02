@@ -758,9 +758,9 @@ void main() {
     }
   });
 
-  property('Friends rechecks both ends of a selection before opening', (tc) {
+  property('Members rechecks both ends of a selection before opening', (tc) {
     var s = _type(_start(), 'public draft');
-    s = step(s, const OpenMembers(friends: true)).state;
+    s = step(s, const OpenMembers()).state;
     final scope = s.memberScope;
     s = step(s, const FilterMembers('Sam')).state;
     final removed = tc.draw(booleans());
@@ -784,7 +784,7 @@ void main() {
     final result = step(s, MessageMember(selection, _sam));
     final valid = !removed && !blocked && !differentLocal;
     expect(result.effects.whereType<SendCommand>(), isEmpty);
-    expect(result.state.inFriends, !valid);
+    expect(result.state.dialog == null, valid);
     expect(result.state.activeChat, valid ? '@$_sam' : _general);
     expect(result.state.conv(_general).draft, 'public draft');
     if (valid) {
@@ -849,7 +849,7 @@ void main() {
       state,
       _view(rev: 2, review: token, fenced: true, returned: view),
     ).state;
-    state = step(state, OpenMembers(friends: tc.draw(booleans()))).state;
+    state = step(state, const OpenMembers()).state;
     final action = bulk
         ? ReviewRecovery(state.memberScope, view: view)
         : SetDmBlock(state.memberScope, _sam, blocked: false);

@@ -9,34 +9,34 @@ use tempfile::TempDir;
 use crate::{Failed, File, Versions};
 
 /// A download in a folder of its own, in which version 7 runs.
-struct Place(TempDir);
+pub(crate) struct Place(TempDir);
 
 impl Place {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let place = Self(tempfile::tempdir().unwrap());
         fs::create_dir_all(place.at("versions")).unwrap();
         place.version(7);
         place
     }
 
-    fn at(&self, path: &str) -> PathBuf {
+    pub(crate) fn at(&self, path: &str) -> PathBuf {
         self.0.path().join(path)
     }
 
-    fn version(&self, number: u64) {
+    pub(crate) fn version(&self, number: u64) {
         fs::create_dir(self.at(&format!("versions/{number}"))).unwrap();
         fs::write(self.at(&format!("versions/{number}/start.sh")), "start").unwrap();
     }
 
-    fn mark(&self, name: &str) {
+    pub(crate) fn mark(&self, name: &str) {
         fs::write(self.at(&format!("versions/{name}")), "").unwrap();
     }
 
-    fn versions(&self) -> Versions {
+    pub(crate) fn versions(&self) -> Versions {
         Versions::of(&self.at("versions/7/lalia-app")).unwrap()
     }
 
-    fn names(&self) -> Vec<String> {
+    pub(crate) fn names(&self) -> Vec<String> {
         let mut names: Vec<_> = fs::read_dir(self.at("versions"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -47,7 +47,7 @@ impl Place {
 }
 
 /// The archive of a version, as tool/desktop-pack.py makes one.
-fn archive(number: u64) -> Vec<u8> {
+pub(crate) fn archive(number: u64) -> Vec<u8> {
     let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
         vec![],
         flate2::Compression::fast(),
@@ -74,7 +74,7 @@ fn archive(number: u64) -> Vec<u8> {
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-fn file(content: &[u8]) -> File {
+pub(crate) fn file(content: &[u8]) -> File {
     File {
         size: content.len() as u64,
         sha256: Sha256::digest(content).into(),
@@ -276,8 +276,9 @@ fn only_complete_checked_updates_survive_a_restart() {
     manifest.number = 8;
     manifest.files.insert(system.into(), file(&bytes));
     let signed = signing(PLAIN).object(&manifest.write().unwrap());
-    let offer = Offer::check(&built, None, system, signed.into_bytes()).unwrap();
-    let waiting = || versions.waiting(&built, system).unwrap();
+    let choice = crate::Choice::default();
+    let offer = Offer::check(&built, &choice, None, system, signed.into_bytes()).unwrap();
+    let waiting = || versions.waiting(&built, &choice, system).unwrap();
     for n in [6, 7] {
         assert!(
             versions

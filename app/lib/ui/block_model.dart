@@ -103,11 +103,7 @@ void _checkBlockReview(UiState s) {
     if (d.scope != s.memberScope) {
       // Keep the live directory (including an empty read-only roster)
       // without carrying any old account's review or selection into it.
-      s.dialog = MembersDialog(
-        s.memberScope,
-        friends: d.friends,
-        query: d.query,
-      );
+      s.dialog = MembersDialog(s.memberScope, query: d.query);
     } else if (d.review case final review?
         when !s.savingBlocks && !review.current(s)) {
       s.dialog = d.update(error: _staleBlocks);
@@ -156,7 +152,7 @@ void _blockEvent(UiState s, BlockEvent event, List<Effect> effects) {
       event is SetDmBlock &&
       !event.blocked &&
       s.place('@${event.account}') != null) {
-    s.dialog = MembersDialog(s.memberScope, friends: false, review: review);
+    s.dialog = MembersDialog(s.memberScope, review: review);
   }
 }
 

@@ -19,6 +19,18 @@ impl Read<'_> {
             .unwrap_or(0))
     }
 
+    /// No entry ever came here, not even one that cannot be read.
+    pub fn untouched(&self, a: AudienceId) -> Result<bool> {
+        const { assert!(Kind::Entry as i64 == 0) }
+        Ok(!self
+            .db
+            .prepare(
+                "SELECT 1 FROM sync_records
+                 WHERE a=(SELECT short FROM names WHERE id=?) AND kind=0 LIMIT 1",
+            )?
+            .exists([a.as_bytes()])?)
+    }
+
     /// Private chats whose description was damaged here. They are not in the
     /// list of chats until a peer sends it again.
     pub fn damaged_chats(&self) -> Result<u64> {

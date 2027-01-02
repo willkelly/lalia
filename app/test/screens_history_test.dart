@@ -440,6 +440,7 @@ Future<int> _play(
       await world.step();
       steps++;
       world.compare();
+      await world.checkPanes();
     }
     for (final sides in features.whereType<SideGestures>()) {
       await sides.finish(world);

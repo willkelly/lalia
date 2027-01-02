@@ -944,6 +944,7 @@ void main() {
     await tester.tap(byHint('Conversations'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(byId('chat:@mira'));
+    await tester.pumpAndSettle();
     await tester.tap(
       byId('chat:@mira'),
       buttons: 2,
@@ -958,6 +959,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Open beside'), findsNothing);
     await tester.ensureVisible(byId('chat:#dev'));
+    await tester.pumpAndSettle();
     await tester.longPress(byId('chat:#dev'));
     await tester.pumpAndSettle();
     checkFit(tester, 'channel menu');

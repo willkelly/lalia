@@ -862,6 +862,9 @@ class ChannelViewDto {
   /// When the newest message was written, in milliseconds since 1970.
   /// Absent without one, and while the chat is prepared.
   final PlatformInt64? newestMessage;
+
+  /// Nobody has written here yet, as far as this device can know.
+  final bool empty;
   final BigInt unconfirmed;
   final BigInt? unconfirmedAtLeave;
 
@@ -878,6 +881,7 @@ class ChannelViewDto {
     required this.dimmed,
     required this.needsNewer,
     this.newestMessage,
+    required this.empty,
     required this.unconfirmed,
     this.unconfirmedAtLeave,
   });
@@ -896,6 +900,7 @@ class ChannelViewDto {
       dimmed.hashCode ^
       needsNewer.hashCode ^
       newestMessage.hashCode ^
+      empty.hashCode ^
       unconfirmed.hashCode ^
       unconfirmedAtLeave.hashCode;
 
@@ -916,6 +921,7 @@ class ChannelViewDto {
           dimmed == other.dimmed &&
           needsNewer == other.needsNewer &&
           newestMessage == other.newestMessage &&
+          empty == other.empty &&
           unconfirmed == other.unconfirmed &&
           unconfirmedAtLeave == other.unconfirmedAtLeave;
 }

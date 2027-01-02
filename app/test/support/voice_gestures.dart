@@ -264,12 +264,7 @@ class VoiceGestures extends ScreenFeature {
           !d.held.archived(there) &&
           there != caller(d).place;
     },
-    window: (d, chat) => d.tap(
-      find.descendant(
-        of: byId(ident('voice-place', chat)),
-        matching: find.text('Join'),
-      ),
-    ),
+    window: (d, chat) => pressJoin(d.tester, ident('voice-place', chat)),
     headless: (d, chat) => d.store.dispatch(DoVoice(JoinVoice(chat))),
     deed: (w, d, press) async {
       final there = _peer(d).place!;

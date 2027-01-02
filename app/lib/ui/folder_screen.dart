@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../core/devices.dart' show deviceLabels;
 import '../core/protocol.dart' hide Row;
 import 'file_browser.dart';
 import 'file_card.dart';
 import 'desktop_files.dart' show PathChoice;
 import 'file_view.dart';
-import 'general_watch.dart' show deviceLabels;
 import 'hint.dart';
 import 'ident.dart';
 import 'model.dart';

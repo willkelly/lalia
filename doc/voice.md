@@ -7,9 +7,12 @@ native client speaks the same protocol and uses the same mixing rules.
 ## Joining and leaving
 
 Voice belongs to a chat: General, a channel or a private chat. Join it in
-the chat's header or under **Voice** in the sidebar, which shows who is
-there before I join. Nobody is rung. Beside **Join** stands what my
-microphone does then, and I am in one place at a time. The bar at the
+the chat's header or under **Voice**, which shows who is there before I
+join. Voice stands above the chats in their list and stays when they
+scroll. It takes a third of the list at most and then scrolls by itself.
+A folded list, or the button of a hidden one, shows how many people are in
+voice, in the accent colour while I am. Nobody is rung. Beside **Join**
+stands what my microphone does then, and I am in one place at a time. The bar at the
 bottom stays while I move between chats. It shows the place, my
 microphone, the sound, mute and leave, the people with a volume for each,
 and **Audio** to change devices on Linux.
@@ -236,13 +239,13 @@ what is in it and knows no rule. There is no Deafen: the owner dropped it.
 | Talking | Packets of theirs arrive. For me: the worker sends | Sound waves |
 | Muted | Nobody hears them until they do something about it: they or somebody else muted them, or their microphone is missing, not allowed or broken. A mute does not count in "Hold a key", where a press opens the microphone in spite of it | A crossed microphone |
 | Over a relay | Their sound does not come directly. Never at my own name | A radio mast |
-| Streaming | They offer pictures. Always false until screen sharing is merged | A screen with an arrow |
+| Shares a screen | They offer pictures. Always false until screen sharing is merged | A screen with an arrow |
 
 | Together | |
 | --- | --- |
 | None | They listen, or hold a key to talk and do not press it |
 | My own line, when I did not choose it | No icon but words: "No microphone", "Microphone not allowed", "Microphone not working" |
-| Streaming, or over a relay, with any of the others | Yes |
+| Shares a screen, or over a relay, with any of the others | Yes |
 | Talking and muted, another person | Never. Their word counts, although the last packets may still arrive |
 | Talking and muted, I | Never. What the worker sends counts, since sound leaves |
 

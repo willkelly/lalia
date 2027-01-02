@@ -4,9 +4,6 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lalia/ui/ident.dart';
-import 'package:lalia/ui/store.dart';
-import 'package:lalia/ui/watch.dart';
 
 import 'app.dart';
 
@@ -71,62 +68,4 @@ void checkReach(WidgetTester tester, String identifier, String why) {
   }
 
   visit(tester.getSemantics(byId(identifier)));
-}
-
-/// What the widgets show of the watch room must be what [watchView]
-/// says: the panel exactly while it is open, one room at most, the chip
-/// exactly while there is a room to return to, the invitation only in
-/// its own conversation, and no button but the view's.
-void checkRoom(WidgetTester tester, Store store, String why) {
-  final s = store.state;
-  final covered = s.dialog != null || s.drawerOpen;
-  final watch = store.watch;
-  final view = watchView(watch, nowMs: store.now());
-  final ids = exposedIds(tester);
-  int count(String id) => ids.where((x) => x == id).length;
-  final shown = !covered && watch.open;
-  expect(count('watch'), shown ? 1 : 0, reason: 'panel: $why');
-  expect(
-    count('watch-chip'),
-    !covered && !watch.open && view.chip != null ? 1 : 0,
-    reason: 'chip: $why',
-  );
-  final chat = watch.room?.chat;
-  expect(
-    [
-      for (final id in ids)
-        if (id.startsWith('watch-invite:')) id,
-    ],
-    [
-      if (!covered &&
-          !watch.open &&
-          view.invite != null &&
-          chat != null &&
-          s.visible(chat))
-        'watch-invite:${chat.replaceAll('%', '%25').replaceAll(':', '%3A')}',
-    ],
-    reason: 'invitation: $why',
-  );
-  final offered = {
-    for (final id in ids)
-      if (id.startsWith('watch-action:')) id.substring('watch-action:'.length),
-  };
-  if (shown) {
-    expect(offered, {
-      'close',
-      for (final b in view.buttons) b.op,
-    }, reason: 'buttons: $why');
-    checkReach(tester, 'watch', why);
-  } else {
-    expect(
-      {for (final b in view.invite?.buttons ?? const <RoomButton>[]) b.op},
-      containsAll(offered),
-      reason: 'buttons: $why',
-    );
-  }
-  // The room never takes the active conversation's place.
-  final active = s.activeChat;
-  if (!covered && active != null) {
-    expect(byId(ident('compose', active)), findsOneWidget, reason: why);
-  }
 }

@@ -1219,6 +1219,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RefusalKindDto dco_decode_refusal_kind_dto(dynamic raw);
 
   @protected
+  ReleaseKeys dco_decode_release_keys(dynamic raw);
+
+  @protected
   RowStatusDto dco_decode_row_status_dto(dynamic raw);
 
   @protected
@@ -2866,6 +2869,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   RefusalKindDto sse_decode_refusal_kind_dto(SseDeserializer deserializer);
+
+  @protected
+  ReleaseKeys sse_decode_release_keys(SseDeserializer deserializer);
 
   @protected
   RowStatusDto sse_decode_row_status_dto(SseDeserializer deserializer);
@@ -4912,6 +4918,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     RefusalKindDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_release_keys(ReleaseKeys self, SseSerializer serializer);
 
   @protected
   void sse_encode_row_status_dto(RowStatusDto self, SseSerializer serializer);

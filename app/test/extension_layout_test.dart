@@ -106,16 +106,28 @@ void main() {
         await checkClaim(longest);
         expect(store.state.core.rows.single.text, 'revision 1');
         bridge.show(2);
-        bridge.extensionRun = ExtensionRunDto(
-          grant: BigInt.one,
-          instance: BigInt.two,
-          copy: copy,
-          phase: ExtensionPhaseDto.waitingCapacity,
-          choices: commandAccess(quietChat).edit(submit: true, on: true),
-          marked: const [],
-        );
-        bridge.news();
-        await tester.pumpAndSettle();
+        // Whether the store said that any pane may show it.
+        Future<bool> runs(ExtensionPhaseDto phase, {bool post = false}) async {
+          bridge.extensionRun = ExtensionRunDto(
+            grant: BigInt.one,
+            instance: BigInt.two,
+            copy: copy,
+            phase: phase,
+            choices: commandAccess(
+              quietChat,
+            ).edit(submit: true, postAnswer: post, on: true),
+            marked: const [],
+          );
+          final touched = <Set<String>?>[];
+          void hear() => touched.add(store.touched);
+          store.addListener(hear);
+          bridge.news();
+          await tester.pumpAndSettle();
+          store.removeListener(hear);
+          return touched.contains(null);
+        }
+
+        await runs(.waitingCapacity);
         expect(find.text('via $longest'), findsNothing);
         expect(
           find.bySemanticsLabel(RegExp('The author says the extension')),
@@ -129,6 +141,20 @@ void main() {
           find.textContaining('/units · metric · Private result\nAda'),
           findsOneWidget,
         );
+        // From here on a frame changes only the run.
+        bridge.omitRows = true;
+        expect(await runs(.waitingHistory), isTrue);
+        expect(find.textContaining('/units · metric'), findsNothing);
+        expect(find.text('Choose an extension:'), findsNothing);
+        expect(await runs(.waitingCapacity), isTrue);
+        expect(await runs(.waitingCapacity), isFalse);
+        expect(await runs(.waitingCapacity, post: true), isTrue);
+        expect(await runs(.waitingCapacity), isTrue);
+        expect(find.text('Choose an extension:'), findsOneWidget);
+        final choice = find.textContaining('metric · Private result');
+        await tester.tap(choice);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('/units · metric'), findsOneWidget);
         expect(bridge.submissions, isEmpty);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
@@ -140,6 +166,15 @@ void main() {
           find.textContaining('Other extensions are busy.'),
           findsOneWidget,
         );
+        expect(await runs(.on_), isTrue);
+        expect(find.textContaining('Other extensions are busy.'), findsNothing);
+        expect(find.text('Working…'), findsOneWidget);
+        await runs(.waitingCapacity);
+        expect(
+          find.textContaining('Other extensions are busy.'),
+          findsOneWidget,
+        );
+        bridge.omitRows = false;
         await tester.tap(find.text('Dismiss'));
         await tester.pumpAndSettle();
         expect(bridge.submissions.last.argument, isNull);

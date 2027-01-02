@@ -13,7 +13,6 @@ import 'model.dart';
 import 'pane.dart' show Glyph, lineHeight, lineScale, logStrut;
 import 'path.dart';
 import 'path_io.dart';
-import 'room.dart' show RoomInvite;
 import 'sidebar.dart' show OffButton;
 import 'store.dart';
 import 'theme.dart';
@@ -106,7 +105,6 @@ class FileCard extends StatelessWidget {
     final scale = lineScale(context);
     final line = lineHeight * scale;
     final kind = listed ? 'shared-file' : 'file';
-    final canHost = store.canHostFile(file);
     final previewable = !listed && s.canPreviewImage(file);
     final download =
         s.core.networkId != null &&
@@ -165,19 +163,12 @@ class FileCard extends StatelessWidget {
     }
 
     // A line high, and as many as the words take on a narrow card.
-    Widget button(
-      String id,
-      String label,
-      VoidCallback? press, {
-      bool watch = false,
-    }) {
-      final look = Look.of(context);
+    Widget button(String id, String label, VoidCallback? press) {
       final symbol = switch (id.split(':').last) {
         'download' => Icons.download_outlined,
         'open' => Icons.open_in_new,
         'cancel' => Icons.close,
         'verify' => Icons.fact_check_outlined,
-        _ when watch => Icons.live_tv_outlined,
         _ => null,
       };
       if (compact && symbol != null) {
@@ -187,11 +178,7 @@ class FileCard extends StatelessWidget {
           child: OffButton(
             off: press == null,
             label: label,
-            child: Hint.button(
-              label,
-              Glyph(symbol, size: 18, color: watch ? look.accent : null),
-              press,
-            ),
+            child: Hint.button(label, Glyph(symbol, size: 18), press),
           ),
         );
       }
@@ -211,26 +198,9 @@ class FileCard extends StatelessWidget {
                 textStyle: Theme.of(
                   context,
                 ).textTheme.labelMedium?.copyWith(fontSize: 13),
-                shape: watch
-                    ? RoundedRectangleBorder(
-                        side: BorderSide(
-                          color: press == null ? look.line : look.accent,
-                        ),
-                        borderRadius: BorderRadius.circular(Lalia.radius),
-                      )
-                    : null,
               ),
               onPressed: press,
-              child: watch
-                  ? Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Glyph(Icons.play_arrow, size: 16),
-                        const SizedBox(width: 4),
-                        Flexible(child: Text(label, strutStyle: logStrut)),
-                      ],
-                    )
-                  : Text(label, strutStyle: logStrut),
+              child: Text(label, strutStyle: logStrut),
             ),
           ),
         ),
@@ -374,13 +344,6 @@ class FileCard extends StatelessWidget {
                         : () => store.dispatch(DownloadFiles([file])))
                   : () => act(action.op),
             ),
-        if (canHost)
-          button(
-            listed ? 'shared-watch' : 'file-watch',
-            s.core.watchStreaming ? 'Stream together' : 'Watch together',
-            s.fileBusy(file) || s.diskBusy ? null : () => store.hostFile(key),
-            watch: true,
-          ),
         if (menu.isNotEmpty)
           Semantics(
             identifier: fileIdent('$kind-actions', key),
@@ -431,12 +394,7 @@ class FileCard extends StatelessWidget {
             : Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
-                children: [
-                  details,
-                  actions,
-                  if (!listed && !file.folder && store.inviteFile == key)
-                    RoomInvite(store: store, chat: file.chat),
-                ],
+                children: [details, actions],
               ),
       ),
     );

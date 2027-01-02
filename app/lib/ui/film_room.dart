@@ -83,6 +83,16 @@ class RoomFilm extends MyFilm {
   int? _pausedAt;
   bool get pausedForMe => _pausedAt != null;
 
+  /// Where the others are from where I stand, in whole seconds.
+  int get ahead => _aheadMs ~/ 1000;
+  int get _aheadMs => roomMs - positionMs;
+
+  /// Until [ahead] is another one, while it goes on for them.
+  int _aheadChangesIn(int now) {
+    final next = ahead < 0 ? ahead * 1000 + 1 : (ahead + 1) * 1000;
+    return max(0, _sinceMs - now) + ((next - _aheadMs) * 1000 / speed).ceil();
+  }
+
   @override
   int get speed => _step.speedMilli;
 
@@ -510,7 +520,11 @@ class RoomFilm extends MyFilm {
     _lagsSince = lags ? since : null;
     if (runs && _phase != FilmPhase.closed) {
       final quiet = _phase != FilmPhase.playing;
-      final wait = catchingUp ? 1000 : min(1000, _saysLagIn);
+      final wait = pausedForMe
+          ? _aheadChangesIn(now)
+          : catchingUp
+          ? 1000
+          : min(1000, _saysLagIn);
       final left = _lengthMs == null
           ? null
           : _sinceMs +

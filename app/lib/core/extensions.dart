@@ -205,6 +205,18 @@ class ExtensionWindow {
     };
   }
 
+  /// What a chat shows of extensions: which ones take a command, how each
+  /// runs, and what [markedBy] says of the messages.
+  List<Object?> get shown => [
+    for (final run in runs)
+      [
+        run.copy,
+        run.phase,
+        _stopping.containsValue(run.grant),
+        _marks[run.instance],
+      ],
+  ];
+
   String? markedBy(Row row) {
     if (row.gap != null || row.eventId == null || _marks.isEmpty) return null;
     final names = [

@@ -549,6 +549,7 @@ void _settleLayouts(UiState s) {
         } else if (!item.chat.startsWith('choose:') &&
             !s.layoutChat(item.chat)) {
           column.items[index] = s._vacant(slot)
+            ..number = item.number
             .._waiting = item.chat
             ..weight = item.weight;
         }

@@ -10,13 +10,13 @@ use crate::manifest::count;
 const APPLICATION: &str = "ssh:lalia-release";
 
 /// The release keys that an app believes.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Keys {
     pub generation: u64,
     pub(crate) keys: Vec<Key>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Key {
     pub kind: &'static str,
     /// As it stands in a signature: kind, key and application.
@@ -52,10 +52,37 @@ impl Keys {
 
     /// Each key as `ssh-keygen -l` shows it, for a person to compare.
     pub fn lines(&self) -> impl Iterator<Item = String> {
-        self.keys.iter().map(|key| {
-            let hash = BASE64_NOPAD.encode(&Sha256::digest(&key.blob));
-            format!("{} SHA256:{hash} {}", key.kind, key.comment)
-        })
+        self.keys
+            .iter()
+            .map(|key| format!("{} {} {}", key.kind, key.fingerprint(), key.comment))
+    }
+
+    /// `SHA256:…` of each key, without a name that its maker chose.
+    pub fn fingerprints(&self) -> impl Iterator<Item = String> {
+        self.keys.iter().map(Key::fingerprint)
+    }
+
+    /// The one public line that a person pasted, without its comment.
+    pub fn one(line: &str) -> Option<Self> {
+        let mut keys = Self::read(&format!("keys 1\n{}", line.trim())).ok()?;
+        let [key] = &mut keys.keys[..] else {
+            return None;
+        };
+        key.comment.clear();
+        Some(keys)
+    }
+
+    /// Whether all keys of `other` are here too.
+    pub fn hold(&self, other: &Self) -> bool {
+        let here = |key: &Key| self.keys.iter().any(|own| own.blob == key.blob);
+        other.keys.iter().all(here)
+    }
+
+    /// The public line of each key, without a comment.
+    pub fn public(&self) -> impl Iterator<Item = String> {
+        self.keys
+            .iter()
+            .map(|key| format!("{} {}", key.kind, BASE64.encode(&key.blob)))
     }
 
     /// Reads `keys <generation>` and then one public line of `ssh-keygen` for each key.
@@ -89,6 +116,13 @@ impl Keys {
 }
 
 impl Key {
+    fn fingerprint(&self) -> String {
+        format!(
+            "SHA256:{}",
+            BASE64_NOPAD.encode(&Sha256::digest(&self.blob))
+        )
+    }
+
     pub fn read(line: &str) -> Option<Self> {
         let mut words = line.splitn(3, ' ');
         let kind = match words.next()? {

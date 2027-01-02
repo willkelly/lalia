@@ -495,10 +495,13 @@ class Windowed extends Device {
     await tester.pumpAndSettle();
   }
 
-  /// Archived channels stand in a part of the list that is closed at first.
+  /// Quiet channels, as the empty ones, and archived ones stand in parts of
+  /// the list that are closed at first.
   Future<void> expand() async {
     // A dialog can still wait for an answer to what is done already.
     if (covered || byId('dialog').evaluate().isNotEmpty) return;
+    final s = store.state;
+    if (s.quietChannels.isNotEmpty && !s.quietOpen) await tap(byId('quiet'));
     if (store.state.archivedChannels.isEmpty) return;
     if (!store.state.archivedOpen) await tap(byId('archived'));
   }

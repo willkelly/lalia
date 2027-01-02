@@ -20,7 +20,6 @@ import 'package:lalia/ui/film.dart';
 import 'package:lalia/ui/film_view.dart';
 import 'package:lalia/ui/hint.dart' show HintsAbove;
 import 'package:lalia/ui/store.dart';
-import 'package:lalia/ui/watch.dart' show rateLabel, time;
 
 import '../tool/film_check.dart' show waitForDeletion;
 import 'scale_test.dart' show checkFit;
@@ -1461,6 +1460,16 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.linux),
   );
+
+  test('time is written in minutes and seconds, with hours when any', () {
+    expect(time(768000), '12:48');
+    expect(time(1690000), '28:10');
+    expect(time(0), '00:00');
+    expect(time(999), '00:00');
+    expect(time(5400000), '1:30:00');
+    expect(time(-5), '00:00');
+    expect(time(null), '--:--');
+  });
 
   testWidgets('only the last of three quick film clicks plays', (tester) async {
     await tester.runAsync(loadFontsForPictures);

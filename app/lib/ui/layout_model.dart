@@ -2,8 +2,14 @@ part of 'model.dart';
 
 /// One open conversation with its visit history: what a pane is.
 class LayoutItem {
-  LayoutItem(String chat) : visits = [chat], cursor = 0;
-  LayoutItem._(this.visits, this.cursor, this.last, this.weight);
+  LayoutItem(String chat) : visits = [chat], cursor = 0, number = ++_last;
+  LayoutItem._(this.visits, this.cursor, this.last, this.weight, this.number);
+  static int _last = 0;
+
+  /// The place on the screen that this item is, whatever it shows and wherever
+  /// it is moved. Copies keep it, and who replaces the item takes it over. It is
+  /// never saved.
+  int number;
 
   /// The conversations shown in this item, oldest first.
   final List<String> visits;
@@ -37,7 +43,7 @@ class LayoutItem {
     cursor += 1;
   }
 
-  LayoutItem copy() => LayoutItem._([...visits], cursor, last, weight)
+  LayoutItem copy() => LayoutItem._([...visits], cursor, last, weight, number)
     ..slot = slot
     .._waiting = _waiting;
 
@@ -244,12 +250,22 @@ void _restorePanes(UiState s, {String? keepFocus}) {
       }
     }
   }
+  final before = s.items.toList();
   s.spaces = [strip];
   s.space = 0;
+  _keepNumbers(s, before);
   _focus(s, focus);
   s._restoring = waiting.isEmpty
       ? null
       : (waiting: waiting, keepFocus: keepFocus);
+}
+
+/// Other items take the place of those [before]. What was open stays itself.
+void _keepNumbers(UiState s, List<LayoutItem> before) {
+  final numbers = {for (final item in before) item.chat: item.number};
+  for (final item in s.items) {
+    item.number = numbers[item.chat] ?? ++LayoutItem._last;
+  }
 }
 
 void _rememberDirect(UiState s, String id) {
@@ -324,7 +340,9 @@ void _close(UiState s, String id) {
   final column = s.spaces[at.space].columns[at.column];
   final item = column.items[at.item];
   if (item.slot == 0) {
-    column.items[at.item] = s._vacant(0)..weight = item.weight;
+    column.items[at.item] = s._vacant(0)
+      ..weight = item.weight
+      ..number = item.number;
     return;
   }
   if (s.items.length > 1) {

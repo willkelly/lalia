@@ -33,7 +33,10 @@ extension ChatList on UiState {
   List<Chat> get _ordered => _sorted(_channels, channelPrefs.order);
   bool pinned(String id) => channelPrefs.pinned.contains(id);
 
-  bool _isQuiet(Chat c) => _quiet[c.id] == true && !pinned(c.id);
+  /// One that nobody has written in is quiet only as long as the core says so.
+  bool _isQuiet(Chat c) =>
+      !pinned(c.id) &&
+      (_quiet[c.id] ?? (c.empty && channelPrefs.quietDays > 0));
 
   /// The channels always shown: the pinned ones, then the others.
   List<Chat> get channels => [

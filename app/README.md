@@ -13,14 +13,13 @@ state, personal channel options and network chat drafts of its own.
   Every interaction rule lives here.
 - `lib/ui/account.dart` — the account screen as a second pure state
   machine, `accountStep(state, event)`; see "Account" below.
-- `lib/ui/watch.dart` — the watch room as a third pure state machine,
-  `watchStep(state, event)`, and its view, `watchView`; see "Watch
-  together" below.
-- `lib/ui/player.dart` — the room's player on this device as a fourth
-  pure state machine, `playerStep(state, input)`; `player_channel.dart`
-  is the runner's player behind `lib/core/player_device.dart`. See "The
-  player" below.
-- `lib/ui/store.dart` — holds the four states and carries out effects.
+- `lib/ui/film.dart` — a film that is open, alone or in a room;
+  `player_channel.dart` is the runner's player behind
+  `lib/core/player_device.dart`. See "The player" below.
+- `lib/ui/store.dart` — holds these states and carries out effects.
+- `lib/ui/pane_part.dart` — which chats a change touches. Only the panes of
+  these are built again. What the pane of a chat shows of anything else
+  belongs in its list `_everyPane`.
 - `lib/ui/*.dart` — widgets. They render `Store.state` and dispatch
   events; they decide nothing.
 
@@ -543,184 +542,13 @@ If you unlist the one you were editing, “Use as new listing” opens your
 draft under a new ID. You can review it before publishing. Catalog drafts
 do not survive closing the window.
 
-## Watch together
+## The player
 
-Where the core says anything of watching together (`watch` in its
-snapshots, `doc/watch.md`; in the simulator `doc/sim-watch.md`), the
-header of the active conversation and the sidebar's foot have a "Watch
-together" button: in the chats the core lists as ones a room can be
-hosted in (`watch_chats`), or in every chat with an older core that
-omits that field. The foot's also leads back to a room there is, from
-any chat. The room is the core's: every snapshot says what it is
-and which actions it takes now (`controls`), and the panel offers those
-and no others. The window adds only whether the panel is open, the title
-being chosen, the commands not yet answered, the last refusal and when
-the playhead was last sampled (`WatchUi` in `lib/ui/watch.dart`).
-
-The panel (`lib/ui/room.dart`) is one more column beside the chat where
-two columns fit, and stands above the chat where one does; the chat
-stays on screen and keeps the keyboard. Closing it ("Return to chat")
-sends nothing and leaves the room as it is. For as long as there is a
-room to return to, the title bar has a chip with its title and state
-("Alpine Light · In sync") that opens the panel. An invitation shows in
-the conversation it is for, with Join and Dismiss, and takes nothing
-over.
-
-| `status` | Says | Offered, where `controls` lists it |
-| --- | --- | --- |
-| no room | "No room" and how to choose a file (sample titles on the simulator); "Not connected"; or "Connecting" while `watch_stream` is `negotiating` | Watch together (`host`, once confirmed); Retry connection; Stop connecting (`abandon`) |
-| `preview` | invitation in the chat: "Mira is watching Alpine Light · 12:48"; "You left…" after leaving | Join (Join again), Dismiss |
-| `syncing` | "Syncing to the group…" with the simulator, whose target is reported `ready` at once; with a real core what the player says (see "The player"), and `ready` only once it is in place | as `in_sync` |
-| `in_sync` | "In sync · 2 watching" | Pause for me, Leave (End for everyone when hosting), Request control or Cancel request; with control: Play or Pause for everyone, the seek bar, Speed, Give control back; Give control or Decline while asked; Take control back as host |
-| `paused_here` | "Paused here" and the group's position in amber | Play jumps to the group's current position (`rejoin`); the other controls stay available as in `in_sync` |
-| `interrupted` | "The connection was lost. The room is paused…"; "Mira stopped watching…" for `reason: peer_escaped`; "Mira wants to host…" while `peer_wants_to_host` | Retry connection, or Stop connecting while the stream is being set up; Resume, Host again and Discard room (`dismiss`) for the room's host; Offer to host (`host`) and Dismiss for its guest |
-| `ended` | "Mira ended the room." | Watch something else, Dismiss |
-| `dismissed` | "Mira is watching Alpine Light" in the chat | Reopen preview |
-| `error` set | "Watching together stopped (…)" | Stop watching here, Retry connection |
-| any other | "Update Lalia to continue…" | only Leave, Dismiss, Stop watching here, Retry connection, Stop connecting |
-
-During playback, viewers have one Pause button, which stops only their
-own picture. Controllers have two: the person controls their picture,
-the globe controls playback for everyone. Each turns into Play
-independently. While the group is stopped, there is no private Pause.
-The same controls appear in fullscreen.
-
-`ready` is never a button. "Stop watching here" (`escape`) shows only
-while something is under way, or where a room one is in cannot be left
-properly. While a command awaits the other side (`pending`, or an
-answer not yet come) every button is disabled under "Waiting for
-Mira…" but that one and those that are this device's alone (Pause for
-me, jump to the group). A button is sent with the `session` and `revision`
-of the view it was pressed on. Ending one's own room as host dismisses
-what is left of it at once.
-
-**Hosting a file.** On a real core, choose "Watch together" on the
-file's card or in Shared files. The chat must allow hosting and the
-watch stream must be ready, with no room or with `host` in the controls
-of an ended or interrupted room. The file must have `open`; the card
-does not say whether it is a video. The button waits for any command
-on the card and for the disk worker. Nothing is downloaded.
-
-This first press asks the core to verify the local copy and opens it
-paused, as below. The dialog shows the first frame, the title (the
-filename made into a single line of at most 1024 UTF-8 bytes), the chat
-and the measured length. Only a second press, with a playable video
-of known length, sends `host` with that title, chat, `duration_ms` and
-`media_id` (`blake3:` and the lowercase digest). It offers an invitation;
-neither side can tell from the card whether the other can play it.
-Cancel or Escape releases the player, returns to Shared files if opened
-there, and ignores any late answer. A
-changed file or loss of permission closes the player too and leaves
-an explanation. A failed open says why in the dialog; a refused host
-command says why in the room panel.
-
-Only the simulator offers the sample collection. Picking a title there
-sends nothing; the room starts on the button under it.
-
-`host` is an offer: the other side is asked, and may still have a room
-it hosted and can resume. Over such a room the button reads "Offer to
-host", and the refusal `room_active` says to ask them to dismiss or
-resume theirs. Putting away an interrupted room of one's own gives up
-resuming it, so there the button reads "Discard room".
-
-`ready` tells the others that this device's player has loaded the
-target and is in place. The simulator's player is the placeholder
-surface, so with a simulated core each new target is reported once,
-unasked. With a real core it is reported when this device's player says
-it has reached the place, and not before (see "The player"); until then
-the room stays "Syncing" here and says why.
-
-The core reports a refusal once, so the panel keeps the last one until
-an action succeeds or it is dismissed (`_problems` in `watch.dart`: a
-sentence for each code of `doc/watch.md` and the one action that leads
-on, if the room lists it). A code this version does not know reads
-"That did not work (code)." A watch command's refusal is never the
-chat's status line.
-
-**The playhead.** Without a player the surface shows no picture, only
-where the playhead is. `Baseline` in `lib/ui/watch.dart` is the one place that says how
-time passes for it. The simulator's clock moves only by `watch_advance`
-and every move comes with a snapshot, so with a simulated core the
-playhead is where the last snapshot put it, however long ago. A real
-core's `group_position_ms`, `playing` and `rate_milli` are sampled on a
-clock that runs; the store notes when each snapshot came on this
-device's monotonic clock (`Store.now`), and the position drawn at a
-later moment is `min(duration, position + floor(elapsed × rate / 1000))`
-while playing (`Playhead.at`, the rate held within 250 to 4000), so it
-never runs backwards, never passes the end, and stops there by itself
-with "The end" and without Play or Pause, as no snapshot comes for it. `position_ms` stands still while
-paused here. One rule says when a new snapshot of a real core replaces
-the sample (`Baseline.rebased`): not when it says the same of the playhead as the
-last one, so a snapshot about something else moves nothing; not when
-both play towards the same `target` at the same speed and the new
-position is less than 250 ms (`driftToleranceMs`) from where the display
-already is, which is drift between two clocks; and otherwise always and
-exactly, from the moment it came. The core gives a new `target` for
-every seek, pause and speed, so a seek is taken exactly however short it
-is, and is never guessed from how far the playhead moved. A `Ticker` redraws the
-surface while it moves and decides nothing; there is no timer.
-
-Everything of the room can be done from the keyboard. Tab reaches the
-ways in, the chip, the way back, the titles, the surface, the seek bar
-and every button, in the order they are read; Enter and Space press;
-each shows when it has the keyboard. With the keyboard on the surface,
-Space plays or pauses for everyone where that is offered, and otherwise
-pauses or rejoins for this device alone, and the left and right arrows
-seek ten seconds where seeking is offered. A drag of the seek bar sends
-one `seek`, when it is let go; an arrow key on it sends one at once. No
-click in the room takes the keyboard from the composer: the surface is
-not an input, and takes the keyboard only by Tab. At twice the text
-size and in a window 320 wide the buttons wrap and nothing is cut.
-
-### The player
-
-In a room it has joined on a real core, this device plays the room's
-file itself. `lib/ui/player.dart` is a fourth pure machine,
-`playerStep(state, input)`: it is shown the room after every snapshot,
-hears what the player says, and answers with what to ask of the core
-and of the player. It reads no clock and has no timer; every moment it
-knows came with an input. It decides nothing about the room: hosting,
-control and what may be pressed stay the core's. `Store` carries its
-effects out through a `PlayerDevice` (`lib/core/player_device.dart`):
-`ChannelPlayerDevice` in the app, `FakePlayer` in tests.
-
-**Which file.** A room names a file as `blake3:` and the lowercase id of
-its blob, within the room's chat (`doc/files.md`). `mediaOf` finds that
-card among the core's `files`. If the card lists `open`, the core is
-asked for its verified copy (`file` `open`, as for any card), and the
-`file_path` of the answer, with the `file_stamp` beside it if the core
-gave one, goes to the player's `open` and nowhere else: neither is kept
-in any state, shown, logged or sent, and the answer opens nothing
-outside the app. Only an answer with no `file_stamp` key is a core that
-gives none: one whose stamp is null, empty or no string has not said
-what the file is, and the file is not opened at all ("Not playable on
-this device: what the core said of the file could not be used.").
-Each asking is numbered and no number is used twice: the answer to one
-given up (the room left, and joined again over the same file before the
-core answered) opens nothing. A target the player would not take loses
-the player only while it is the newest. If the card is there but the file is not on this
-device, the room says "This title is not on this device yet" with "Show
-the file", which puts its card first in Shared files even if there is
-no post for it in view. Fetching it is the person's to ask
-for there, and nothing is ever fetched for a room. Media that is no file
-in the chat (the demo titles are none) reads "Not playable on this
-device: this title is not a file shared in this conversation."
-
-**With the simulator nothing changes**: it has no files on disk and
-answers `open` without a path, so no player is opened and nothing is
-asked; its placeholder reports `ready` as before. A remote `preview`
-never opens a player. The only player outside a joined room is the
-explicit local preview above. It gets no target until this device
-joins as host with the same chat, digest and measured length. That
-room reuses the open player and waits for alignment as usual.
-One player at a time, which the runner
-does not enforce (it has two texture slots): the one there is is closed
-before another is opened, when the room goes, when it watches something
-else, and when the window closes.
+A film plays in its own pane, alone or together with others
+(watching together).
 
 **The boundary** to the runner (`doc/linux-playback.md`), which
-`ChannelPlayerDevice` speaks and `Pipeline` in `test/support/player.dart`
-answers as the runner's source does. Both channels carry maps of the
+`ChannelPlayerDevice` speaks. Both channels carry maps of the
 standard codec; a key not known is ignored either way.
 
 | | | |
@@ -738,145 +566,14 @@ closes every player when nobody listens, and keeps nothing said to
 nobody. An event this version does not know is heard as no more than
 that its player said something (of no player, it is ignored); one with a
 value of the wrong type is a failure of the player. A runner without a
-player (an older one, or the web) answers no method at all: that is "No
-player on this device yet", as it read before there could be one, and
-not an error.
-
-**One clock.** `Store.now` is the clock for the room's playhead and for
-what a player says. Its origin is read once from `Timeline.now` of
-`dart:developer`, which in the Dart VM is `Timeline_getTraceClock` =
-`OS::GetCurrentMonotonicMicros()` (`runtime/lib/timeline.cc`), on Linux
-`clock_gettime(CLOCK_MONOTONIC)` (`runtime/vm/os_linux.cc`): the clock
-and origin of the runner's `g_get_monotonic_time`. A `Stopwatch`, which
-runs on the same clock from its own start, carries it forward. That the
-two share an origin is not assumed: if a player says something at a
-moment that has not come yet, or from before the store started, its
-clock is taken not to be ours for the rest of the session
-(`PlayerUi.foreign`), and from then on its moments are only compared
-with each other, never with `Store.now` (see Drift). Tests give the
-store a clock of their own.
-
-**Targets.** `desiredTarget(basis, nowMs)` is where the player belongs:
-where `doc/watch.md` projects the group from the last sample
-(`min(duration, position + floor(elapsed × rate / 1000))`, the rate
-within 250 to 4000), or standing where "Pause for me" left it, and
-never past the end of the file the player actually has. Pause for me
-is a target with `playing: false`; the room is told nothing by the
-player. A new target, with a new revision, is given when the player
-opens; when the core asks anew to be told (below); when the room has a
-new `target` of its own, which is every seek however short; when what
-the player should be doing changed (playing or not, the speed, a
-position while paused); and when the room now puts a playing group
-250 ms or more from where the sample the last target was made from
-does. A snapshot about something else gives none. No target is sent
-while an `open` is unanswered.
-
-**Drift.** `doc/watch.md` has it so:
-
-> For a following player, align on a new target and apply play, pause
-> and rate changes immediately. On subsequent player position or
-> buffering-end events compare the actual position with the current
-> projection. As a starting threshold, correct drift of **250 ms or
-> more** with a local player seek, never a group `seek`. Avoid repeated
-> seeks while one is in flight. This is a client policy, not a protocol
-> tolerance. Keep `position_ms` fixed when `paused_here`; never start a
-> player in preview.
-
-Here drift is judged only when a `position` (or `resumed`) arrives for
-the newest target, after that target's `aligned`, and never from
-`aligned` itself or from silence. The first such event after `aligned`
-is not judged; it marks the moment. A player that has just begun to
-play may still be starting its sound and trail the clock by that much.
-From the second on, the position said is compared with the projection
-at the event's `at_us`: 250 ms or more either way gives one new target,
-less gives none. After a correction the same holds again: the next
-`aligned`, one event to mark, then judging. The new target of a playing
-group is aimed ahead by as much as the player was found behind (summed
-over corrections, 2 s at most), so that a correction is not undone by
-the same late start that caused it. Nothing is judged between `stalled`
-and `resumed`, and what is said of an older revision, or by a player
-that is closed, is ignored entirely. The speed is never nudged. On a
-clock that is not ours the moment of an event is when the marking event
-was heard plus what the player's own clock says has passed since.
-
-**`ready`.** The core asks to be told while its view has a `target`
-token and lists `ready`. It is told once for each token of a session,
-and only on an `aligned` whose revision is that of the newest target,
-given out since the core asked, and by which the player is in place:
-it does what the target said (plays, or stands; exactly at the end of
-its file, `position_ms` equal to the measured duration, it stands
-whatever it was told), and it is within 250 ms of where the room has
-the playhead at the moment the event speaks of (`at_us`; the moment it
-was heard, on a clock that is not ours), not merely of where it was
-sent: a room that plays has moved on while the player sought. A player
-that is not in place is said so with "Try again", and is brought there
-as any drift is. A file whose measured length differs from the room's
-`duration_ms` by 250 ms or more is not the room's media: the core is
-told nothing, the room reads "This copy is not the same length as the
-video the room is playing.", and nothing is clamped into seeming in
-sync; the host's metadata has to be right. The core cannot be told that
-a player it was told of is gone, so the room may go on counting this
-device as in sync after its player broke or was reloaded: this device
-then shows "Syncing", not "In sync", until a player says again that it
-is in place. An `error` ends the player it names whatever revision it
-carries; every other event counts only with the newest revision. An `aligned` from before a seek, a pause or a new request tells
-the core nothing. A target that is never answered tells it nothing
-either: the room stays "Syncing" and says so, with no timer anywhere
-to call the silence a failure.
-
-**Failures** are said in words, and Leave and "Stop watching here" stay
-as they are. `unsupported` reads "This device cannot play this kind of
-video."; `unreadable`, said only once the bounded recovery below is
-spent where the file came with a stamp, reads "This device could not
-read its copy of the video. Try saving it again."; `busy`, `closed`,
-`playback` and a file the core will not open read "Not playable on this
-device: …"; `invalid` and a kind this version does not know both read
-"This device could not play this video.", and neither is shown as it
-came. There is one bounded recovery: a player that breaks while playing
-loses its picture at once (a texture is a slot the runner uses again),
-and a stamped file the runner finds changed (`unreadable`) is no longer
-the one the core checked; either way the core is asked for the file
-again, with its stamp, and it is opened again, once. After that it says
-why and offers manual playback recovery. Nothing is opened in a loop
-or without its stamp.
-
-**Opening afresh.** While the player is out of place, the local Play
-button can reopen the video (`watch-player-reload`), even if a target
-is never answered. On evidence of a problem, not just time passing,
-the same button retries (`watch-player-retry`). A private pause takes
-precedence: Play first returns to the group. A file
-with sound on a device with nothing to play it on (`audio: silent`)
-reads "No sound on this device" under the picture; any other word on
-sound shows nothing.
-
-**The picture** is `Texture` in its own shape (`width` over `height` of
-`open`'s answer) within the 16:9 surface, with the time over its corner
-and a spinner while it loads, seeks or waits for data. The surface is
-no input with a picture either: Tab reaches it, a click does not take
-the keyboard.
+player (an older one, or the web) answers no method at all: a film then
+says that Lalia cannot play videos on this computer yet.
 
 **Elsewhere.** Programs the app starts must not inherit
 `GST_PLUGIN_PATH`, `GST_PLUGIN_PATH_1_0`, `GST_PLUGIN_SYSTEM_PATH`,
 `GST_PLUGIN_SYSTEM_PATH_1_0` or `GST_REGISTRY_1_0`, which the runner
 sets for its own player; the code that hands a file to another program
 strips them. That is not done here.
-
-**Not verified.** None of this has been run against the runner: the
-native player was read (`doc/linux-playback.md` and its sources at
-`f86cc4c`, and what its reviews say of later commits), not built, and
-everything above is tested against the fake. Not seen: a real picture
-or sound, real seek and start-up times (so whether aiming ahead settles
-in one correction), `file_stamp` from a real core, and `Timeline.now`
-inside a Flutter Linux build; it was measured against `CLOCK_MONOTONIC`
-only in the standalone Dart VM and an AOT executable, and the SDK
-sources named above were read at the head of its main branch, not at
-the pinned version. The web build has no player and was not built.
-
-In the simulation bar, "Mira invites to watch", "Mira joins", "Mira
-leaves", "Mira stops watching", "Mira requests control", "Mira grants",
-"Connection drops", "Connection stalls", "Connection ready", "Host
-ends", "Media ends" and "Advance 10 s" are the simulator's watch
-events. Its clock moves only with the last of them.
 
 ## Shared notes
 
@@ -938,28 +635,8 @@ invocations. Use separate checkouts for concurrent Flutter commands.
   the interaction reference and each row of N02 (stacks) and N03
   (spaces). `support/invariants.dart` states what must hold of the
   layout after every event.
-- `watch_test.dart` — the room's view for any room a core could show,
-  known to this version or not: buttons only from `controls`, a state
-  always said, the playhead within the media and never backwards; the
-  rule for replacing the playhead's sample; and, with the store on the
-  reference core, random presses, keys and simulated events: nothing
-  offered is refused, the chip is there exactly while a room is, opening
-  and closing the panel change nothing, and no draft is touched.
-- `player_test.dart` — the player's machine against a pipeline that
-  answers as the runner does, under random rooms, clock, answers and
-  events that come late, twice and out of order: `ready` only on the
-  newest target's `aligned` and once, every target where the room has
-  the player then, drift corrected from 250 ms and not below, nothing
-  said to or heard from a closed player, one player at a time, the path
-  nowhere but in `open`; a paused preview handed to its own room only
-  after confirmation; and the store carrying it out.
-- `host_test.dart` — from the card through verification and confirmation
-  to the room, cancellation, competing commands and stale or failed opens.
 - `player_channel_test.dart` — the channels as the boundary has them,
   every refusal, a runner without a player, events of every kind.
-- `player_room_test.dart` — the picture's shape in windows of three
-  widths at twice the text size, and that typing stays in the composer
-  whatever the player does.
 - `keys_test.dart` — what each window-level shortcut means, and which
   key presses are left to whatever has focus.
 - `widget_test.dart`, `ux_property_test.dart` — the widgets, by example
@@ -1055,10 +732,3 @@ never share a name, and an id with neither character is spelled as it is.
 | `file-offer-path`, `file-offer-problem`, `file-offer-shown`, `file-offer-save` | with a paired core, which file to share; once sent, `file-offer-working` and `file-offer-stop`, and after a refusal `file-offer-refused` |
 | `file-work:<chat>` | over the composer, the file the core is reading to offer it, with `file-work-progress:<chat>` and `file-work-stop:<chat>` |
 | `sim:<name>` | simulation controls: `online`, `dm`, `hidden`, `two`, `link`, `react`, `note`, `timeout`, `confirm`, `history`; `account-confirm` and `account-error` on the account screen; for files `file` (Mira offers `case.zip` in `#dev`, or shows it again), `file-step` (8 MB more), `file-finish`, `file-lost` and `file-back` (the source), and for a file of one's own `file-share` (offers `notes.zip` to Mira in `#dev`, or shows it again), `file-kept-step` (Mira has saved 8 MB more), `file-kept` and `file-refused`; for watching `watch-offer`, `watch-join`, `watch-leave`, `watch-request`, `watch-grant`, `watch-drop`, `watch-end`, `watch-finish`, `watch-advance`, `watch-escape`, `watch-stall`, `watch-ready` |
-| `watch-open:<chat>`, `watch-open` | "Watch together" in the active conversation's header, and in the sidebar's foot |
-| `watch` | the room's panel; `watch-status`, `watch-banner`, `watch-surface`, `watch-seek` and `watch-member:<id>` inside; of the player `watch-player` (what it says in place of a picture), `watch-player-sound`, `watch-player-reload`, `watch-player-retry` and `watch-fetch` |
-| `watch-action:<op>` | a button of the room or of an invitation, by the action of `doc/watch.md` it sends (`join`, `leave`, `pause_for_me`, …); `close` returns to the chat |
-| `watch-title:<media>`, `watch-hint` | a simulator title to choose from; on a real core, how to choose a file |
-| `watch-invite:<chat>` | the invitation shown in that conversation |
-| `watch-chip` | the room in the title bar (label carries its title and state) |
-| `watch-error`, `watch-dismiss` | the remembered refusal and the button that lets it go |

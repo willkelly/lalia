@@ -77,16 +77,10 @@ const sims = [
   'file-kept-step',
   'file-kept',
   'file-refused',
-  // W03: the other viewer and the stream.
-  'watch-offer', 'watch-offer', 'watch-join', 'watch-leave', //
-  'watch-request', 'watch-grant', 'watch-drop', 'watch-end', 'watch-finish',
-  'watch-advance', 'watch-escape', 'watch-stall', 'watch-ready',
   'note',
 ];
 
-/// Lets a menu finish opening or closing.  Not `pumpAndSettle`: while a
-/// watch room plays, its playhead asks for every frame, and so nothing
-/// ever settles.
+/// Lets a menu finish opening or closing.
 Future<void> settle(WidgetTester tester) async {
   for (var i = 0; i < 8; i++) {
     await tester.pump(const Duration(milliseconds: 100));
@@ -188,7 +182,7 @@ Future<String> act(WidgetTester tester, TestCase tc, Store store) async {
       pick(const ['stay', 'Escape', 'Close', 'outside']),
     );
   }
-  final action = tc.draw(integers(min: 0, max: 30));
+  final action = tc.draw(integers(min: 0, max: 26));
   switch (action) {
     case 0 || 1:
       final chat = pick(chats);
@@ -387,33 +381,6 @@ Future<String> act(WidgetTester tester, TestCase tc, Store store) async {
       await tester.tap(entries.at(to));
       await settle(tester);
       return 'move column $at to entry $to';
-    case 23 || 24 || 25 || 26:
-      // W03: anything of the watch room that can be pressed: the ways
-      // in, a title, the invitation's and the room's buttons, the chip.
-      final f = find.bySemanticsIdentifier(
-        RegExp('^watch-(open|title|action|chip)'),
-      );
-      final n = f.evaluate().length;
-      if (n == 0) return 'room (absent)';
-      final at = tc.draw(integers(min: 0, max: n - 1));
-      final id = tester.getSemantics(f.at(at)).identifier;
-      final what = await tapIfThere(f.at(at), 'room $id');
-      // The menu of speeds has the keyboard while it is open. Judge what
-      // comes after it.
-      final speeds = find.byType(PopupMenuItem<void>);
-      final count = speeds.evaluate().length;
-      if (count == 0) return what;
-      // It is still opening, and its entries move.
-      await settle(tester);
-      final to = tc.draw(integers(min: 0, max: count));
-      if (to == count) {
-        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      } else {
-        await tester.tap(speeds.at(to));
-      }
-      await settle(tester);
-      expect(speeds, findsNothing, reason: 'the menu of speeds is closed');
-      return to == count ? '$what, Escape' : '$what, speed $to';
     case 21:
       // A wheel turned sideways over the window scrolls the strip.
       final by = pick(const [-stripNotch, stripNotch]);
@@ -457,7 +424,7 @@ Future<String> act(WidgetTester tester, TestCase tc, Store store) async {
       await click(tester, button);
       await settle(tester);
       return id;
-    case 28 || 29:
+    case 23 || 24:
       final chat = s.activeChat;
       if (chat == null ||
           s.finding != null ||
@@ -832,11 +799,13 @@ void main() {
           }
           final why = log.join('\n');
           checkInteraction(tester, store, why);
+          await checkPanesCurrent(tester, store, why);
           // The active item keeps the keyboard.
           final chat = store.state.activeChat;
           if (chat != null &&
               store.state.dialog == null &&
               !store.state.drawerOpen) {
+            expect(byId(ident('compose', chat)), findsOneWidget, reason: why);
             if (store.state.finding != null) {
               expect(
                 typingGoesTo(tester, chat),
@@ -866,7 +835,6 @@ void main() {
               reason: 'code\n$why',
             );
           }
-          checkRoom(tester, store, why);
         }
       } finally {
         await tester.pumpWidget(const SizedBox());

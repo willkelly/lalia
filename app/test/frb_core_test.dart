@@ -243,6 +243,7 @@ ChannelsViewDto _channelsDto(
       status: _status(null),
       dimmed: false,
       needsNewer: false,
+      empty: false,
       unconfirmed: BigInt.zero,
     ),
   ],
@@ -373,6 +374,98 @@ void main() {
     expect(read(2)!.writerNames, {'4': 'Ada', '9': null});
     expect(read(2, const [])!.writerNames, isEmpty);
     expect(read(2)!.writerNames, isEmpty);
+  });
+
+  test('a message changes its own chat and no other', () {
+    final here = '01' * 32, there = '02' * 32;
+    var state = FrbAdapterState.initial(
+      defaultChatIdHex: here,
+      localEndpoint: 'ep-local',
+      networkIdHex: '07' * 32,
+    );
+    SessionFrameReceived? last;
+    var number = 0;
+    final shown = <String>[];
+    WindowDto rows(String chat, [String? added]) {
+      if (added != null) shown.add(added);
+      final whole = _window(chat, 50, [
+        for (final (i, text) in (chat == here ? shown : const []).indexed)
+          _row(
+            device: 'aa' * 32,
+            event: '$i'.padLeft(32, '0'),
+            author: 'alice',
+            text: text as String,
+            posted: i,
+            place: i,
+          ),
+      ]);
+      // The core leaves out what the frame before had.
+      return WindowDto(
+        chatIdHex: chat,
+        feature: whole.feature,
+        limit: whole.limit,
+        status: whole.status,
+        rows: added == null && number > 0 ? null : whole.rows,
+        older: whole.older,
+        hasOlder: false,
+        hasNewer: false,
+        arrival: whole.arrival,
+      );
+    }
+
+    Snapshot read(List<WindowDto> windows) {
+      final event = SessionFrameReceived(
+        SessionFrameDto(
+          extensionRuns: const [],
+          number: BigInt.from(++number),
+          showNumber: BigInt.zero,
+          stateRev: BigInt.from(number),
+          mentionHistory: BigInt.from(number),
+          mentionMarks: BigInt.from(number),
+          channels: _channelsDto(here, number),
+          alerts: AlertsDto(rings: BigInt.from(number), chats: const []),
+          reading: const [],
+          // New objects each time, as they come from Rust.
+          files: [
+            FileDto(
+              key: FileKeyDto(
+                chatIdHex: there,
+                feature: FeatureDto.chat,
+                item: 'aa' * 48,
+                part_: 0,
+              ),
+              file: FileRefDto(
+                name: 'notes.txt',
+                hashHex: '05' * 32,
+                size: BigInt.from(5),
+              ),
+              state: FileStateDto.saved,
+              savedPath: '/notes.txt',
+              done: BigInt.from(5),
+              originalKnown: false,
+            ),
+          ],
+          windows: windows,
+          folders: noFolders,
+          folderViews: const [],
+        ),
+        last,
+      );
+      last = event;
+      final (next, snap) = stepFrbAdapter(state, event);
+      state = next;
+      return snap!;
+    }
+
+    final before = read([rows(here, 'first'), rows(there)]);
+    final after = read([rows(here, 'second'), rows(there)]);
+    final same = read([rows(here), rows(there)]);
+    expect(after.changedChats(before), {'#general'});
+    expect([for (final row in same.rows) row.text], ['first', 'second']);
+    expect(same.changedChats(after), isEmpty);
+    expect(same.changedChats(before), {'#general'});
+    // What was drawn for the first still finds its file.
+    expect(same.fileUses!.indexOf(before.fileUses!.single), 0);
   });
 
   property(

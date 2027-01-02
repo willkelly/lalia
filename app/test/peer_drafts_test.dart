@@ -10,12 +10,10 @@ import 'package:hegeltest_flutter/hegeltest_flutter.dart'
     show booleans, integers;
 import 'package:lalia/core/core.dart' show CoreFailure, DiskIoFailure;
 import 'package:lalia/core/line_core.dart';
-import 'package:lalia/core/network_pairing.dart';
 import 'package:lalia/core/protocol.dart';
 import 'package:lalia/ui/app.dart';
 import 'package:lalia/ui/desktop_files.dart';
 import 'package:lalia/ui/drafts.dart';
-import 'package:lalia/ui/friend_networks.dart';
 import 'package:lalia/ui/ident.dart';
 import 'package:lalia/ui/model.dart';
 import 'package:lalia/ui/pane.dart' show Log;
@@ -118,21 +116,6 @@ class _Peer extends LineCore {
   Future<void> close() async {
     await lines.close();
     unawaited(requests.close());
-  }
-}
-
-class _Switch implements FriendProfiles {
-  _Switch(this.peer);
-  final _Peer peer;
-  @override
-  String get profile => 'original';
-  @override
-  Future<Snapshot> friends(String path) =>
-      throw StateError('unexpected lookup');
-  @override
-  Future<_Peer> openProfile(FriendProfile expected) async {
-    expect(expected.path, peer.stateFile);
-    return peer;
   }
 }
 
@@ -512,48 +495,6 @@ void main() {
     expect(peer.draftDatabase, isNull);
     expect(store.state.baseline, isFalse);
   });
-
-  test(
-    'network switch shows the recovery choice without awaiting a snapshot',
-    () async {
-      final peer = _Peer('other');
-      final shown = Completer<Store>();
-      final networks = FriendNetworks(
-        _Switch(peer),
-        {},
-        (core) => Store(core, clientId: 'switch'),
-        shown.complete,
-      );
-      FriendProfile profile(String path, String endpoint) => (
-        path: path,
-        network: _network,
-        endpoint: endpoint,
-        account: '3' * 64,
-      );
-      final switching = networks.switchTo(
-        profile('original', 'd' * 64),
-        profile('other', _local),
-        'e' * 64,
-        '',
-      );
-      peer.lines.add(
-        jsonEncode({
-          'history_recovery': 'locked',
-          'database': '1' * 64,
-          'check': 'history',
-          'required': 32 << 20,
-        }),
-      );
-      await switching;
-      final store = await shown.future;
-      expect(store.historyRecovery?.status, RecoveryStatus.locked);
-      expect(store.state.baseline, isFalse);
-      expect(peer.others.map((line) => jsonDecode(line)['op']), ['snapshot']);
-      store.decideRecovery(rebuild: false);
-      await peer.close();
-      await store.close();
-    },
-  );
 
   testWidgets('Unsupported rebuild offers a fresh folder without retrying', (
     tester,

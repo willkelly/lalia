@@ -29,6 +29,7 @@
   pub field lalia_api::api::ChannelViewDto.alert: Option<AlertLevelDto>
   pub field lalia_api::api::ChannelViewDto.archived: bool
   pub field lalia_api::api::ChannelViewDto.dimmed: bool
+  pub field lalia_api::api::ChannelViewDto.empty: bool
   pub field lalia_api::api::ChannelViewDto.id_hex: String
   pub field lalia_api::api::ChannelViewDto.kind: String
   pub field lalia_api::api::ChannelViewDto.name: String
@@ -594,11 +595,17 @@
   pub field lalia_api::api::subtitles::SubtitleFileDto.name: String
   pub field lalia_api::api::subtitles::SubtitleStreamDto.index: u8
   pub field lalia_api::api::subtitles::SubtitleStreamDto.language: String
+  pub field lalia_api::api::updates::ReleaseKeys.address: Option<String>
+  pub field lalia_api::api::updates::ReleaseKeys.built: Vec<String>
+  pub field lalia_api::api::updates::ReleaseKeys.damaged: bool
+  pub field lalia_api::api::updates::ReleaseKeys.own: Option<String>
+  pub field lalia_api::api::updates::ReleaseKeys.own_line: Option<String>
   pub field lalia_api::api::updates::UpdateView.answer: String
   pub field lalia_api::api::updates::UpdateView.asking: bool
   pub field lalia_api::api::updates::UpdateView.busy: bool
   pub field lalia_api::api::updates::UpdateView.closing: bool
   pub field lalia_api::api::updates::UpdateView.failed: Option<u64>
+  pub field lalia_api::api::updates::UpdateView.keys: ReleaseKeys
   pub field lalia_api::api::updates::UpdateView.last_answer_ms: Option<i64>
   pub field lalia_api::api::updates::UpdateView.loading: bool
   pub field lalia_api::api::updates::UpdateView.looking: bool
@@ -1083,6 +1090,7 @@ impl Clone for lalia_api::api::search::SeenEditDto
 impl Clone for lalia_api::api::subtitles::SubtitleFileDto
 impl Clone for lalia_api::api::subtitles::SubtitleStateDto
 impl Clone for lalia_api::api::subtitles::SubtitleStreamDto
+impl Clone for lalia_api::api::updates::ReleaseKeys
 impl Clone for lalia_api::api::voice::FilmIdDto
 impl Clone for lalia_api::api::voice::FilmSignDto
 impl Clone for lalia_api::api::voice::FilmStepDto
@@ -1652,6 +1660,7 @@ impl IntoDart for lalia_api::api::search::SeenEditDto
 impl IntoDart for lalia_api::api::subtitles::SubtitleFileDto
 impl IntoDart for lalia_api::api::subtitles::SubtitleStateDto
 impl IntoDart for lalia_api::api::subtitles::SubtitleStreamDto
+impl IntoDart for lalia_api::api::updates::ReleaseKeys
 impl IntoDart for lalia_api::api::updates::UpdateView
 impl IntoDart for lalia_api::api::voice::FilmIdDto
 impl IntoDart for lalia_api::api::voice::FilmSignDto
@@ -1819,6 +1828,7 @@ impl IntoDartExceptPrimitive for lalia_api::api::search::SeenEditDto
 impl IntoDartExceptPrimitive for lalia_api::api::subtitles::SubtitleFileDto
 impl IntoDartExceptPrimitive for lalia_api::api::subtitles::SubtitleStateDto
 impl IntoDartExceptPrimitive for lalia_api::api::subtitles::SubtitleStreamDto
+impl IntoDartExceptPrimitive for lalia_api::api::updates::ReleaseKeys
 impl IntoDartExceptPrimitive for lalia_api::api::updates::UpdateView
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmIdDto
 impl IntoDartExceptPrimitive for lalia_api::api::voice::FilmSignDto
@@ -1969,6 +1979,7 @@ impl IntoIntoDart<RecoveredDmDto> for lalia_api::api::RecoveredDmDto
 impl IntoIntoDart<RecoveryStatusDto> for lalia_api::api::RecoveryStatusDto
 impl IntoIntoDart<RecoveryStopDto> for lalia_api::api::RecoveryStopDto
 impl IntoIntoDart<RefusalKindDto> for lalia_api::api::RefusalKindDto
+impl IntoIntoDart<ReleaseKeys> for lalia_api::api::updates::ReleaseKeys
 impl IntoIntoDart<RowStatusDto> for lalia_api::api::RowStatusDto
 impl IntoIntoDart<SaveToDto> for lalia_api::api::files::SaveToDto
 impl IntoIntoDart<SearchDto> for lalia_api::api::search::SearchDto
@@ -2536,10 +2547,14 @@ pub lalia_api::api::updates::Updates::async fn next(self: &Self, last_number: u6
 pub lalia_api::api::updates::Updates::fn answer(self: &Self, release: Vec<u8>)
 pub lalia_api::api::updates::Updates::fn busy(self: &Self, media: bool)
 pub lalia_api::api::updates::Updates::fn cancel(self: &Self)
+pub lalia_api::api::updates::Updates::fn choose_key(self: &Self, line: Option<String>, address: Option<String>) -> Result<bool, String>
 pub lalia_api::api::updates::Updates::fn closed(self: &Self, accepted: bool) -> Result<(), String>
 pub lalia_api::api::updates::Updates::fn load(self: &Self)
+pub lalia_api::api::updates::Updates::fn look(self: &Self)
 pub lalia_api::api::updates::Updates::fn looking(self: &Self, now: bool)
 pub lalia_api::api::updates::Updates::fn no_release(self: &Self, reached: bool)
+pub lalia_api::api::updates::Updates::fn read_address(self: &Self, line: String) -> Result<String, String>
+pub lalia_api::api::updates::Updates::fn read_key(self: &Self, line: String) -> Result<String, String>
 pub lalia_api::api::updates::Updates::fn removed(self: &Self)
 pub lalia_api::api::updates::Updates::fn restart(self: &Self) -> bool
 pub mod lalia_api
@@ -2664,6 +2679,7 @@ pub struct lalia_api::api::search::SearchPageDto
 pub struct lalia_api::api::search::SeenEditDto
 pub struct lalia_api::api::subtitles::SubtitleFileDto
 pub struct lalia_api::api::subtitles::SubtitleStreamDto
+pub struct lalia_api::api::updates::ReleaseKeys
 pub struct lalia_api::api::updates::UpdateView
 pub struct lalia_api::api::updates::Updates
 pub struct lalia_api::api::voice::FilmIdDto

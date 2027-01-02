@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 import 'package:flutter/gestures.dart'
     show EagerGestureRecognizer, kPrimaryButton;
 import 'package:flutter/material.dart';
@@ -10,7 +12,7 @@ import 'hint.dart';
 import 'ident.dart';
 import 'media_controls.dart' show SteadyText;
 import 'model.dart';
-import 'pane.dart' show Glyph, iconScale;
+import 'pane.dart' show Glyph, iconScale, lineHeight, lineScale;
 import 'share.dart' show VolumeSlider;
 import 'store.dart';
 import 'talk_status.dart';
@@ -90,6 +92,159 @@ String _unheard(VoiceUnheardDto why, String? missing) => switch (why) {
         'cannot hear you.',
 };
 
+/// Says that people are in voice, and how many, where the list of chats is out
+/// of sight.
+class VoiceCount extends StatelessWidget {
+  const VoiceCount(this.state, {super.key});
+  final UiState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    final color = state.voice?.mine == null ? look.textDim : look.accent;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Glyph(Icons.headset_outlined, size: 16, color: color),
+        const SizedBox(width: 2),
+        Text(
+          '${state.inVoice}',
+          style: Lalia.tabular.copyWith(fontSize: 13, color: color),
+        ),
+      ],
+    );
+  }
+}
+
+/// Scrolls [child], and fades it into [color] where there is more of it: over
+/// a line of text at most, and never higher than what is hidden.
+class FadingScroll extends StatefulWidget {
+  const FadingScroll({super.key, required this.color, required this.child});
+  final Color color;
+  final Widget child;
+
+  @override
+  State<FadingScroll> createState() => _FadingScrollState();
+}
+
+class _FadingScrollState extends State<FadingScroll> {
+  double _above = 0, _below = 0;
+
+  bool _see(ScrollMetrics at) {
+    final line = lineHeight * lineScale(context);
+    double fade(double hidden) => hidden < 1 ? 0 : min(hidden, line);
+    final above = fade(at.extentBefore), below = fade(at.extentAfter);
+    if (above != _above || below != _below) {
+      setState(() {
+        _above = above;
+        _below = below;
+      });
+    }
+    return false;
+  }
+
+  Widget _edge({required bool top}) => Positioned(
+    left: 0,
+    right: 0,
+    top: top ? 0 : null,
+    bottom: top ? null : 0,
+    height: top ? _above : _below,
+    child: IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: top ? Alignment.topCenter : Alignment.bottomCenter,
+            end: top ? Alignment.bottomCenter : Alignment.topCenter,
+            colors: [widget.color, widget.color.withValues(alpha: 0)],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    children: [
+      NotificationListener<ScrollMetricsNotification>(
+        onNotification: (told) => _see(told.metrics),
+        child: NotificationListener<ScrollUpdateNotification>(
+          onNotification: (told) => _see(told.metrics),
+          child: SingleChildScrollView(primary: false, child: widget.child),
+        ),
+      ),
+      if (_above > 0) _edge(top: true),
+      if (_below > 0) _edge(top: false),
+    ],
+  );
+}
+
+/// The rooms of voice and who is in each. It stands above the chats and stays
+/// when these scroll, so it takes a third of their [height] at most.
+class VoiceRooms extends StatelessWidget {
+  const VoiceRooms(
+    this.store, {
+    super.key,
+    required this.heading,
+    required this.height,
+  });
+  final Store store;
+  final Widget heading;
+  final double height;
+
+  /// Without a room there is no such part of the list.
+  static bool any(UiState s) => switch (s.voice) {
+    final voice? =>
+      voice.mine != null || voice.places.isNotEmpty || voice.films.isNotEmpty,
+    null => false,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final look = Look.of(context);
+    final s = store.state, voice = s.voice!;
+    return Semantics(
+      identifier: 'voice-rooms',
+      container: true,
+      explicitChildNodes: true,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: height / 3),
+        child: FadingScroll(
+          color: look.side,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              heading,
+              if (voiceListWords(s) case final words?)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+                  child: Semantics(
+                    identifier: 'voice-list-words',
+                    container: true,
+                    child: Text(
+                      words,
+                      style: Lalia.tabular.copyWith(
+                        fontSize: 13,
+                        color: look.dim,
+                      ),
+                    ),
+                  ),
+                ),
+              for (final chat in {?voice.place, ...voice.places.keys})
+                VoiceTile(
+                  store,
+                  chat,
+                  key: ValueKey(ident('voice-place', chat)),
+                ),
+              for (final film in {?voice.film, ...voice.films.keys})
+                VoiceTile(store, film.$1, film: film, key: ValueKey(film)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Who is in voice in [chat], or in the room of [film] in it.
 class VoiceTile extends StatelessWidget {
   const VoiceTile(this.store, this.chat, {this.film, super.key});
@@ -103,54 +258,84 @@ class VoiceTile extends StatelessWidget {
     final s = store.state;
     final voice = s.voice!, film = this.film;
     final here = film == null ? voice.place == chat : voice.film == film;
-    final people = film == null ? voice.places[chat] : voice.films[film];
+    final people =
+        (film == null ? voice.places[chat] : voice.films[film]) ??
+        const <VoicePersonDto>[];
+    final name = film == null ? s.labelName(chat) : s.filmName(film);
+    final mine = voice.mine != null && here;
+    final count = people.length + (mine ? 1 : 0);
     return Semantics(
       identifier: film == null
           ? ident('voice-place', chat)
           : ident('film-place', chat, film.$2, '${film.$3}'),
       container: true,
       explicitChildNodes: true,
+      label: voiceRoomWords(name, count, here: mine),
       child: Container(
         margin: const EdgeInsets.only(bottom: Lalia.gap),
-        padding: const EdgeInsets.all(Lalia.gap),
+        clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: look.background,
           borderRadius: look.tileCorners,
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              film == null ? s.labelName(chat) : s.filmName(film),
-              style: const TextStyle(fontWeight: FontWeight.w600),
-            ),
-            if (voice.mine != null && here)
-              VoiceRow(['You', ?micProblem(s)].join(' · '), s.mySigns),
-            for (final person in people ?? const <VoicePersonDto>[])
-              _others(s, person),
-            if (film != null) ...[
-              if (store.canPlayFilms &&
-                  s.canJoinFilm(film) &&
-                  voice.filmNames.containsKey(film)) ...[
-                TextButton(
-                  onPressed: () => store.watchPosted(film),
-                  child: const Text('Join'),
-                ),
-                Text(
-                  s.joinFilmWords,
-                  style: TextStyle(fontSize: 13, color: look.textDim),
-                ),
-              ],
-            ] else if (s.canJoinVoice(chat))
-              // The line above the list may be scrolled away or not there.
-              Hint(
-                joinWords(s),
-                child: TextButton(
-                  onPressed: () => store.dispatch(DoVoice(JoinVoice(chat))),
-                  child: const Text('Join'),
+        child: Container(
+          padding: const EdgeInsets.all(Lalia.gap),
+          // The same widget in every room, so that Join keeps the keyboard.
+          foregroundDecoration: BoxDecoration(
+            border: mine
+                ? Border(left: BorderSide(color: look.accent, width: 2))
+                : null,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Said above, with the rest of it.
+              ExcludeSemantics(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    const SizedBox(width: Lalia.gap),
+                    Text(
+                      '$count',
+                      style: TextStyle(fontSize: 13, color: look.textFaint),
+                    ),
+                  ],
                 ),
               ),
-          ],
+              if (mine)
+                VoiceRow(['You', ?micProblem(s)].join(' · '), s.mySigns),
+              for (final person in people) _others(s, person),
+              if (film != null) ...[
+                if (store.canPlayFilms &&
+                    s.canJoinFilm(film) &&
+                    voice.filmNames.containsKey(film)) ...[
+                  TextButton(
+                    onPressed: () => store.watchPosted(film),
+                    child: const Text('Join'),
+                  ),
+                  Text(
+                    s.joinFilmWords,
+                    style: TextStyle(fontSize: 13, color: look.textDim),
+                  ),
+                ],
+              ] else if (s.canJoinVoice(chat))
+                // The line above the list may be scrolled away or not there.
+                Hint(
+                  joinWords(s),
+                  child: TextButton(
+                    onPressed: () => store.dispatch(DoVoice(JoinVoice(chat))),
+                    child: const Text('Join'),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

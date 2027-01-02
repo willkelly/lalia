@@ -85,6 +85,7 @@ class Chat {
     this.dimmed = false,
     this.needsNewer = false,
     this.newestMessage,
+    this.empty = false,
     this.archived = false,
     this.unread,
   });
@@ -111,6 +112,9 @@ class Chat {
   /// When the newest message was written, in milliseconds since 1970. Null
   /// without one, and while the core cannot say.
   final int? newestMessage;
+
+  /// Nobody has written here yet, as far as this computer can know.
+  final bool empty;
 
   /// `channel` or `dm`; other values are kept so they survive display.
   final String kind;
@@ -149,6 +153,7 @@ class Chat {
     dimmed: j['dimmed'] == true,
     needsNewer: j['needs_newer'] == true,
     newestMessage: _opt<int>(j, 'newest_message'),
+    empty: j['empty'] == true,
     archived: j['archived'] == true,
   );
 
@@ -161,6 +166,7 @@ class Chat {
     if (dimmed) 'dimmed': true,
     if (needsNewer) 'needs_newer': true,
     'newest_message': ?newestMessage,
+    if (empty) 'empty': true,
     if (archived) 'archived': true,
     'encrypted': ?encrypted,
     'search_key': ?searchKey,
@@ -316,6 +322,15 @@ class NamedFile {
   /// The shape that the sender claims for a picture, within our limits. Null
   /// for every other file.
   final int? width, height;
+
+  List<Object?> get _all => [hash, size, name, width, height];
+
+  @override
+  bool operator ==(Object other) =>
+      other is NamedFile && alike(_all, other._all);
+
+  @override
+  int get hashCode => Object.hashAll(_all);
 }
 
 /// What is said of a waiting picture (`doc/design/files.md` 7).
@@ -418,6 +433,17 @@ class FileUse {
 
   /// A waiting picture and its original can still change places.
   final bool originalKnown;
+
+  List<Object?> get _all => [
+    ...[chat, item, part, file, state, done, from, reason],
+    ...[savedPath, placeData, originalKnown],
+  ];
+
+  @override
+  bool operator ==(Object other) => other is FileUse && alike(_all, other._all);
+
+  @override
+  int get hashCode => Object.hashAll(_all);
 }
 
 class Row {
@@ -2818,7 +2844,88 @@ class Snapshot {
   factory Snapshot.decode(String line) =>
       Snapshot.fromJson(_as<Map<String, Object?>>(jsonDecode(line)));
 
-  Map<String, Object?> toJson() => {
+  /// The chats that say something else of themselves, or in their messages,
+  /// than in [before]. Null if anything differs that is not one chat's alone.
+  ///
+  /// A core that goes on with the messages that it has shown passes on the same
+  /// [Row]s. One that makes new ones has changed the chat.
+  Set<String>? changedChats(Snapshot before) {
+    if (identical(this, before)) return {};
+    Map<String, Object?> shared(Snapshot s) => {
+      for (final MapEntry(:key, :value) in s._json(chats: false).entries)
+        if (!_ofOneChat.contains(key) && !_notShown.contains(key)) key: value,
+      'devices': s.devices,
+      'chats': [
+        for (final Chat(
+              :id,
+              :name,
+              :kind,
+              :encrypted,
+              :searchKey,
+              :person,
+              :ownAlert,
+              :alert,
+              :dimmed,
+              :needsNewer,
+              :archived,
+            )
+            in s.chats)
+          [
+            (id, name, kind, encrypted, searchKey, person),
+            (ownAlert, alert, dimmed, needsNewer, archived),
+          ],
+      ],
+    };
+    if (!alike(shared(before), shared(this))) return null;
+    Map<String, List<Object?>> alone(Snapshot s) {
+      final said = <String, List<Object?>>{};
+      List<Object?> of(String chat) => said[chat] ??= [];
+      for (final c in s.chats) {
+        of(c.id).add((c.unread, c.newestMessage));
+      }
+      for (final key in _ofOneChat) {
+        for (final MapEntry(key: chat, :value)
+            in (_opt<Map>(s._extensions, key) ?? const {}).entries) {
+          of(chat as String).add(key);
+          of(chat).add(value);
+        }
+      }
+      for (final use in s.fileUses ?? const <FileUse>[]) {
+        of(use.chat).add(use);
+      }
+      for (final row in s.rows) {
+        of(row.chat).add(row);
+      }
+      return said;
+    }
+
+    final was = alone(before), now = alone(this);
+    return {
+      for (final chat in {...was.keys, ...now.keys})
+        if (!alike(was[chat], now[chat])) chat,
+    };
+  }
+
+  /// Each of these has one entry for each chat that it says something of.
+  static const _ofOneChat = {
+    'timeline_bounds',
+    'edited_messages',
+    'unconfirmed',
+  };
+
+  /// No chat shows these. Most are new with every message.
+  static const _notShown = {
+    'rev',
+    'seq',
+    'alerts',
+    'mention_revision',
+    'mention_history',
+    'mention_marks',
+  };
+
+  Map<String, Object?> toJson() => _json(chats: true);
+
+  Map<String, Object?> _json({required bool chats}) => {
     ..._extensions,
     if (chosenFiles.isNotEmpty && !_extensions.containsKey('chosen_files'))
       'chosen_files': [
@@ -2839,8 +2946,10 @@ class Snapshot {
     'update_needed': ?updateNeeded,
     'simulated': simulated,
     'reactions': ?reactions,
-    'chats': [for (final c in chats) c.toJson()],
-    'rows': [for (final r in rows) r.toJson()],
+    if (chats) ...{
+      'chats': [for (final c in this.chats) c.toJson()],
+      'rows': [for (final r in rows) r.toJson()],
+    },
     if (_calendarWire case final wire?) ...{
       if (wire.containsKey('calendar')) 'calendar': wire['calendar'],
       if (wire.containsKey('calendar_error'))
@@ -2905,6 +3014,22 @@ class Snapshot {
     },
   };
 }
+
+/// Whether two values are equal, lists, sets and maps by what is in them.
+bool alike(Object? a, Object? b) =>
+    identical(a, b) ||
+    switch ((a, b)) {
+      (final List a, final List b) =>
+        a.length == b.length &&
+            a.indexed.every((entry) => alike(entry.$2, b[entry.$1])),
+      (final Set a, final Set b) => a.length == b.length && a.containsAll(b),
+      (final Map a, final Map b) =>
+        a.length == b.length &&
+            a.entries.every(
+              (e) => b.containsKey(e.key) && alike(e.value, b[e.key]),
+            ),
+      _ => a == b,
+    };
 
 /// The message says something else than the person saw when they edited it.
 const editedMeanwhile = 'edited_meanwhile';

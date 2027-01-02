@@ -68,6 +68,7 @@ CoreSnapshot _snapshot({
 
 Future<void> _open(WidgetTester tester) async {
   await tester.ensureVisible(byId('members'));
+  await tester.pumpAndSettle();
   await tester.tap(byId('members'));
   await tester.pumpAndSettle();
   expect(textIn('dialog', 'Members'), findsOneWidget);
@@ -133,7 +134,7 @@ void main() {
 
   for (final width in [360.0, 1280.0]) {
     testWidgets(
-      'Friends preserves chat focus, selection and devices at $width',
+      'Members preserves chat focus, selection and devices at $width',
       (tester) async {
         final wire = Wire(ReferenceMachine())..hold = true;
         final store = await pumpApp(tester, core: wire, size: Size(width, 720));
@@ -143,29 +144,28 @@ void main() {
         store.dispatch(const DraftChanged('#general', 'unfinished', 7, 2));
         await tester.pumpAndSettle();
         final draft = store.state.conv('#general').composer;
-        for (final exit in ['chat', 'escape', 'message']) {
-          await click(tester, byId('show-friends'));
+        for (final exit in ['close', 'escape', 'message']) {
+          if (width == 360) store.dispatch(const DrawerChanged(true));
           await tester.pumpAndSettle();
-          expect(exposedIds(tester), contains('friends-directory'));
+          await _open(tester);
           expect(exposedIds(tester), isNot(contains('compose:#general')));
           expect(
             tester.widget<TextField>(_query).focusNode!.hasPrimaryFocus,
             isTrue,
+            reason: 'the search field has the keyboard',
           );
           await tester.enterText(_query, 'sam');
           await tester.pumpAndSettle();
           expect(find.text('1 match'), findsOneWidget);
           await click(tester, byId('member-details:$_sam'));
           await tester.pumpAndSettle();
-          expect(find.text(_phone), findsNothing);
-          await click(tester, find.text('Account and device IDs'));
-          await tester.pumpAndSettle();
+          expect(find.text(_sam), findsOneWidget);
           expect(find.text(_phone), findsOneWidget);
           expect(find.text(_laptop), findsOneWidget);
-          checkFit(tester, 'expanded Friends at $width');
+          checkFit(tester, 'expanded Members at $width');
           switch (exit) {
-            case 'chat':
-              await click(tester, byId('show-chat'));
+            case 'close':
+              await click(tester, byHint('Close'));
             case 'escape':
               await pressKey(tester, LogicalKeyboardKey.escape);
             case 'message':
@@ -181,7 +181,7 @@ void main() {
     );
   }
 
-  testWidgets('Friends at 3× follows membership and stops offering actions', (
+  testWidgets('Members at 3× follows membership and stops offering actions', (
     tester,
   ) async {
     tester.platformDispatcher.textScaleFactorTestValue = 3;
@@ -192,8 +192,9 @@ void main() {
     store.dispatch(_snapshot(members: roster, direct: true, phoneName: 'Sam'));
     store.dispatch(const SelectChat('#general'));
     await tester.pumpAndSettle();
-    await click(tester, byId('show-friends'));
+    store.dispatch(const DrawerChanged(true));
     await tester.pumpAndSettle();
+    await _open(tester);
     await tester.enterText(_query, 'Sam');
     await tester.pumpAndSettle();
     final message = byId('member:$_sam');
@@ -205,7 +206,7 @@ void main() {
       byId('member-details:$_sam'),
       'Show details of ${store.state.memberName(_phone)}',
     );
-    checkFit(tester, 'Friends search at 3×');
+    checkFit(tester, 'Members search at 3×');
     store.dispatch(_snapshot(rev: 2, members: {_local: _own}, direct: true));
     await tester.pumpAndSettle();
     expect(message, findsNothing);
@@ -217,14 +218,14 @@ void main() {
     expect(message, findsOneWidget);
     store.dispatch(const CoreStopped('Disconnected'));
     await tester.pumpAndSettle();
-    expect(message, findsNothing);
-    expect(
-      find.text('This network’s directory is unavailable.'),
-      findsOneWidget,
-    );
-    await click(tester, byId('show-chat'));
+    await click(tester, message);
     await tester.pumpAndSettle();
-    expect(store.state.inFriends, isFalse);
+    expect(store.state.dialog, isA<MembersDialog>());
+    expect(store.state.activeChat, '#general');
+    expect(find.text('Last known accounts'), findsNothing);
+    await tester.enterText(_query, '');
+    await tester.pumpAndSettle();
+    expect(find.text('Last known accounts'), findsOneWidget);
   });
 
   testWidgets('a click in People writes to that person, and never to me', (

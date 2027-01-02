@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -35,6 +36,23 @@ class _Port implements DevicesPort {
   Future<void> take(Uint8List roster) async {}
 }
 
+const _ownLine = 'ssh-ed25519 OWN';
+const _ownShown = 'SHA256:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ';
+const _builtIn = ReleaseKeys(
+  built: [
+    'SHA256:1111111111111111111111111111111111111111111',
+    'SHA256:2222222222222222222222222222222222222222222',
+  ],
+  damaged: false,
+);
+final _own = ReleaseKeys(
+  built: _builtIn.built,
+  own: _ownShown,
+  ownLine: _ownLine,
+  damaged: false,
+);
+final _damaged = ReleaseKeys(built: _builtIn.built, damaged: true);
+
 class _Updates extends Fake implements Updates {
   final clicks = <String>[];
   Completer<UpdateView?> _next = Completer.sync();
@@ -50,6 +68,27 @@ class _Updates extends Fake implements Updates {
   @override
   Future<void> cancel() async => clicks.add('cancel');
 
+  /// Two lines are keys here. The rules are those of the backend.
+  @override
+  String readKey({required String line}) => switch (line.trim()) {
+    _ownLine => _ownShown,
+    'ssh-ed25519 OURS' => throw 'This key came with Lalia already.',
+    _ => throw 'This is not a release key.',
+  };
+  String? refusal;
+  @override
+  String readAddress({required String line}) =>
+      line.startsWith('https://') ? line.trim() : throw 'This is no address.';
+  @override
+  Future<bool> chooseKey({String? line, String? address}) async {
+    clicks.add('choose $line $address');
+    if (refusal case final why?) throw why;
+    return true;
+  }
+
+  @override
+  Future<void> look() async => clicks.add('look');
+
   void send({
     String? ready,
     String? offered,
@@ -63,6 +102,7 @@ class _Updates extends Fake implements Updates {
     String answer = '',
     int? last,
     bool looking = false,
+    ReleaseKeys keys = _builtIn,
   }) {
     number += BigInt.one;
     final pending = _next;
@@ -85,6 +125,7 @@ class _Updates extends Fake implements Updates {
         lastAnswerMs: last,
         problem: problem,
         restartProblem: restartProblem,
+        keys: keys,
       ),
     );
   }
@@ -255,6 +296,215 @@ void main() {
     expect(find.text('This is version 0.0.4-trial.'), findsOneWidget);
     expect(find.byType(FilledButton), findsNothing);
     expect(u.clicks, isEmpty);
+  });
+
+  Finder button(String words) => find.ancestor(
+    of: find.text(words),
+    matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+  );
+  bool enabled(WidgetTester tester, String words) =>
+      tester.widget<ButtonStyleButton>(button(words)).enabled;
+  Future<void> press(WidgetTester tester, String words) async {
+    await tester.ensureVisible(button(words));
+    await tester.pumpAndSettle();
+    await tester.tap(button(words));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('a key is shown to compare, and only the form takes it', (
+    tester,
+  ) async {
+    String? copied;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied = (call.arguments as Map)['text'] as String;
+        }
+        return null;
+      },
+    );
+    const shown =
+        'SHA256: abcd efgh ijkl mnop qrst uvwx yzAB CDEF GHIJ KLMN OPQ';
+    await show(tester, both: true);
+    u.send();
+    await tester.pump();
+    expect(
+      find.text('Release keys: the two that came with Lalia'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('SHA256: 1111 1111'), findsOneWidget);
+    expect(find.textContaining('SHA256: 2222 2222'), findsOneWidget);
+    expect(find.textContaining('Back to'), findsNothing);
+
+    await press(tester, 'Use another key…');
+    expect(find.textContaining('Ask the person in a call'), findsOneWidget);
+    expect(enabled(tester, 'Use this key'), isFalse);
+    for (final (line, why) in const [
+      ('hello', 'This is not a release key.'),
+      ('ssh-ed25519 OURS', 'This key came with Lalia already.'),
+    ]) {
+      await tester.enterText(find.byType(TextField).first, line);
+      await tester.pumpAndSettle();
+      expect(find.text(why), findsOneWidget);
+      expect(enabled(tester, 'Use this key'), isFalse);
+    }
+    await tester.enterText(find.byType(TextField).first, _ownLine);
+    await tester.pumpAndSettle();
+    expect(find.text(shown), findsOneWidget);
+    await press(tester, 'Cancel');
+    expect(find.byType(TextField), findsNothing);
+    expect(u.clicks, isEmpty, reason: 'typing and Cancel save nothing');
+
+    await press(tester, 'Use another key…');
+    await tester.enterText(find.byType(TextField).first, _ownLine);
+    await tester.pumpAndSettle();
+    u.refusal = 'Lalia cannot write to /versions.';
+    await press(tester, 'Use this key');
+    expect(find.text('Lalia cannot write to /versions.'), findsOneWidget);
+    expect(find.text(shown), findsOneWidget, reason: 'the form stays');
+    u.refusal = null;
+    await press(tester, 'Use this key');
+    expect(u.clicks, [
+      'choose $_ownLine null',
+      'choose $_ownLine null',
+      'look',
+    ]);
+    expect(find.byType(TextField), findsNothing);
+
+    u.clicks.clear();
+    u.send(keys: _own, offered: '7');
+    await tester.pumpAndSettle();
+    expect(find.text('Release key: your own'), findsOneWidget);
+    expect(find.text('Loads from: the sign-in service'), findsOneWidget);
+    expect(
+      find.text('Version 7 is ready to load (your own release key)'),
+      findsNWidgets(2),
+    );
+    await tester.ensureVisible(find.text(shown));
+    await tester.tap(
+      find.descendant(
+        of: find.ancestor(of: find.text(shown), matching: find.byType(Row)),
+        matching: find.byType(IconButton),
+      ),
+    );
+    expect(copied, _ownShown, reason: 'the gaps are only for the eye');
+    await press(tester, 'Change…');
+    expect(find.text(_ownLine), findsOneWidget);
+    await press(tester, 'Cancel');
+    await press(tester, 'Back to the keys that came with Lalia');
+    expect(u.clicks, ['choose null null', 'look']);
+  });
+
+  testWidgets('an address is used with a key or alone', (tester) async {
+    const fork = 'https://fork.example/lalia';
+    final key = find.widgetWithText(TextField, 'Release key');
+    final address = find.widgetWithText(TextField, 'Address of its releases');
+    final sees = find.textContaining('your DNS service learns its name');
+    await show(tester, both: true);
+    u.send();
+    await tester.pump();
+    expect(find.textContaining('Loads from'), findsNothing);
+    await press(tester, 'Use another key…');
+    await tester.enterText(key, _ownLine);
+    await tester.enterText(address, 'http://fork.example');
+    await tester.pumpAndSettle();
+    expect(find.text('This is no address.'), findsOneWidget);
+    expect(sees, findsNothing);
+    expect(enabled(tester, 'Use this key'), isFalse);
+    await tester.enterText(address, '$fork ');
+    await tester.pumpAndSettle();
+    expect(sees, findsOneWidget);
+    await press(tester, 'Use this key');
+    expect(u.clicks, ['choose $_ownLine $fork', 'look']);
+
+    u.clicks.clear();
+    u.send(
+      keys: ReleaseKeys(built: _builtIn.built, address: fork, damaged: false),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Loads from: $fork'), findsOneWidget);
+    expect(find.textContaining('the two that came'), findsOneWidget);
+    await press(tester, 'Change…');
+    expect(find.text(fork), findsOneWidget);
+    await tester.enterText(key, 'hello');
+    await tester.pumpAndSettle();
+    expect(enabled(tester, 'Use this address'), isFalse);
+    await tester.enterText(key, '');
+    await tester.pumpAndSettle();
+    await press(tester, 'Use this address');
+    await press(tester, 'Back to the sign-in service');
+    expect(u.clicks, ['choose null $fork', 'look', 'choose null null', 'look']);
+  });
+
+  testWidgets('a damaged choice stops the checks and both buttons repair it', (
+    tester,
+  ) async {
+    await show(tester, both: true);
+    u.send(keys: _damaged);
+    await tester.pump();
+    expect(
+      find.textContaining('The saved release key cannot be read.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('SHA256'), findsNothing);
+    expect(enabled(tester, 'Look for a new version'), isFalse);
+    expect(enabled(tester, 'Use another key…'), isTrue);
+    await press(tester, 'Back to the keys that came with Lalia');
+    expect(u.clicks, ['choose null null', 'look']);
+  });
+
+  testWidgets('a version that another window took away is explained', (
+    tester,
+  ) async {
+    const why = 'The release key was changed. This version is not started.';
+    await show(tester, both: true);
+    u.send(ready: '5');
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.close));
+    await tester.pump();
+    u.send(restartProblem: why);
+    await tester.pump();
+    expect(find.text(why), findsNWidgets(2));
+    expect(find.text('Restart now'), findsNothing);
+    u.send(restartProblem: why, offered: '6');
+    await tester.pump();
+    expect(find.text('Load'), findsNWidgets(2));
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pump();
+    expect(find.text(why), findsOneWidget, reason: 'Settings keeps it');
+  });
+
+  test('only the form in Settings can choose a release key', () {
+    // Extensions, links, messages and the answers of the service have no way
+    // to it. Whoever adds one changes this list, and somebody reads that.
+    final call = RegExp(
+      r'\b(chooseKey|choose_key|save_choice|release-choice)\b',
+    );
+    final found = [
+      for (final folder in [
+        'lib',
+        '../backend',
+        '../bridge',
+        '../experiments/highlights',
+      ])
+        for (final entry in Directory(folder).listSync(recursive: true))
+          if (entry is File &&
+              RegExp(r'\.(dart|rs|wit|py|js)$').hasMatch(entry.path) &&
+              !entry.path.contains('/target/') &&
+              call.hasMatch(entry.readAsStringSync()))
+            entry.path,
+    ]..sort();
+    expect(found, [
+      '../backend/api/src/api/updates.rs',
+      '../backend/api/src/frb_generated.rs',
+      '../backend/release/src/choice.rs',
+      '../backend/release/src/choice_tests.rs',
+      '../backend/release/src/trust_tests.rs',
+      'lib/core/frb/api/updates.dart',
+      'lib/core/frb/frb_generated.dart',
+      'lib/ui/release_key.dart',
+    ]);
   });
 
   testWidgets('a developer build offers no checks', (tester) async {

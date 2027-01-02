@@ -54,7 +54,6 @@ typedef MemberScope = ({HistoryIdentity profile, String? localAccount});
 class MembersDialog extends Dialog {
   const MembersDialog(
     this.scope, {
-    required this.friends,
     this.query = '',
     this.expanded = const {},
     this.error,
@@ -62,7 +61,6 @@ class MembersDialog extends Dialog {
     this.saved = false,
   });
   final MemberScope scope;
-  final bool friends;
   final String query;
   final Set<String> expanded;
   final String? error;
@@ -77,7 +75,6 @@ class MembersDialog extends Dialog {
     bool saved = false,
   }) => MembersDialog(
     scope,
-    friends: friends,
     query: query ?? this.query,
     expanded: expanded ?? this.expanded,
     error: error,
@@ -86,7 +83,7 @@ class MembersDialog extends Dialog {
   );
 
   @override
-  Map<String, Object?> toJson() => {'dialog': friends ? 'friends' : 'members'};
+  Map<String, Object?> toJson() => const {'dialog': 'members'};
 }
 
 sealed class DirectoryEvent extends UiEvent {
@@ -94,16 +91,9 @@ sealed class DirectoryEvent extends UiEvent {
 }
 
 class OpenMembers extends DirectoryEvent {
-  const OpenMembers({
-    this.friends = false,
-    this.query = '',
-    this.error,
-    this.expand,
-  });
+  const OpenMembers({this.query = '', this.expand});
   final String? expand;
-  final bool friends;
   final String query;
-  final String? error;
 }
 
 class FilterMembers extends DirectoryEvent {
@@ -149,18 +139,13 @@ void _openPerson(
 
 void _directoryEvent(UiState s, DirectoryEvent event, List<Effect> effects) {
   switch (event) {
-    case OpenMembers(:final friends, :final query, :final error):
-      if (s.dialog == null &&
-          s.core.networkId != null &&
-          !s.core.simulated &&
-          (!friends || s.hasFriends)) {
+    case OpenMembers(:final query, :final expand):
+      if (s.dialog == null && s.core.networkId != null && !s.core.simulated) {
         s.drawerOpen = false;
         s.dialog = MembersDialog(
           s.memberScope,
-          friends: friends,
           query: query,
-          expanded: {?event.expand},
-          error: error,
+          expanded: {?expand},
         );
       }
     case FilterMembers(:final query):

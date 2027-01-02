@@ -48,13 +48,13 @@ import 'keys.dart' show KeyContext;
 import 'klipy.dart';
 import 'link_card.dart';
 import 'mention_names.dart';
+import 'media_controls.dart' show textWidth;
 import 'message_file.dart';
 import 'message_menu.dart';
 import 'message_picture.dart';
 import 'message_text.dart';
 import 'model.dart';
 import 'path.dart' show splitPath;
-import 'room.dart';
 import 'sidebar.dart'
     show
         AtLeast,
@@ -66,7 +66,7 @@ import 'sidebar.dart'
         two;
 import 'store.dart';
 import 'theme.dart';
-import 'watch.dart' show PanelOpened;
+import 'voice.dart' show VoiceCount;
 
 part 'composer.dart';
 part 'image_post.dart';
@@ -295,7 +295,7 @@ Widget _dateDivider(BuildContext context, String label) => Padding(
   ),
 );
 
-class PaneView extends StatelessWidget {
+class PaneView extends StatefulWidget {
   const PaneView({
     super.key,
     required this.store,
@@ -332,6 +332,56 @@ class PaneView extends StatelessWidget {
   final bool folded;
 
   @override
+  State<PaneView> createState() => _PaneViewState();
+}
+
+/// Builds the pane again when the store changes what it shows, and only then.
+/// A page can show anything.
+class _PaneViewState extends State<PaneView> {
+  Store get store => widget.store;
+  String get chat => widget.chat;
+  bool get canOpenSetup => widget.canOpenSetup;
+  FocusNode get focusNode => widget.focusNode;
+  PaneDrafts get paneDrafts => widget.paneDrafts;
+  FocusNode get headerFocus => widget.headerFocus;
+  bool get showMenu => widget.showMenu;
+  bool get arrange => widget.arrange;
+  bool get folded => widget.folded;
+
+  @override
+  void initState() {
+    super.initState();
+    _listen();
+  }
+
+  // The last frame of a window can come after its store was closed.
+  void _listen() {
+    if (!store.closed) store.addListener(_onStore);
+  }
+
+  @override
+  void didUpdateWidget(PaneView old) {
+    super.didUpdateWidget(old);
+    if (old.store != widget.store) {
+      old.store.removeListener(_onStore);
+      _listen();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_onStore);
+    super.dispose();
+  }
+
+  void _onStore() {
+    if (store.touched?.contains(chat) != false ||
+        store.state.page(chat) != null) {
+      setState(() {});
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final look = Look.of(context);
     final s = store.state;
@@ -347,11 +397,6 @@ class PaneView extends StatelessWidget {
       touch ? kMinInteractiveDimension + 1 : 0.0,
     );
     final blocked = s.isDirect(id) && s.core.blockedAfterReset(id.substring(1));
-    final pairedInvite =
-        s.core.networkId == null &&
-        store.watch.room?.chat == id &&
-        !store.watch.open &&
-        store.inviteFile == null;
     return Semantics(
       identifier: ident('pane', id),
       container: true,
@@ -431,9 +476,7 @@ class PaneView extends StatelessWidget {
                 if (s.page(id) != null)
                   Expanded(child: _page(id))
                 else ...[
-                  // Only paired offers without a post and simulator samples
-                  // need a separate invitation outside the transcript.
-                  if (blocked || pairedInvite)
+                  if (blocked)
                     ConstrainedBox(
                       constraints: BoxConstraints(
                         maxHeight: min(
@@ -442,29 +485,26 @@ class PaneView extends StatelessWidget {
                         ),
                       ),
                       child: SingleChildScrollView(
-                        child: blocked
-                            ? TextButton(
-                                onPressed:
-                                    s.directMember(id.substring(1)) &&
-                                        !s.core.pendingBlock(id.substring(1)) &&
-                                        !s.savingBlocks &&
-                                        s.coreStopped == null &&
-                                        s.core.networkReadOnly == null
-                                    ? () => store.dispatch(
-                                        SetDmBlock(
-                                          s.memberScope,
-                                          id.substring(1),
-                                          blocked: false,
-                                        ),
-                                      )
-                                    : null,
-                                child: Text(s.blockLabel(id.substring(1))),
-                              )
-                            : RoomInvite(store: store, chat: id),
+                        child: TextButton(
+                          onPressed:
+                              s.directMember(id.substring(1)) &&
+                                  !s.core.pendingBlock(id.substring(1)) &&
+                                  !s.savingBlocks &&
+                                  s.coreStopped == null &&
+                                  s.core.networkReadOnly == null
+                              ? () => store.dispatch(
+                                  SetDmBlock(
+                                    s.memberScope,
+                                    id.substring(1),
+                                    blocked: false,
+                                  ),
+                                )
+                              : null,
+                          child: Text(s.blockLabel(id.substring(1))),
+                        ),
                       ),
                     ),
                   if (!blocked &&
-                      !pairedInvite &&
                       s.dialog == null &&
                       !s.typesInHeader &&
                       s.hasCalendar(id) &&
@@ -714,17 +754,6 @@ class PaneView extends StatelessWidget {
             () => store.dispatch(ShowFiles(id)),
             identifier: ident('files', id),
           ),
-        if (store.watch.watches && store.watch.hostsIn(id))
-          _HeaderAction(
-            'Watch together',
-            Icons.live_tv_outlined,
-            () => store.watching(PanelOpened(id)),
-            identifier: ident('watch-open', id),
-            badge:
-                !store.watch.open &&
-                store.watch.room?.chat == id &&
-                store.watch.room?.status == 'preview',
-          ),
         if (arrange && left != null && left.items.length < maxStack)
           action(
             'Stack under ${s.labelName(left.items.last.chat)}',
@@ -890,10 +919,13 @@ class PaneView extends StatelessWidget {
       child: m.Row(
         children: [
           if (showMenu)
-            action(
+            _HeaderAction(
               'Conversations',
               Icons.menu,
-              const DrawerChanged(true),
+              () => store.dispatch(const DrawerChanged(true)),
+              more: s.inVoice == 0
+                  ? null
+                  : (sign: VoiceCount(s), words: s.inVoiceWords),
             ).button(context, target),
           if (s.mentionReturn?.chat == id)
             action(
@@ -1435,6 +1467,7 @@ class _HeaderAction {
     this.press, {
     this.identifier,
     this.badge = false,
+    this.more,
   });
 
   final String label;
@@ -1442,6 +1475,9 @@ class _HeaderAction {
   final VoidCallback? press;
   final String? identifier;
   final bool badge;
+
+  /// What the button shows beside its icon, and how that is spoken.
+  final ({Widget sign, String words})? more;
 
   Widget _identified(Widget child) => identifier == null
       ? child
@@ -1455,11 +1491,28 @@ class _HeaderAction {
               backgroundColor: Look.of(context).amber,
               child: Glyph(icon, size: 18),
             )
-          : Glyph(icon, size: 18),
+          : more == null
+          ? Glyph(icon, size: 18)
+          : ExcludeSemantics(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: Lalia.gap),
+                child: m.Row(
+                  mainAxisSize: MainAxisSize.min,
+                  spacing: 6,
+                  children: [Glyph(icon, size: 18), more!.sign],
+                ),
+              ),
+            ),
       press,
       key: ValueKey('action:$label'),
+      semanticLabel: more == null ? null : '$label, ${more!.words}',
       padding: EdgeInsets.zero,
-      constraints: BoxConstraints.tight(Size.square(size)),
+      constraints: BoxConstraints(
+        minWidth: size,
+        minHeight: size,
+        maxHeight: size,
+        maxWidth: more == null ? size : double.infinity,
+      ),
       color: Look.of(context).soft,
     ),
   );

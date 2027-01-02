@@ -176,6 +176,7 @@ class QuietBridge extends Fake implements RustLibApi {
               alert: AlertLevelDto.mentions,
               dimmed: false,
               needsNewer: false,
+              empty: false,
               unconfirmed: BigInt.zero,
             ),
         ],

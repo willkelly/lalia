@@ -586,7 +586,7 @@ const PAGE_OLDER: &str = "a page lost with an older copy put back";
 const UNSIGNED: &str = "an entry given without its key";
 
 /// What a run must have seen happen, and not only have tried.
-const HAPPENED: [&str; 38] = [
+const HAPPENED: [&str; 39] = [
     PAGE_WRITTEN,
     PAGE_REFUSED,
     PAGE_RECEIVED,
@@ -598,6 +598,7 @@ const HAPPENED: [&str; 38] = [
     seen::OLD_KEYS[0],
     seen::OLD_KEYS[1],
     restore::LOST,
+    seen::KEY_TAKEN_AFTER,
     bridge::JOINED,
     seen::CONFIRMATIONS,
     "limits refused",
@@ -1291,7 +1292,6 @@ impl History {
         all: &[features::Written],
         totals: &mut Seen,
     ) -> (EntryHash, Key) {
-        self.absorb_records();
         let p = &self.peers[i];
         let n = &p.node;
         let (a, d) = (r.a(), id(p.seed));
@@ -1303,18 +1303,22 @@ impl History {
             saved.signer == d && saved.event == Some(event)
         });
         let end = post.unwrap().sequence;
+        // A wrap that came in after this record takes the key only from the
+        // next one. So choose the key before looking at anything later.
         self.give_up(i, end);
-        let p = &self.peers[i];
-        let n = &p.node;
         // Bind only random values: the first key id and signed bytes. Predict
         // all identities, wrap destinations, reuse and visible rows separately.
-        let mut outbound = p
-            .model
-            .keys
+        let sending = &self.peers[i].model.keys;
+        let mut outbound = sending
             .iter()
             .filter_map(|(&(a, k), &out)| (a == r && out).then_some(k));
         let existing = outbound.next();
         assert!(outbound.next().is_none());
+        self.absorb_records();
+        let p = &self.peers[i];
+        let n = &p.node;
+        let taken = existing.is_some_and(|k| !p.model.keys[&(r, k)]);
+        totals.many(seen::KEY_TAKEN_AFTER, usize::from(taken));
         // The worker can commit around the command. The wraps of the
         // command carry its new key, and that key had no reader before.
         let used = rows.iter().find_map(|row| {

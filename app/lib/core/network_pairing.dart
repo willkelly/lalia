@@ -1,36 +1,10 @@
 import 'dart:convert';
 
 import 'core.dart';
-import 'protocol.dart' show NetworkName, ReplacementAlert, Snapshot;
+import 'protocol.dart' show NetworkName, ReplacementAlert;
 import 'setup.dart';
 
 enum PairProfile { empty, signingIn, pending, enrolling, requested, installed }
-
-typedef FriendProfile = ({
-  String path,
-  String network,
-  String endpoint,
-  String account,
-});
-
-bool sameInstallation(FriendProfile a, FriendProfile b) =>
-    a.network == b.network && a.endpoint == b.endpoint;
-
-bool sameFolder(FriendProfile a, FriendProfile b) =>
-    a.path == b.path || sameInstallation(a, b);
-
-typedef FriendFolderList = ({Set<FriendProfile> folders, bool reset});
-
-abstract interface class FriendFolders {
-  Future<FriendFolderList> read();
-  Future<FriendFolderList> save(FriendProfile profile, {required bool remove});
-}
-
-abstract interface class FriendProfiles {
-  String get profile;
-  Future<Snapshot> friends(String path);
-  Future<Core> openProfile(FriendProfile expected);
-}
 
 abstract interface class SignInCapable {
   bool get canSignIn;

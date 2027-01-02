@@ -20,7 +20,6 @@ import 'package:lalia/ui/pane.dart';
 import 'package:lalia/ui/sidebar.dart' show Pressable;
 import 'package:lalia/ui/store.dart';
 import 'package:lalia/ui/theme.dart';
-import 'package:lalia/ui/watch.dart';
 
 import 'support/app.dart';
 import 'support/commands.dart';
@@ -462,7 +461,6 @@ void main() {
           ('Overview', null),
           ('Calendar', 'calendar:#dev'),
           ('Shared files', 'files:#dev'),
-          ('Watch together', 'watch-open:#dev'),
           ('Close #dev', null),
         ]) {
           if (byHint(name).evaluate().isNotEmpty ||
@@ -639,14 +637,7 @@ void main() {
       final cover = tc.draw(booleans(p: 0.35))
           ? tc.draw(sampled(SharedScreen.values))
           : tc.draw(
-              sampled(const [
-                null,
-                'picker',
-                'overview',
-                'list',
-                'account',
-                'room',
-              ]),
+              sampled(const [null, 'picker', 'overview', 'list', 'account']),
             );
       final peer = cover is SharedScreen
           ? SharedPeer(
@@ -709,8 +700,6 @@ void main() {
             );
           case 'account':
             store.dispatch(const OpenAccount());
-          case 'room':
-            store.watching(PanelOpened(chat));
         }
         await tester.pump();
         await tester.pump(const Duration(seconds: 1));
@@ -734,85 +723,28 @@ void main() {
     });
   });
 
-  testWidgets('at text scale 3.0 in a window 320 wide the watch room '
-      'leaves the composer usable', (tester) async {
-    final store = await scaled(tester, 3.0, const Size(320, 640));
-    store.dispatch(const DrawerChanged(true));
-    await tester.pump();
-    expect(byId('account'), findsOneWidget);
-    expect(byId('watch-open'), findsOneWidget);
-    expect(wrongIcons(tester), isEmpty);
-    await tester.tap(byId('watch-open'));
-    await tester.pump();
-    await tester.pump();
-    expect(byId('watch'), findsOneWidget);
-    expect(wrongIcons(tester), isEmpty);
-    final choice = tester.getRect(byId('watch-title:collection%3A19'));
-    final title = tester.getRect(find.text('Night train'));
-    final duration = tester.getRect(find.text('1:30:00'));
-    expect(title.width, greaterThan(0));
-    expect(choice.expandToInclude(title), choice);
-    expect(choice.expandToInclude(duration), choice);
-    expect(title.overlaps(duration), isFalse);
-    store.watching(TitleChosen(mediaCollection.first.id));
-    store.watching(const ActionPressed('host', nowMs: 0));
-    await tester.pump();
-    await tester.pump();
-    expect(byId('watch-surface'), findsOneWidget);
-    expect(byId('watch-chip'), findsNothing);
-    expect(wrongIcons(tester), isEmpty);
-    expect(cutText(tester), isEmpty);
-    checkReach(tester, 'watch', 'hosting');
-    expect(typingIn(tester), ['#general']);
-    tester.testTextInput.enterText('still here');
-    await tester.pump();
-    expect(store.state.conv('#general').draft, 'still here');
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('in a short window with large text the watch room scrolls to '
-      'all of its controls', (tester) async {
-    final store = await scaled(tester, 3.0, const Size(320, 480));
-    store.watching(const PanelOpened('#general'));
-    await tester.pump();
-    await tester.pump();
-    checkFit(tester, 'choosing');
-    checkReach(tester, 'watch', 'choosing');
-    final title = byId('watch-title:collection%3A19');
-    await tester.ensureVisible(title);
-    await tester.pump();
-    expect(title.hitTestable(), findsOneWidget);
-    store.watching(TitleChosen(mediaCollection.first.id));
-    store.watching(const ActionPressed('host', nowMs: 0));
-    await tester.pump();
-    await tester.pump();
-    checkFit(tester, 'hosting');
-    checkReach(tester, 'watch', 'hosting');
-  });
-
   testWidgets('resizing icons keeps the keyboard on the button, then '
-      'returns it to the draft when the room closes', (tester) async {
-    const chat = '#general';
+      'returns it to the draft when its page closes', (tester) async {
+    const chat = '#dev';
     final store = await scaled(tester, 0.8, const Size(1280, 1000));
+    store
+      ..dispatch(Inject(Command.fileOffer(ts: 1)))
+      ..dispatch(const SelectChat(chat));
+    await tester.pump();
+    await tester.pump();
     await tester.enterText(composer(chat), 'a draft');
-    store.dispatch(Inject(Command.watchOffer(chat)));
-    await tester.pump();
-    await tester.pump();
-    expect(byId('watch-invite:$chat'), findsOneWidget);
-    expect(wrongIcons(tester), isEmpty);
-    await tabTo(tester, 'watch-open:$chat');
+    await tabTo(tester, 'files:$chat');
     for (final scale in [1.0, 1.3, 2.0]) {
       tester.platformDispatcher.textScaleFactorTestValue = scale;
       await tester.pump();
       await tester.pump();
-      expect(focusedId(), 'watch-open:$chat');
+      expect(focusedId(), 'files:$chat');
       expect(lineOf(tester), closeTo(lineHeight * scale, 1));
       expect(wrongIcons(tester), isEmpty);
       expect(clickedWithoutFocus(tester), isEmpty);
       final growth = (lineOf(tester) / lineHeight).clamp(1.0, 1.5);
       for (final (id, base) in [
-        ('watch-open', const Size.square(24)),
-        ('watch-open:$chat', const Size.square(32)),
+        ('files:$chat', const Size.square(32)),
         ('attach:$chat', const Size.square(36)),
         ('emoji:$chat', const Size.square(36)),
         ('send:$chat', const Size.square(36)),
@@ -825,17 +757,10 @@ void main() {
     }
     await pressKey(tester, LogicalKeyboardKey.enter);
     await tester.pump();
-    await tabTo(tester, 'watch-action:join');
-    await pressKey(tester, LogicalKeyboardKey.enter);
     await tester.pump();
-    expect(byId('watch-chip'), findsNothing);
-    expect(byId('watch-surface'), findsOneWidget);
-    expect(wrongIcons(tester), isEmpty);
-    expect(tester.getSize(byId('watch-action:close')), const Size.square(48));
-    await tabTo(tester, 'watch-action:close');
-    await pressKey(tester, LogicalKeyboardKey.enter);
+    expect(byId('dialog'), findsOneWidget);
+    await pressKey(tester, LogicalKeyboardKey.escape);
     await tester.pump();
-    expect(byId('watch'), findsNothing);
     expect(typingIn(tester), [chat]);
     expect(store.state.conv(chat).draft, 'a draft');
     tester.testTextInput.enterText('a draft kept');

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart' hide Row, Dialog;
 import 'package:flutter/material.dart' as m show Row;
 import 'package:flutter/services.dart';
 
+import '../core/devices.dart' show deviceLabels;
 import '../core/core.dart' show FileRoom;
 import '../core/frb/api/folders.dart' show FolderListDto, MissingListDto;
 import '../core/note_desk.dart' show NotesCore;
@@ -26,8 +27,6 @@ import 'file_view.dart';
 import 'folder_screen.dart';
 import 'hint.dart';
 import 'shared_folders.dart';
-import 'general_watch.dart' show deviceLabels;
-import 'host_view.dart';
 import 'ident.dart';
 import 'keys.dart' show KeyContext, chatKeyHelp;
 import 'library_screen.dart';
@@ -262,7 +261,6 @@ class DialogLayer extends StatelessWidget {
         480.0,
         FileDemo(filename: filename, op: op),
       ),
-      WatchHostDialog() => ('Watch together', 480.0, HostConfirm(store: store)),
       LibraryDialog() => (
         dialog.review == null ? 'Private folders' : 'Review share',
         640.0,
@@ -1628,10 +1626,11 @@ class _PickerState extends State<_Picker> {
     _scroll.addListener(_further);
   }
 
+  double _rowHeight = 1;
+
   void _further() {
     final view = _scroll.position;
-    final last =
-        (view.pixels + view.viewportDimension) ~/ (52 * lineScale(context));
+    final last = (view.pixels + view.viewportDimension) ~/ _rowHeight;
     if (store.state.search != null) {
       store.dispatch(SearchFurther(last - _above));
     }
@@ -1800,7 +1799,6 @@ class _PickerState extends State<_Picker> {
     final automatic = target == null ? null : ident('picker', target);
     final selected = _choice ?? automatic;
     final index = hits.indexWhere((hit) => hit.id == selected);
-    final height = 52 * lineScale(context);
     void move(int delta) {
       if (hits.isEmpty) return;
       final next = index < 0
@@ -1810,8 +1808,8 @@ class _PickerState extends State<_Picker> {
       if (s.search != null) store.dispatch(SearchFurther(next - _above));
       if (_scroll.hasClients) {
         final view = _scroll.position;
-        final top = next * height;
-        final bottom = top + height - view.viewportDimension;
+        final top = next * _rowHeight;
+        final bottom = top + _rowHeight - view.viewportDimension;
         if (top < view.pixels) {
           _scroll.jumpTo(top);
         } else if (bottom > view.pixels) {
@@ -1881,15 +1879,31 @@ class _PickerState extends State<_Picker> {
         const SizedBox(height: 8),
         if (hits.isNotEmpty)
           Flexible(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: 6 * height),
-              child: ListView.builder(
-                controller: _scroll,
-                shrinkWrap: true,
-                itemExtent: height,
-                itemCount: hits.length,
-                itemBuilder: (_, i) => _match(s, hits[i], i == index),
-              ),
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final scale = lineScale(context);
+                // Where hardly a word fits, one line may leave out just the
+                // word that was looked for.
+                final twoLines =
+                    box.maxWidth < 200 * scale &&
+                    hits.any((hit) => hit.pieces != null);
+                _rowHeight = (twoLines ? 74 : 52) * scale;
+                return ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: 6 * _rowHeight),
+                  child: ListView.builder(
+                    controller: _scroll,
+                    shrinkWrap: true,
+                    itemExtent: _rowHeight,
+                    itemCount: hits.length,
+                    itemBuilder: (_, i) => _match(
+                      s,
+                      hits[i],
+                      i == index,
+                      lines: twoLines && hits[i].pieces != null ? 2 : 1,
+                    ),
+                  ),
+                );
+              },
             ),
           ),
         if (_progress(s, d, none: hits.isEmpty) case final words?)
@@ -2035,7 +2049,7 @@ class _PickerState extends State<_Picker> {
   TextStyle get _marked =>
       TextStyle(color: Look.of(context).accent, fontWeight: FontWeight.w600);
 
-  Widget _match(UiState s, _Hit hit, bool selected) {
+  Widget _match(UiState s, _Hit hit, bool selected, {required int lines}) {
     final look = Look.of(context);
     final chat = switch (hit.event) {
       PickerChoose(:final chat) => chat,
@@ -2108,7 +2122,7 @@ class _PickerState extends State<_Picker> {
                             TextSpan(text: name),
                         ],
                       ),
-                      maxLines: 1,
+                      maxLines: lines,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: chat != null && s.dimmed(chat)

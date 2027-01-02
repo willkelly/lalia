@@ -90,7 +90,11 @@ Rect? _visible(WidgetTester tester, Finder message) {
   // 1e-10, a ten-billionth of a pixel.
   final shortened = more > precisionErrorTolerance;
   if (room >= 150) {
-    expect(box.overlaps(message), isFalse, reason: '$box on $message, $when');
+    expect(
+      box.deflate(precisionErrorTolerance).overlaps(message),
+      isFalse,
+      reason: '$box on $message, $when',
+    );
     if (shortened) {
       expect(
         box.height + more,

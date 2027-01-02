@@ -9,7 +9,6 @@ import '../core/voice.dart';
 import '../core/watch.dart' show mediaAdvance;
 import 'path.dart' show lastName;
 import 'subtitle_choices.dart';
-import 'watch.dart' show rateLabel, time;
 
 part 'film_room.dart';
 part 'film_files.dart';
@@ -40,6 +39,26 @@ enum FilmPhase {
 
   /// For good. Only a new click plays the film again.
   closed,
+}
+
+const tracksApart =
+    'The picture and sound of this video are too far apart to play here.';
+
+/// Minutes and seconds, with hours once there are any: `12:48`.
+String time(int? ms) {
+  if (ms == null) return '--:--';
+  final s = (ms < 0 ? 0 : ms) ~/ 1000;
+  String two(int n) => n.toString().padLeft(2, '0');
+  final h = s ~/ 3600, m = s % 3600 ~/ 60;
+  return h > 0 ? '$h:${two(m)}:${two(s % 60)}' : '${two(m)}:${two(s % 60)}';
+}
+
+String rateLabel(int milli) {
+  final whole = milli ~/ 1000, rest = milli % 1000;
+  final fraction = rest == 0
+      ? ''
+      : '.${rest.toString().padLeft(3, '0').replaceAll(RegExp(r'0+$'), '')}';
+  return '$whole$fraction×';
 }
 
 /// Keep listening to the old player's reads until the new sound is in step.

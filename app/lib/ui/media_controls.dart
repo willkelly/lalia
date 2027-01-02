@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/player_device.dart';
+import 'film.dart' show rateLabel;
 import 'hint.dart';
 import 'key_fence.dart';
 import 'pane.dart' show Glyph, iconButtonSize;
@@ -13,7 +14,6 @@ import 'player_channel.dart';
 import 'store.dart';
 import 'talk_status.dart';
 import 'theme.dart';
-import 'watch.dart' show rateLabel;
 
 const _windowChannel = MethodChannel('lalia/window');
 
@@ -284,16 +284,10 @@ class _MenuPartState extends State<_MenuPart> {
 
 /// Local controls, also offered to a viewer with no room controls.
 class MediaControls extends StatelessWidget {
-  const MediaControls({
-    super.key,
-    required this.device,
-    this.enterFullscreen,
-    this.autofocus = false,
-  });
+  const MediaControls({super.key, required this.device, this.enterFullscreen});
 
   final PlayerDevice? device;
   final VoidCallback? enterFullscreen;
-  final bool autofocus;
 
   /// A narrow window beside the picture has no room for the slider.
   static bool slim(BuildContext context) =>
@@ -311,7 +305,7 @@ class MediaControls extends StatelessWidget {
           fit: slider ? FlexFit.tight : FlexFit.loose,
           child: VolumeControl(device, slider: slider),
         ),
-        FullscreenButton(enter, autofocus: autofocus),
+        FullscreenButton(enter),
       ],
     );
   }
@@ -392,9 +386,8 @@ class VolumeControl extends StatelessWidget {
 
 /// Ends the full screen when [enter] is null.
 class FullscreenButton extends StatelessWidget {
-  const FullscreenButton(this.enter, {super.key, this.autofocus = false});
+  const FullscreenButton(this.enter, {super.key});
   final VoidCallback? enter;
-  final bool autofocus;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -404,7 +397,6 @@ class FullscreenButton extends StatelessWidget {
       enter == null ? 'Exit fullscreen' : 'Fullscreen',
       Glyph(enter == null ? Icons.fullscreen_exit : Icons.fullscreen, size: 24),
       enter ?? () => exitFullscreen(context),
-      autofocus: autofocus,
       constraints: iconButtonSize(context, 36),
       padding: EdgeInsets.zero,
     ),

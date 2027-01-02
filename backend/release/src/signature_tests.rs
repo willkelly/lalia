@@ -65,6 +65,11 @@ impl Signing {
         format!("{} {}", self.kind, BASE64.encode(&self.blob()))
     }
 
+    pub(crate) fn seed(mut self, seed: u8) -> Self {
+        self.seed = seed;
+        self
+    }
+
     pub(crate) fn namespace(mut self, name: &'static str) -> Self {
         self.namespace = name;
         self

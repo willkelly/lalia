@@ -1,6 +1,7 @@
 //! One run of the app. See "States" in doc/design/updates-0.0.4.md.
 //! A click belongs to one run. Its replies can arrive after cancellation.
 
+use crate::choice::{Choice, Forget};
 use crate::{Answer, Built, File, Manifest};
 use std::sync::Arc;
 
@@ -17,11 +18,12 @@ pub struct Offer {
 impl Offer {
     pub fn check(
         built: &Built,
+        choice: &Choice,
         installed: Option<&Manifest>,
         system: &str,
         object: Vec<u8>,
     ) -> Result<Self, Box<Answer>> {
-        let answer = built.answer(&object, installed, system);
+        let answer = built.answer(choice, &object, installed, system);
         let Answer::Newer { release, file } = answer else {
             return Err(Box::new(answer));
         };
@@ -132,6 +134,14 @@ impl Update {
         if !self.closing() {
             self.work = Work::Idle;
         }
+    }
+
+    /// The person believes another key now. A click goes too: it was for what is gone.
+    pub fn forget(&mut self, now: Forget) {
+        self.ready = now.ready;
+        self.offered = None;
+        self.problem = None;
+        self.work = Work::Idle;
     }
 
     /// Another window judged this version since we last asked. Preserve

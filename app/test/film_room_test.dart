@@ -24,7 +24,6 @@ import 'package:lalia/core/voice.dart';
 import 'package:lalia/ui/film.dart';
 import 'package:lalia/ui/film_view.dart' show filmProblem, filmRest;
 import 'package:lalia/ui/store.dart';
-import 'package:lalia/ui/watch.dart' show rateLabel, time;
 
 import 'scale_test.dart' show checkFit;
 import 'support/app.dart';
@@ -184,6 +183,7 @@ const _rows = {
   'another pressed just before my finger',
   'somebody came and pressed nothing',
   'one notice for two presses',
+  'told how far they are',
   'back to the others',
   'back while a later step waits',
   'broke just before it started',
@@ -1474,6 +1474,16 @@ class _History {
       return checkFit(tester, after);
     }
     await seen(find.text('Continue on my own'), pausedAt != null);
+    final ahead = (line - (pausedAt ?? line)) ~/ 1000;
+    await seen(
+      find.text(switch (ahead) {
+        0 => 'Paused for you',
+        > 0 => 'Paused for you. The others are ${time(ahead * 1000)} ahead',
+        _ => 'Paused for you. The others are ${time(-ahead * 1000)} behind',
+      }),
+      pausedAt != null && core.waits == null,
+    );
+    if (pausedAt != null && ahead != 0) reached.add('told how far they are');
     await seen(
       find.text('Joining the film'),
       core.waits != null && core.step.count == 0,

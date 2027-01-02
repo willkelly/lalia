@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -30,6 +31,9 @@ class _Ready extends Fake implements Updates {
   final asked = <String>[];
   var closing = false;
 
+  /// Why an accepted close starts nothing.
+  String? refused;
+
   @override
   Future<bool> restart() async {
     if (closing) return false;
@@ -41,6 +45,7 @@ class _Ready extends Fake implements Updates {
   Future<void> closed({required bool accepted}) async {
     if (closing) asked.add(accepted ? 'new version' : 'stay');
     closing = false;
+    if (refused case final why?) throw why;
   }
 }
 
@@ -174,6 +179,29 @@ void main() {
       expect(ready.asked, hasLength(4));
     }, variant: TargetPlatformVariant.desktop());
   }
+
+  testWidgets('a version that is refused at the end brings the window back, '
+      'which says what to do', (tester) async {
+    // As `closed` of backend/api/src/api/updates.rs puts it together.
+    const why =
+        'The release key was changed. This version is not started. '
+        'Close this window and open Lalia again.';
+    final ready = _Ready()
+      ..closing = true
+      ..refused = why;
+    final core = _Updatable(ready)..restarting = ready;
+    final (answer, asked) = await _close(tester, core);
+    expect(answer, isNot(_words('kCloseAnswer')));
+    expect(asked.last, 'show');
+    expect(find.text(why).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isA<CoreFailure>());
+
+    // Closing it, as it says, leads out and starts nothing.
+    final again = tester.binding.handleRequestAppExit();
+    await tester.pump();
+    expect(await again, AppExitResponse.exit);
+    expect(ready.asked, ['new version']);
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets('a fault in the close is no yes', (tester) async {
     // The log that a person can send says its kind and place, not its words.

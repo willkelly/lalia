@@ -13,9 +13,11 @@ import 'file_card.dart' show byteSize;
 import 'hint.dart';
 import 'ident.dart';
 import 'keys.dart' show KeyContext;
+import 'media_controls.dart' show textWidth;
 import 'message_file.dart';
 import 'model.dart';
-import 'pane.dart' show Glyph, clock, iconScale, lineScale, listRowHeight;
+import 'pane.dart'
+    show Glyph, clock, iconScale, lineScale, listRowHeight, touchTargets;
 import 'sidebar.dart' show OffButton, Pressable;
 import 'store.dart';
 import 'theme.dart';
@@ -1101,6 +1103,8 @@ class _FilesPaneState extends State<FilesPane> {
     required Widget name,
     required Widget size,
     required Widget date,
+    Widget? film,
+    double nameWidth = 0,
     Widget? end,
   }) {
     final scale = lineScale(context);
@@ -1112,7 +1116,11 @@ class _FilesPaneState extends State<FilesPane> {
           SizedBox(width: 34 * iconScale(context), child: tile),
           const SizedBox(width: 12),
         ],
-        Expanded(child: name),
+        Expanded(
+          child: room.isNarrow
+              ? _besideFilm(name, film, min(nameWidth, _leastName * scale))
+              : name,
+        ),
         if (!room.isNarrow) ...[
           SizedBox(
             width: 76 * scale,
@@ -1120,8 +1128,8 @@ class _FilesPaneState extends State<FilesPane> {
           ),
           SizedBox(width: 18 * scale),
           SizedBox(width: 104 * scale, child: date),
+          const SizedBox(width: 8),
         ],
-        const SizedBox(width: 8),
         ConstrainedBox(
           constraints: BoxConstraints(
             // Two buttons for a film stand before the others.
@@ -1135,12 +1143,37 @@ class _FilesPaneState extends State<FilesPane> {
           child: Align(
             alignment: Alignment.centerRight,
             widthFactor: 1,
-            child: FittedBox(fit: BoxFit.scaleDown, child: end),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: film == null || room.isNarrow
+                  ? end
+                  : Row(mainAxisSize: MainAxisSize.min, children: [film, ?end]),
+            ),
           ),
         ),
       ],
     );
   }
+
+  /// The least room for a longer name at the usual text size.
+  static const _leastName = 90.0;
+
+  /// [film] stands after the name where that keeps [least]. The details have
+  /// it too.
+  Widget _besideFilm(Widget name, Widget? film, double least) => LayoutBuilder(
+    builder: (context, box) {
+      // A compact button does not grow with the text.
+      final side = touchTargets(context) ? 40 : 36;
+      final fits = film != null && box.maxWidth - 8 - side >= least;
+      return Row(
+        children: [
+          Expanded(child: name),
+          const SizedBox(width: 8),
+          if (fits) film,
+        ],
+      );
+    },
+  );
 
   Widget _group(String share) {
     final look = Look.of(context);
@@ -1381,9 +1414,11 @@ class _FilesPaneState extends State<FilesPane> {
         date: ExcludeSemantics(
           child: Text(day, maxLines: 1, style: look.small),
         ),
-        end: film == null
-            ? end
-            : Row(mainAxisSize: MainAxisSize.min, children: [film, ?end]),
+        film: film,
+        nameWidth: film == null
+            ? 0
+            : textWidth(context, name, const TextStyle(fontSize: 15)),
+        end: end,
       ),
     );
     void open() => store.dispatch(

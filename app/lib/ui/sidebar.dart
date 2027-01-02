@@ -11,7 +11,6 @@ import '../core/frb/api/folders.dart';
 import '../core/protocol.dart';
 import 'account_screen.dart';
 import 'hint.dart';
-import 'room.dart';
 import 'ident.dart';
 import 'model.dart';
 import 'pane.dart' show DragLabel, Glyph, iconScale, lineScale, touchTargets;
@@ -176,26 +175,6 @@ class Sidebar extends StatelessWidget {
               ),
             ),
         ],
-      if (s.voice case final voice?
-          when voice.mine != null ||
-              voice.places.isNotEmpty ||
-              voice.films.isNotEmpty)
-        [
-          const _Section('VOICE'),
-          if (voiceListWords(s) case final words?)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
-              child: Semantics(
-                identifier: 'voice-list-words',
-                container: true,
-                child: Text(words, style: _type(13, look.dim)),
-              ),
-            ),
-          for (final chat in {?voice.place, ...voice.places.keys})
-            VoiceTile(store, chat, key: ValueKey(ident('voice-place', chat))),
-          for (final film in {?voice.film, ...voice.films.keys})
-            VoiceTile(store, film.$1, film: film, key: ValueKey(film)),
-        ],
       if (s.files.told.shared.isNotEmpty) [FilesSection(store: store)],
       if (connected.isNotEmpty)
         [
@@ -211,13 +190,7 @@ class Sidebar extends StatelessWidget {
               link: link,
             ),
         ],
-      if (s.core.networkId != null &&
-          !s.core.simulated &&
-          (!s.core.directMessages ||
-              s.activeSpace.layout?.fixed.any(
-                    (c) => c.items.single.key == 'people',
-                  ) ==
-                  true))
+      if (s.core.networkId != null && !s.core.simulated)
         [
           _RowBox(
             identifier: 'members',
@@ -258,25 +231,40 @@ class Sidebar extends StatelessWidget {
               else
                 _Find(store: store),
               Expanded(
-                // Every row is built, so a jump can scroll to any of them.
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.all(Lalia.gap),
-                  // Paint hover and click above the sidebar's background
-                  // and let the ink scroll with the rows.
-                  child: Material(
-                    type: MaterialType.transparency,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const UpdateLine(),
-                        for (final (i, group) in groups.indexed) ...[
-                          if (i > 0)
-                            const Divider(height: 17, indent: 8, endIndent: 8),
-                          ...group,
-                        ],
+                child: CustomScrollView(
+                  slivers: [
+                    _inList(const [UpdateLine()], top: Lalia.gap),
+                    if (VoiceRooms.any(s))
+                      SliverLayoutBuilder(
+                        builder: (context, list) => PinnedHeaderSliver(
+                          child: Material(
+                            color: look.side,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: Lalia.gap,
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  VoiceRooms(
+                                    store,
+                                    heading: const _Section('VOICE'),
+                                    height: list.viewportMainAxisExtent,
+                                  ),
+                                  if (groups.isNotEmpty) _between,
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    _inList([
+                      for (final (i, group) in groups.indexed) ...[
+                        if (i > 0) _between,
+                        ...group,
                       ],
-                    ),
-                  ),
+                    ], bottom: Lalia.gap),
+                  ],
                 ),
               ),
               _foot(context, s, lineScale(context)),
@@ -286,6 +274,25 @@ class Sidebar extends StatelessWidget {
       ),
     );
   }
+
+  static const _between = Divider(height: 17, indent: 8, endIndent: 8);
+
+  /// Rows that scroll. All are built, so a jump can scroll to any of them.
+  Widget _inList(List<Widget> rows, {double top = 0, double bottom = 0}) =>
+      SliverPadding(
+        padding: EdgeInsets.fromLTRB(Lalia.gap, top, Lalia.gap, bottom),
+        sliver: SliverToBoxAdapter(
+          // Paint hover and click above the sidebar's background and let the
+          // ink scroll with the rows.
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: rows,
+            ),
+          ),
+        ),
+      );
 
   Widget _foot(BuildContext context, UiState s, double scale) {
     final look = Look.of(context);
@@ -385,7 +392,6 @@ class Sidebar extends StatelessWidget {
             ),
           ),
           AccountEntry(store: store),
-          if (!network) WatchFoot(store: store),
           Pressable(
             identifier: 'settings',
             label: 'Settings',

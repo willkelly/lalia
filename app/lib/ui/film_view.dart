@@ -20,13 +20,11 @@ import 'model.dart'
     show FilmRooms, FocusItem, ShowPage, filmPane, filmSignWords;
 import 'message_file.dart' show FileName, fileUseText;
 import 'pane.dart' show Glyph, iconButtonSize, iconScale, lineScale;
-import 'player.dart' show tracksApart;
 import 'player_channel.dart' show LocalSound;
 import 'store.dart';
 import 'subtitle_choices.dart';
 import 'theme.dart';
 import 'voice.dart' show MicButtons;
-import 'watch.dart' show rateLabel, time;
 
 /// How far an arrow key jumps, and how far J and L.
 const filmStepMs = 5000;
@@ -645,7 +643,7 @@ class _FilmViewState extends State<FilmView> {
       liveRegion: true,
       child: Text(text, style: TextStyle(color: color ?? look.soft)),
     );
-    final apart = room.roomMs - room.positionMs;
+    final ahead = room.ahead;
     return [
       if (room.joining) words('film-joining', 'Joining the film'),
       // Why the buttons are off. Nobody knows then where the others are, so
@@ -661,10 +659,10 @@ class _FilmViewState extends State<FilmView> {
       else if (room.pausedForMe)
         // It changes all the time, so it is not spoken.
         Text(
-          apart == 0
+          ahead == 0
               ? 'Paused for you'
-              : 'Paused for you. The others are ${time(apart.abs())} '
-                    '${apart > 0 ? 'ahead' : 'behind'}',
+              : 'Paused for you. The others are ${time(ahead.abs() * 1000)} '
+                    '${ahead > 0 ? 'ahead' : 'behind'}',
           style: TextStyle(color: look.warning),
         ),
       if (room.catchingUp && !room.waits && room.wait != FilmWaitsDto.clock)

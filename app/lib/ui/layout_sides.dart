@@ -10,11 +10,13 @@ import 'pane.dart' show Glyph, buttonSize, lineScale;
 import 'sidebar.dart' show AtLeast, Badge, Pressable, Sidebar;
 import 'store.dart';
 import 'theme.dart';
+import 'voice.dart' show VoiceCount;
 
 class SideSymbol extends StatelessWidget {
-  const SideSymbol(this.part, {super.key, this.count = 0});
+  const SideSymbol(this.part, {super.key, this.count = 0, this.below});
   final String part;
   final int count;
+  final Widget? below;
 
   @override
   Widget build(BuildContext context) => Align(
@@ -38,6 +40,7 @@ class SideSymbol extends StatelessWidget {
           ),
           if (count > 0)
             Badge(count, filled: true, label: _unread(part, count)),
+          ?below,
         ],
       ),
     ),
@@ -115,18 +118,32 @@ class _SideColumnState extends State<SideColumn> {
             'mentions' => state.unreadMentions ?? 0,
             _ => 0,
           };
+    final voice = folded && part == 'chat-list' && state.inVoice > 0;
     final button = Hint(
       label,
       key: _key,
       excludeFromSemantics: true,
       child: Pressable(
         identifier: '${folded ? 'show' : 'fold'}-$part',
-        label: count == 0 ? label : '$label, ${_unread(part, count)} unread',
+        label: [
+          label,
+          if (count > 0) '${_unread(part, count)} unread',
+          if (voice) state.inVoiceWords,
+        ].join(', '),
         focusNode: _button,
         onTap: _toggle,
         radius: Lalia.radius,
         child: folded
-            ? SideSymbol(part, count: count)
+            ? SideSymbol(
+                part,
+                count: count,
+                below: voice
+                    ? Padding(
+                        padding: const EdgeInsets.only(top: Lalia.gap),
+                        child: VoiceCount(state),
+                      )
+                    : null,
+              )
             : SizedBox.square(
                 dimension: buttonSize(context, 40),
                 child: Center(

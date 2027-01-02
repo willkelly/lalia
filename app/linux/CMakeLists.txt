@@ -84,12 +84,10 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release" AND
     "FLUTTER_TARGET=${app_main}" IN_LIST flutter_env))
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_APP_MENU)
 endif()
-# Only the paired smoke entry point can observe decoded frame evidence.
+# Only the smoke entry points can observe decoded frame evidence.
 if("FLUTTER_TARGET=tool/player_check.dart" IN_LIST flutter_env OR
    "FLUTTER_TARGET=tool/film_check.dart" IN_LIST flutter_env)
   target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_PLAYER_CHECK)
-elseif("FLUTTER_TARGET=tool/watch_check.dart" IN_LIST flutter_env)
-  target_compile_definitions(${BINARY_NAME} PRIVATE LALIA_WATCH_CHECK)
 endif()
 
 # Run the Flutter tool portions of the build. This must not be removed.

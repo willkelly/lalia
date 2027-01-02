@@ -944,12 +944,13 @@ class _World {
     final deeds = <String, Future<void> Function()>{
       'open the other chat': () async {
         final chat = other;
-        if (wide) {
-          await _press(byId(ident('chat', chat)));
-        } else {
-          await _press(byHint('Conversations'));
-          await _press(byId(ident('chat', chat)));
-        }
+        if (!wide) await _press(byHint('Conversations'));
+        // The list shows the open chat. Another one can be a scroll away,
+        // behind the rooms.
+        final row = byId(ident('chat', chat));
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await _press(row);
       },
       if (screen.canJoin(open))
         'join here': () async {
@@ -960,12 +961,9 @@ class _World {
       if (wide && screen.canJoin(other))
         if (screen.told!.people.containsKey(other))
           'join in the list': () async {
-            await _press(
-              find.descendant(
-                of: byId(ident('voice-place', other)),
-                matching: find.text('Join'),
-              ),
-            );
+            await closePanel();
+            await pressJoin(tester, ident('voice-place', other));
+            screen.close();
             screen.ask('join $other');
           },
       if (shown != null) ...{
@@ -1422,6 +1420,26 @@ class _World {
           'what is painted, with ${store.state.dialog}, '
           'drawer ${store.state.drawerOpen}, panel ${panelOn(tester)}',
     );
+    checkVoiceRooms(tester);
+    for (final place in {
+      ?screen.told?.mine?.place,
+      ...?screen.told?.people.keys,
+    }) {
+      if (!wide) break;
+      final there = screen.inRoom(place);
+      expect(
+        plain(
+          tester
+              .widget<Semantics>(byId(ident('voice-place', place)))
+              .properties
+              .label!,
+        ),
+        'Voice room ${_chats[place]}, '
+        '$there ${there == 1 ? 'person' : 'people'}'
+        '${place == screen.told!.mine?.place ? ', you are here' : ''}',
+        reason: 'what is read out',
+      );
+    }
     for (final e in find.text('Join').evaluate()) {
       expect(
         e.findAncestorWidgetOfExactType<Hint>()?.words,
@@ -1638,7 +1656,7 @@ void main() {
           if (relayed) 'Over a relay',
           if (heard && !muted) 'Talking',
           if (muted) 'Muted',
-          if (streaming) 'Streaming',
+          if (streaming) 'Shares a screen',
         ],
       );
       final where = tester.getRect(find.text('Mira'));
@@ -2393,6 +2411,27 @@ void main() {
         );
         await tester.pumpAndSettle();
         checkFit(tester, 'the bar and the list');
+        checkVoiceRooms(tester);
+        final inRooms = find.descendant(
+          of: byId('voice-rooms'),
+          matching: find.byType(Text),
+        );
+        // The lowest windows cut the sidebar off, and the rooms with it.
+        if (inRooms.evaluate().isNotEmpty &&
+            tester.getRect(byId('voice-rooms')).bottom <=
+                tester.getRect(byId('sidebar')).bottom) {
+          await Scrollable.ensureVisible(
+            tester.element(inRooms.last),
+            alignment: 1,
+          );
+          await tester.pumpAndSettle();
+          expect(
+            inRooms.last.hitTestable(at: const Alignment(-.99, .999)),
+            findsOneWidget,
+            reason: 'the rooms scroll to their end',
+          );
+          checkVoiceRooms(tester);
+        }
         void noticed(String when) {
           if (store.state.voiceNotice == null) return;
           final words = find.descendant(

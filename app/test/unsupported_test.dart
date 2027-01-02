@@ -116,6 +116,7 @@ void main() {
               alert: AlertLevelDto.mentions,
               dimmed: false,
               needsNewer: needsNewer,
+              empty: false,
               unconfirmed: BigInt.zero,
             ),
           ],

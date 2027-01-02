@@ -6,9 +6,9 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `busy`, `change`, `check`, `disk_problem`, `download`, `during`, `idle`, `media_changed`, `view`
+// These functions are ignored because they are not marked as `pub`: `address`, `busy`, `change`, `check`, `disk_problem`, `disk_sentence`, `download`, `during`, `folder`, `follow`, `forget`, `idle`, `key`, `media_changed`, `no_answer`, `offer`, `read`, `release_keys`, `trust`, `view`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `Source`, `State`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `read`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `read`
 
 /// No handle in a developer build, or for a program outside the download.
 Future<Updates?> openUpdates({
@@ -21,6 +21,7 @@ Future<Updates?> openUpdates({
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<Updates>>
 abstract class Updates implements RustOpaqueInterface {
+  /// What the service says. With an address of its own, its word about versions is nothing.
   Future<void> answer({required List<int> release});
 
   /// Includes streams and joins which the node has not seen yet. Apply
@@ -28,6 +29,13 @@ abstract class Updates implements RustOpaqueInterface {
   void busy({required bool media});
 
   Future<void> cancel();
+
+  /// Whoever can call this decides which program runs here next. So only the form in
+  /// Settings does, and no message, command, link, extension or answer leads to it.
+  ///
+  /// Without a line the keys that came with Lalia count again, and without an address the
+  /// sign-in service. True if something has changed: then call [`Self::look`].
+  Future<bool> chooseKey({String? line, String? address});
 
   /// Keep this handle through the end of the session. No click, or a
   /// refusal because something was unsaved, leaves no mark.
@@ -37,18 +45,73 @@ abstract class Updates implements RustOpaqueInterface {
   /// runtime. Only one response chunk at a time crosses into the reader.
   Future<void> load();
 
+  /// Asks at once, on a connection of its own: the one for devices may be busy.
+  Future<void> look();
+
   /// The roster read is also the manual check in Settings. An interrupted
-  /// question leaves the previous answer in place.
+  /// question leaves the previous answer in place. An address is asked when the
+  /// service is.
   Future<void> looking({required bool now});
 
   Future<UpdateView?> next({required BigInt lastNumber});
 
   Future<void> noRelease({required bool reached});
 
+  /// An address as it will be asked, or what is wrong with it.
+  String readAddress({required String line});
+
+  /// The `SHA256:…` of a pasted line, or what is wrong with it.
+  String readKey({required String line});
+
   Future<void> removed();
 
   /// If true, ask the window for the ordinary, cancellable close.
   Future<bool> restart();
+}
+
+/// For Settings. A key is named by its `SHA256:…`, never by the name that its maker gave it.
+class ReleaseKeys {
+  /// Of the keys that came with this version.
+  final List<String> built;
+
+  /// Of the key that the person chose instead.
+  final String? own;
+
+  /// That key as it was pasted, to change the rest of the choice.
+  final String? ownLine;
+
+  /// Where releases are asked for, if not at the sign-in service.
+  final String? address;
+
+  /// The saved choice cannot be read, so no version is believed.
+  final bool damaged;
+
+  const ReleaseKeys({
+    required this.built,
+    this.own,
+    this.ownLine,
+    this.address,
+    required this.damaged,
+  });
+
+  @override
+  int get hashCode =>
+      built.hashCode ^
+      own.hashCode ^
+      ownLine.hashCode ^
+      address.hashCode ^
+      damaged.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ReleaseKeys &&
+          runtimeType == other.runtimeType &&
+          built == other.built &&
+          own == other.own &&
+          ownLine == other.ownLine &&
+          address == other.address &&
+          damaged == other.damaged;
 }
 
 class UpdateView {
@@ -69,6 +132,7 @@ class UpdateView {
   final PlatformInt64? lastAnswerMs;
   final String? problem;
   final String? restartProblem;
+  final ReleaseKeys keys;
 
   const UpdateView({
     required this.number,
@@ -88,6 +152,7 @@ class UpdateView {
     this.lastAnswerMs,
     this.problem,
     this.restartProblem,
+    required this.keys,
   });
 
   @override
@@ -108,7 +173,8 @@ class UpdateView {
       answer.hashCode ^
       lastAnswerMs.hashCode ^
       problem.hashCode ^
-      restartProblem.hashCode;
+      restartProblem.hashCode ^
+      keys.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -131,5 +197,6 @@ class UpdateView {
           answer == other.answer &&
           lastAnswerMs == other.lastAnswerMs &&
           problem == other.problem &&
-          restartProblem == other.restartProblem;
+          restartProblem == other.restartProblem &&
+          keys == other.keys;
 }

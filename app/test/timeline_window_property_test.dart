@@ -147,6 +147,7 @@ class Screen {
                 unconfirmed: BigInt.zero,
                 dimmed: false,
                 needsNewer: false,
+                empty: false,
               ),
           ],
           pendingReaders: const [],

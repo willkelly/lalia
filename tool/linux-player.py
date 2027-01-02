@@ -308,19 +308,11 @@ def generate(path, command):
     subprocess.run(command, check=True, env=env)
 
 
-def fixture(path, audio, frames, *, black_intro=False, wave="silence"):
-    caps = "video/x-raw,framerate=25/1,width=160,height=90"
-    # The paused readback must see both textures advance beyond preroll.
-    video = ["videotestsrc", f"num-buffers={frames}", "!", caps]
-    if black_intro:
-        video = [
-            "videotestsrc", "num-buffers=5", "pattern=black", "!", caps, "!", "join.",
-            "videotestsrc", f"num-buffers={frames - 5}", "!", caps, "!", "join.",
-            "concat", "name=join", "!", "identity", "single-segment=true",
-        ]
+def fixture(path, audio, frames, *, wave="silence"):
     pipeline = [
         "gst-launch-1.0", "-q", "webmmux", "name=mux", "!", "filesink", f"location={path}",
-        *video,
+        "videotestsrc", f"num-buffers={frames}", "!",
+        "video/x-raw,framerate=25/1,width=160,height=90",
         "!", "vp8enc", "deadline=1", "!", "queue", "!", "mux.",
     ]
     if audio:
@@ -479,24 +471,6 @@ def refused_fixture(root):
     return path.name
 
 
-def lossless_fixture(path, source):
-    generate(path, [
-        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", source,
-        "-c:v", "libx264", "-threads", "2", "-crf", "0", str(path),
-    ])
-
-
-def border_fixture(path):
-    # Every decoded 160x90 centre crop is identical, even though
-    # testsrc2 keeps moving around the three colour bars.
-    lossless_fixture(
-        path,
-        "testsrc2=size=320x180:rate=25:duration=4,"
-        "drawbox=64:32:64:116:red:fill,drawbox=128:32:64:116:lime:fill,"
-        "drawbox=192:32:64:116:blue:fill",
-    )
-
-
 def launch_probe(scratch, env, *, inherited):
     # Only this private handler knows the test scheme. No browser, desktop
     # session bus or user preferences are involved.
@@ -548,7 +522,7 @@ def launch_probe(scratch, env, *, inherited):
         "[Default Applications]\nx-scheme-handler/lalia-check=check.desktop;\n")
 
 
-def check_pixels(env, paired=False, previous=None):
+def check_pixels(env):
     # Sample the test card during playback. Mounting a Texture alone won't
     # notice a black surface, missing frames or a broken raster callback.
     data = subprocess.check_output(["xwd", "-silent", "-root"], env=env)
@@ -568,32 +542,7 @@ def check_pixels(env, paired=False, previous=None):
         return bytes(found)
 
     centre = header[4] // 2
-    top = (header[5] - (270 if paired else 90)) // 2
-    card = picture(centre - (240 if paired else 80), top, 160, 90)
-    recording = paired and env.get("LALIA_CHECK_RECORDING") == "1"
-    if paired:
-        other = picture(centre + 80, top, 160, 90)
-        # Compare the unscaled crops at rest, but measure motion across
-        # the entire rendered scene, including action outside the centre.
-        views = [picture(x, top + 90, 320, 180) for x in (centre - 320, centre)]
-        if previous is not None:
-            # The moving pictures need not be simultaneous, but each must
-            # have advanced beyond their own previous picture.
-            for player, (before, now) in enumerate(zip(previous, views), 1):
-                if before == now:
-                    raise RuntimeError(f"player {player}'s resumed picture is frozen")
-            if not recording:
-                check_colors(other)
-        elif card != other:
-            delta = [abs(a - b) for a, b in zip(card, other)]
-            raise RuntimeError(f"different paused pictures: {sum(d != 0 for d in delta)} "
-                               f"components differ, maximum delta {max(delta)}")
-    if recording:
-        if previous is None and card == card[:4] * (len(card) // 4):
-            raise RuntimeError("uniform mid-point picture: cannot verify rendering")
-    else:
-        check_colors(card)
-    return views if paired else card
+    check_colors(picture(centre - 80, (header[5] - 90) // 2, 160, 90))
 
 
 def check_colors(card):
@@ -605,11 +554,8 @@ def check_colors(card):
         raise RuntimeError(f"missing test card colors: {counts}")
 
 
-def exercise(executable, env, check="player_check", capture="playing", *, fault=None):
-    if fault:
-        env = {**env, f"LALIA_CHECK_{fault.upper()}_HOST": "1"}
-    with child([executable], env=dict(env, G_DEBUG="fatal-criticals"),
-               stderr=subprocess.STDOUT if fault else None) as app:
+def exercise(executable, env):
+    with child([executable], env=dict(env, G_DEBUG="fatal-criticals")) as app:
         # Fail a silent runner even when no child exits to wake the reader.
         # Never use the watchdog to drive playback or establish progress.
         previous = signal.signal(signal.SIGALRM, stalled)
@@ -618,37 +564,9 @@ def exercise(executable, env, check="player_check", capture="playing", *, fault=
         size = Path(env["LALIA_PLAYER_FIXTURE"]).stat().st_size
         signal.alarm(120 + (size >> 20))
         try:
-            rendered = capture is None
-            pictures = None
-            next_capture = "resumed"
-            passed = False
-            expected_pts = None
-            synced = controlled = stale = False
+            rendered = passed = False
             for line in app.stdout:
                 print(line, end="")
-                if line.strip() == "watch_check: downloaded":
-                    signal.alarm(120)
-                if line.startswith(("player_check:", "watch_check:")) and not line.startswith(check):
-                    raise RuntimeError(f"expected bundle built with -t tool/{check}.dart")
-                if fault:
-                    if fault == "freeze" and line.strip() == "watch_check: froze host preroll":
-                        expected_pts = 0
-                    if line.strip() == "watch_check: both in_sync":
-                        synced = fault == "lag" or expected_pts == 0
-                    if fault == "lag" and line.strip() == "watch_check: host delay control passed":
-                        controlled = synced
-                    if fault == "lag" and line.startswith("watch_check: advancing late host "):
-                        expected_pts = int(line.split()[-1])
-                        if not controlled or expected_pts <= 0:
-                            raise RuntimeError("expected advancing host after passing delay control")
-                    if line.startswith("watch_check: FAIL:"):
-                        expected = ("watch_check: FAIL: Bad state: Displayed frame out of sync: "
-                                    f"player 1 revision 2 PTS {expected_pts} ns; ")
-                        if not synced or stale or expected_pts is None or not line.startswith(expected):
-                            raise RuntimeError(f"unexpected {fault} failure")
-                        stale = True
-                    if line.strip() == "watch_check: paused":
-                        raise RuntimeError(f"{fault} passed the first playback check")
                 if line.strip() == "player_check: playing" and (
                         executable.parent / "lib/gstreamer-1.0").is_dir():
                     found = foreign(Path(f"/proc/{app.pid}/maps").read_text(),
@@ -660,30 +578,15 @@ def exercise(executable, env, check="player_check", capture="playing", *, fault=
                     check_pixels(env)
                     name = line.strip().removeprefix("player_check: shows ")
                     (Path(env["TMPDIR"]) / f"{name}.checked").touch(exist_ok=False)
-                if capture is not None and line.strip() == f"{check}: {capture}":
-                    paired = check == "watch_check"
-                    pictures = check_pixels(env, paired=paired)
-                    suffix = ".paused" if paired else ".checked"
-                    Path(env["LALIA_PLAYER_FIXTURE"] + suffix).touch(exist_ok=False)
-                    # Recordings can legitimately show a still. The watch
-                    # check verifies copied frame timestamps during playback.
-                    rendered = not paired or env.get("LALIA_CHECK_RECORDING") == "1"
-                if line.strip() == f"watch_check: {next_capture}":
-                    if pictures is None:
-                        raise RuntimeError("resume without a paused test card")
-                    pictures = check_pixels(env, paired=True, previous=pictures)
-                    Path(env["LALIA_PLAYER_FIXTURE"] + "." + next_capture).touch(exist_ok=False)
-                    rendered = next_capture == "advancing"
-                    next_capture = "advancing"
-                if line.strip() == f"{check}: PASS":
+                if line.strip() == "player_check: playing":
+                    check_pixels(env)
+                    Path(env["LALIA_PLAYER_FIXTURE"] + ".checked").touch(exist_ok=False)
+                    rendered = True
+                if line.strip() == "player_check: PASS":
                     passed = True
             status = app.wait()
-            if fault:
-                if status != 1 or passed or not stale:
-                    raise RuntimeError("expected stale host picture after both in_sync")
-                return
             if status or not rendered or not passed:
-                raise RuntimeError(f"{check} failed")
+                raise RuntimeError("player_check failed")
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)
@@ -821,7 +724,7 @@ int lalia_take_film(uint64_t session, uint32_t id) {{
                 raise RuntimeError("stream seek replacement failed")
 
 
-def main(bundle, watch, *, media=(), stream=False):
+def main(bundle, *, stream=False):
     with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as scratch:
         env = dict(os.environ, TMPDIR=scratch, HOME=scratch, XDG_RUNTIME_DIR=scratch,
                    GSETTINGS_BACKEND="memory", GDK_BACKEND="x11", GDK_SCALE="1",
@@ -836,8 +739,7 @@ def main(bundle, watch, *, media=(), stream=False):
                    "jackaudiosink:NONE,openalsink:NONE,alsasink:NONE")
         for key in ("DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS", "NO_AT_BRIDGE",
                     "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME",
-                    "LALIA_PRIMARY_CHECK", "LALIA_CHECK_RECORDING", "LALIA_CHECK_FREEZE_HOST",
-                    "LALIA_CHECK_LAG_HOST", "LALIA_CHECK_STREAM",
+                    "LALIA_PRIMARY_CHECK", "LALIA_CHECK_STREAM",
                     "WAYLAND_DISPLAY", "XAUTHORITY", "GST_PLUGIN_SYSTEM_PATH", "GST_REGISTRY_1_0",
                     "GST_PLUGIN_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH_1_0"):
             env.pop(key, None)
@@ -862,34 +764,6 @@ def main(bundle, watch, *, media=(), stream=False):
                 ], env=env, text=True).strip()
                 if stream:
                     return stream_check(bundle / "lalia", env)
-                if watch:
-                    path = Path(scratch) / "card.webm"
-                    fixture(path, 0, 100, black_intro=True)
-                    exercise(bundle / "lalia", dict(env, LALIA_PLAYER_FIXTURE=str(path)),
-                             "watch_check", "paused")
-                    for fault in ("freeze", "lag"):
-                        print(f"host {fault} (expect out-of-sync failure)", flush=True)
-                        exercise(bundle / "lalia", dict(env, LALIA_PLAYER_FIXTURE=str(path)),
-                                 "watch_check", None, fault=fault)
-                    path = Path(scratch) / "border.mp4"
-                    border_fixture(path)
-                    exercise(bundle / "lalia", dict(env, LALIA_PLAYER_FIXTURE=str(path)),
-                             "watch_check", "paused")
-                    # Exercise the recording path even without private media:
-                    # identical pictures must pass with advancing timestamps.
-                    still = Path(scratch) / "still.mp4"
-                    lossless_fixture(still, "smptebars=size=320x180:rate=25:duration=8")
-                    for number, source in enumerate((still, *media)):
-                        print(f"recording {number}" if number else "still fixture", flush=True)
-                        # Keep the offer name, scratch handshake and both
-                        # peer profiles independent of the original path.
-                        with tempfile.TemporaryDirectory(dir=scratch) as folder:
-                            path = Path(folder) / "recording"
-                            shutil.copyfile(source, path)
-                            exercise(bundle / "lalia", dict(
-                                env, LALIA_PLAYER_FIXTURE=str(path), LALIA_CHECK_RECORDING="1"),
-                                "watch_check", "paused")
-                    return
                 beside_app = (bundle / "lib/gstreamer-1.0").is_dir()
                 if beside_app:
                     bundle = beside(bundle, Path(scratch), env)
@@ -973,7 +847,7 @@ def main(bundle, watch, *, media=(), stream=False):
                     sys.exit(75)
 
 
-def gate(bundle, flutter, media):
+def gate(bundle, flutter):
     subprocess.run([sys.executable, Path(__file__).with_name("linux-player-test.py"), "-v"],
                    check=True)
     # Never install a smoke entry point over the distributable chat app.
@@ -999,9 +873,7 @@ def gate(bundle, flutter, media):
         test_bundle = Path(scratch) / bundle
         build = [*sdk, "build", "linux", "--release", "--no-pub", "-t"]
         subprocess.run([*build, "tool/player_check.dart"], cwd=app, env=env, check=True)
-        main(test_bundle, False)
-        subprocess.run([*build, "tool/watch_check.dart"], cwd=app, env=env, check=True)
-        main(test_bundle, True, media=media)
+        main(test_bundle)
 
 
 if __name__ == "__main__":
@@ -1009,17 +881,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bundle", type=Path)
     entry = parser.add_mutually_exclusive_group()
-    entry.add_argument("--watch", action="store_true", help="run tool/watch_check.dart")
     entry.add_argument("--stream", action="store_true", help="check blocked seeks in player_check")
     entry.add_argument("--gate", metavar="FLUTTER", help="build and run all checks")
-    parser.add_argument("--media", type=Path, nargs="*", default=(),
-                        help="also check local recordings with --watch or --gate")
     args = parser.parse_args()
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)
     if args.gate:
-        gate(args.bundle, args.gate, args.media)
+        gate(args.bundle, args.gate)
     else:
-        if args.media and not args.watch:
-            parser.error("--media requires --watch or --gate")
-        main(args.bundle, args.watch, media=args.media, stream=args.stream)
+        main(args.bundle, stream=args.stream)

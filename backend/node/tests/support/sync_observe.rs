@@ -964,6 +964,10 @@ fn inspect(
             }
         }
         assert_eq!(db.unconfirmed(a).unwrap(), pending);
+        assert_eq!(
+            db.untouched(a).unwrap(),
+            m.saved.values().all(|r| r.slot().0 != a)
+        );
         included.sort_by_key(|x| x.sequence);
         assert_eq!(db.inclusions(a, 0, K).unwrap(), included);
         if let Some(mid) = included.get(included.len() / 2) {
