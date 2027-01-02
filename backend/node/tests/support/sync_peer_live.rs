@@ -9,8 +9,10 @@ use super::*;
 use lalia_contract::{DraftRecord, FeatureOps, UnreadCount};
 use lalia_core::CoreStore;
 use lalia_core::sync::Leave;
+use lalia_node::sync::app_reader::observe::Step as ReadStep;
 use lalia_node::sync::{Class, Observation};
 use lalia_node::{ChatCommand, ChatRefuse, FeatureDef, LinkClock, WindowReadError};
+use lalia_proto::app::Root;
 use lalia_proto::link::{Keeper, State as LinkState};
 use lalia_proto::sync::pair::{Binding, Demand, Effect, Event as Input, Reason};
 use lalia_proto::sync::{Network, Open};
@@ -661,6 +663,8 @@ pub(super) struct Live<'a> {
     crossed: Vec<[bool; 2]>,
     send_first: bool,
     cancelled_stop: bool,
+    // The next stop that is given up cannot end before this read.
+    reading: Option<app_reader::Hold>,
 }
 
 fn live_event(n: u64) -> EventId {
@@ -707,6 +711,7 @@ pub(super) async fn begin(h: &mut History, first: usize) -> Live<'_> {
         crossed: Vec::new(),
         send_first: false,
         cancelled_stop: false,
+        reading: None,
     };
     live.settle().await;
     live.check();
@@ -873,6 +878,17 @@ impl Live<'_> {
     }
 
     async fn half_stop(&mut self) {
+        // The writer and all tasks of the node can end within one poll here,
+        // when this thread has to wait for a processor.
+        let chat = self.chats[0].a;
+        let root = Root {
+            audience: chat,
+            device: self.device(1),
+            event: live_event(0),
+            hash: lalia_proto::ids::EntryHash([0; 32].into()),
+        };
+        let view = self.node(1).app_view(chat);
+        self.reading = Some(app_reader::Hold::at(&view, root, ReadStep::Open));
         self.reopen(1, Stop::Cancelled(1), None).await;
         assert!(self.cancelled_stop, "no shutdown was dropped in progress");
         self.join().await;
@@ -1702,19 +1718,26 @@ impl Live<'_> {
                 let mut left = polls;
                 let mut finished = false;
                 {
-                    let mut stop = std::pin::pin!(node.shutdown());
+                    // Count only its own steps. Tokio can end the turn of this
+                    // task just before, and then nothing has begun.
+                    let stop = tokio::task::unconstrained(node.shutdown());
+                    let mut stop = std::pin::pin!(stop);
                     poll_fn(|cx| {
                         if left == 0 {
                             return Poll::Ready(());
                         }
                         left -= 1;
-                        stop.as_mut().poll(cx).map(|r| {
+                        let step = stop.as_mut().poll(cx).map(|r| {
                             r.unwrap();
                             finished = true;
-                        })
+                        });
+                        // Give up at once. It may be waiting for the read that
+                        // ends only after this, so nothing would wake it.
+                        if left == 0 { Poll::Ready(()) } else { step }
                     })
                     .await;
                 }
+                drop(self.reading.take());
                 let closed = node.endpoint().is_closed();
                 // From then on it refuses every change, so no peer may
                 // still count on one of its Links.

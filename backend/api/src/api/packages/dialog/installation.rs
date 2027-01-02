@@ -2,6 +2,7 @@
 use super::super::recovery::{DamagedRemoval, Slot};
 use super::{Details, Dialog, Pending, Proposal, Review};
 use crate::api::extensions::drawing::{dated, wire};
+use crate::api::extensions::notice::logged;
 use lalia_highlight_desktop::{Installed, Preparation};
 use lalia_release::package::Package;
 use std::io;
@@ -17,8 +18,8 @@ impl Details {
 pub(super) fn launch(
     image: Installed,
     package: &Package<'_>,
-) -> Result<lalia_highlight_desktop::Running, &'static str> {
-    image.start(package.component)
+) -> io::Result<lalia_highlight_desktop::Running> {
+    logged(image.start(package.component))
 }
 
 impl Proposal {
@@ -287,8 +288,7 @@ impl Check {
         #[cfg(windows)]
         self.current()?;
         let package = self.review.details();
-        let mut worker =
-            launch(image, &package).map_err(|why| ChangeError::Check(io::Error::other(why)))?;
+        let mut worker = launch(image, &package).map_err(ChangeError::Check)?;
         let result = match &package.request {
             r if r.beside => self.current().and_then(|()| {
                 let deadline = Instant::now() + Duration::from_millis(50);

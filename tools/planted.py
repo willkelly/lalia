@@ -72,7 +72,8 @@ MEMORY = 5 << 30
 LIMIT = float(os.environ.get("PLANTED_LIMIT", 25 * 60))
 WHOLE = 110 * 60
 START = time.monotonic()
-ENDINGS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+# Windows has no SIGHUP. Only the judge below runs there.
+ENDINGS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGINT", "SIGHUP") if hasattr(signal, name))
 HISTORY = "commands_loss_and_restart"
 SEED = "145"
 # The limit of the kit itself, in support/worker.rs.
@@ -337,7 +338,9 @@ def is_open(command: str) -> bool:
 def in_batch(command: str, env: str) -> str:
     # A green test shows what it printed only with this.
     end = "" if "--nocapture" in command else " --nocapture"
-    return f"{env} {re.sub(r'HEGEL_SEED=\d+ ?', '', command)}{end}"
+    # Outside the f-string: Python before 3.12, as on a Mac, refuses a backslash there.
+    command = re.sub(r"HEGEL_SEED=\d+ ?", "", command)
+    return f"{env} {command}{end}"
 
 
 class ByHand:

@@ -794,7 +794,7 @@ impl History {
     }
 
     /// The newest own post that this device has and that `wanted` takes.
-    fn newest_post(
+    pub(super) fn newest_post(
         &self,
         i: usize,
         r: Room,

@@ -33,6 +33,9 @@ files = ["experiments/highlights/src/linux.rs", "experiments/highlights/pipe.rs"
          "experiments/highlights/desktop/src/policy.rs",
          "experiments/highlights/desktop/src/space/targets.rs",
          "experiments/highlights/src/macos.rs", # GitHub Mac overflow case only
+         "experiments/highlights/src/memory.rs", # Mac only: the ceiling and its planted faults
+         "experiments/highlights/src/hardened.rs", # Mac only: the signature and its planted faults
+         "experiments/highlights/src/dynamic_code.rs", # Windows only: the policy and its planted faults
          "experiments/highlights/kit/template/guest/tests/wire.rs",
          "experiments/highlights/kit/template/src/lib.rs",
          "experiments/highlights/kit/template/src/tests.rs",
@@ -42,7 +45,7 @@ files = ["experiments/highlights/src/linux.rs", "experiments/highlights/pipe.rs"
          "experiments/highlights/kit/dice/tests.rs",
          "experiments/highlights/kit/calendar/lib.rs",
          "experiments/highlights/kit/calendar/tests.rs"]
-passed = 225
+passed = 228
 skipped = 0
 
 # All of the workspace but the three suites after it. lalia-api turns on test-support.
@@ -74,7 +77,7 @@ skipped = 0
 # The seeds 145, 274 and 1093. Each test of sync_peers has a process of its own.
 [suite.seeds]
 command = "tools/landing-seeds.sh 145 274 1093"
-passed = 366
+passed = 372
 skipped = 0
 
 # Run separately with the Windows GNU target and MinGW. LALIA_WINDOWS_CARGO
@@ -130,7 +133,7 @@ cd app && test -s .dart_tool/package_config.json &&
     flutter test --no-pub --concurrency=4 --reporter expanded --file-reporter json:build/landing-tests.json test
 """
 files = ["app/test/*_test.dart"]
-passed = 1922
+passed = 1923
 skipped = 3
 
 # The opt-in extension bridge adapter is outside Flutter's *_test.dart
@@ -152,7 +155,7 @@ skipped = 4
 [suite.tool]
 command = "for t in tool/desktop-notices-test.py tool/desktop-pack-test.py tool/fetch-test.py tool/public-snapshot-test.py tools/test_landing_tests.py tools/test_clippy_new.py tools/test_planted.py tools/test_structure_gate.py; do python3 -B $t -v || bad=1; done; exit ${bad:-0}"
 files = ["tool/desktop-notices-test.py", "tool/desktop-pack-test.py", "tool/fetch-test.py", "tool/public-snapshot-test.py", "tools/test_landing_tests.py", "tools/test_clippy_new.py", "tools/test_planted.py", "tools/test_structure_gate.py"]
-passed = 77
+passed = 78
 skipped = 2
 
 # LALIA_OLD_PROGRAMS holds one folder per kept version (doc/design/two-versions.md).

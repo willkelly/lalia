@@ -36,6 +36,8 @@ String extensionTitle(ExtensionPage page, Store store) => switch (page) {
 
 const _authors =
     'It can tell which records have the same author and which are yours.';
+// As in backend/api/src/api/extensions/notice.rs.
+const _protection = 'Worker protection';
 const _cleanup =
     'When space runs low, it can permanently delete changes it saved from this device. This removes them for everyone in the channel.';
 
@@ -463,6 +465,8 @@ class ExtensionScreen extends StatelessWidget {
               'Lalia cannot save its record of the protected space for extensions.',
             (true, _) =>
               'Lalia cannot read its record of the protected space for extensions.',
+            (false, _protection) =>
+              'Extensions cannot run safely on this computer.',
             (false, _) =>
               'Windows did not let Lalia set up its protected space for extensions.',
           };
@@ -479,7 +483,8 @@ class ExtensionScreen extends StatelessWidget {
           Text(step),
           if (notice.record && !step.contains('worker-profile'))
             const Text('worker-profile'),
-          if (notice.code case final code?) Text('Windows error $code'),
+          if (notice.code case final code?)
+            Text(step == _protection ? 'Code $code' : 'Windows error $code'),
         ]);
       }
     }

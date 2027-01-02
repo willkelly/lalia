@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 import planted
 
 POLICY = Path("extension_points.rs")
+POINTS = "points.exe" if os.name == "nt" else "points"
 GUEST = Path("friends.wat")
 LIST = Path("reducing-list.wat")
 GUEST_TEST = Path("tests/guest.rs")
@@ -34,6 +35,9 @@ CONSENT = Path("consent.rs")
 DRAWING = Path("extensions/drawing.rs")
 WIRE = Path("extensions/drawing/wire.rs")
 REDUCTION = Path("extensions/drawing/reduction.rs")
+CODE = Path("dynamic_code.rs")
+MEMORY = Path("memory.rs")
+HARDENED = Path("hardened.rs")
 
 # Name, file, unique source fragment, replacement, expected failed assertion.
 PROFILES = [
@@ -432,6 +436,24 @@ INSTALLS = [
      "button.selection))\n        {\n            self.revoke();", "failure erased newer decision"),
 ]
 
+# These three need the system that they lock, so they run there and nowhere else.
+REFUSE = " fn refuse(code: u8) -> ! { std::process::exit(code.into()) }"
+CODES = [
+    ("no-policy", CODE, "!prohibit() || ", "", "policy not in force"),
+    ("thread-opt-out", CODE, "{ Flags: 1 }", "{ Flags: 3 }", "policy not in force"),
+    ("pass-on-success", CODE, "failed\n        &&", "!failed\n        ||", "probe passed without the policy"),
+]
+CEILINGS = [
+    ("no-ceiling", MEMORY, "unsafe { libc::setrlimit(libc::RLIMIT_AS, &bound) } == 0", "true", "ceiling not in force"),
+    ("pass-on-success", MEMORY, "    }\n    false\n}", "    }\n    true\n}", "probe passed without the ceiling"),
+    ("shared-code", MEMORY, "refuse(92)", "refuse(1)", "a failed ceiling needs its own code"),
+]
+SIGNATURES = [
+    ("ordinary-memory", HARDENED, " | libc::MAP_JIT", "", "hardened runtime not in force"),
+    ("pass-on-success", HARDENED, "    }\n    false\n}", "    }\n    true\n}", "probe passed without the signature"),
+    ("unsigned-worker", HARDENED, '&["--options", "runtime"]', "&[]", "hardened runtime not in force"),
+]
+
 
 def artifacts(*args):
     output = subprocess.check_output([
@@ -451,9 +473,29 @@ def run(directory, module, file):
         GUEST: "::tests::guest::phrase_matches_utf8_substrings",
         LIST: "::tests::guest::list_folds_by_target",
     }.get(file, "::")
-    result = subprocess.run([directory / "points", selected], cwd=directory, env=env, text=True,
+    result = subprocess.run([directory / POINTS, selected], cwd=directory, env=env, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    return planted.judged(directory, result.returncode, result.stdout)
+    output = result.stdout.replace("\\", "/") if os.name == "nt" else result.stdout
+    return planted.judged(directory, result.returncode, output)
+
+
+def dynamic_code():
+    rows, libraries = artifacts("--manifest-path", HERE / "Cargo.toml", "--bin", "lalia-highlight-worker")
+    # Two versions of this crate are linked. Take the one of the worker.
+    libraries["windows_sys"], = (
+        Path(file) for row in rows if row["target"]["name"] == "windows_sys"
+        and "Win32_System_SystemServices" in row["features"]
+        for file in row["filenames"] if file.endswith(".rlib"))
+    body = "mod dynamic_code; fn stop(code: i32) -> ! { std::process::exit(code) }" + REFUSE
+    controls = {CODE: ("control", body, {CODE: (HERE / "src" / CODE).read_text()})}
+    exercise(CODES, controls, libraries, ["windows_sys"])
+
+
+def mac():
+    _, libraries = artifacts("--manifest-path", HERE / "Cargo.toml", "--bin", "lalia-highlight-worker")
+    controls = {file: (file.stem + "_control", f"mod {file.stem};" + REFUSE, {file: (HERE / "src" / file).read_text()})
+                for file in (MEMORY, HARDENED)}
+    exercise(CEILINGS + SIGNATURES, controls, libraries, ["libc"])
 
 
 def marks():
@@ -591,7 +633,7 @@ def exercise(faults, controls, libraries, deps, worker=None):
         cfg = ["--cfg", 'feature="highlight-trial"'] if LIBRARY in controls else []
         subprocess.run(["rustc", "--test", "--edition=2024", "-Aunused_variables", "-Adead_code", *cfg,
                         "-L", libraries["hegel"].parent, *externs,
-                        "-o", "points", "lib.rs"], cwd=directory, env=env, check=True)
+                        "-o", POINTS, "lib.rs"], cwd=directory, env=env, check=True)
         def clean():
             for file, (module, _, _) in controls.items():
                 control = run(directory, module, None)
@@ -616,6 +658,10 @@ def exercise(faults, controls, libraries, deps, worker=None):
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":
+        sys.exit(dynamic_code())
+    if sys.platform == "darwin":
+        sys.exit(mac())
     marks()
     session()
     stopping()

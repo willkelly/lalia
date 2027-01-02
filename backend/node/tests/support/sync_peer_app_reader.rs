@@ -44,14 +44,14 @@ fn listen(node: &Arc<Node>, view: &Arc<View>, answer: &mut Reply) -> mpsc::Recei
 
 /// A question that cannot finish until the test lets it. Even Closed
 /// is before the writer is taken again.
-struct Hold<T = Preview> {
+pub(super) struct Hold<T = Preview> {
     release: mpsc::Sender<()>,
     steps: mpsc::Receiver<Step>,
     answer: Reply<T>,
 }
 
 impl Hold {
-    fn at(view: &View, root: Root, at: Step) -> Self {
+    pub(super) fn at(view: &View, root: Root, at: Step) -> Self {
         Self::pause(at, |visit| view.ask_observed(root, visit))
     }
 }

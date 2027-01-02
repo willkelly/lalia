@@ -59,7 +59,7 @@ fn main() {
 }
 
 #[cfg(unix)]
-fn check() -> Result<(), &'static str> {
+fn check() -> Result<(), Box<dyn std::error::Error>> {
     use lalia_highlight_desktop::Installed;
     use std::io::{self, Read, Write};
     use std::time::{Duration, Instant};
@@ -88,7 +88,7 @@ fn check() -> Result<(), &'static str> {
     let mut go = [0];
     io::stdin().read_exact(&mut go).map_err(|_| CHANGED)?;
     if go != *b"!" && go != *b"?" {
-        return Err(CHANGED);
+        return Err(CHANGED.into());
     }
     let component = include_bytes!("../friends.wat");
     let mut worker = if timed {
@@ -119,5 +119,5 @@ fn check() -> Result<(), &'static str> {
         io::stdout().flush().map_err(|_| CHANGED)?;
         io::stdin().read_exact(&mut go).map_err(|_| CHANGED)?;
     }
-    result
+    Ok(result?)
 }

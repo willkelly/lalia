@@ -429,6 +429,24 @@ def mac_entitlements(program, arch):
     return plistlib.loads(data) if data else {}
 
 
+def sign_mac_worker(program):
+    """With the hardened runtime and no entitlements the worker cannot run machine code of its own.
+
+    Not for the rest of the app: without an identity it would refuse our libraries.
+    Nothing may sign the worker again later, because our library knows its exact bytes.
+    """
+    subprocess.run(["codesign", "--force", "--sign", "-", "--options", "runtime", program], check=True)
+
+
+def check_mac_signature(name, shown, entitlements):
+    """`shown` is the text of codesign -dv."""
+    flags = re.search(r"^CodeDirectory .* flags=0x[0-9a-f]+\((.+?)\)", shown, re.MULTILINE)
+    if "Signature=adhoc" not in shown.splitlines() or not flags:
+        refuse(f"{name}: expected an ad hoc signature")
+    if name == WORKER and ("runtime" not in flags[1].split(",") or entitlements):
+        refuse(f"{name}: expected the hardened runtime without entitlements")
+
+
 def check_macos_media(app):
     info = check_macos(app)
     contents = app / "Contents"
@@ -443,8 +461,7 @@ def check_macos_media(app):
         for arch in ("arm64", "x86_64"):
             signed = subprocess.run(["codesign", "-dv", "--arch", arch, path], check=True,
                                     stderr=subprocess.PIPE, text=True)
-            if "Signature=adhoc" not in signed.stderr.splitlines():
-                refuse(f"{path} ({arch}): expected an ad hoc signature")
+            check_mac_signature(path.name, signed.stderr, mac_entitlements(path, arch))
     for arch in ("arm64", "x86_64"):
         entitlements = mac_entitlements(runner, arch)
         if entitlements != {"com.apple.security.device.audio-input": True}:
@@ -540,7 +557,7 @@ def build_worker(cached):
         elif mac:
             subprocess.run(["lipo", "-create", "-output", binary,
                             *(TARGET / t / "release" / WORKER for t in targets)], check=True)
-            subprocess.run(["codesign", "--force", "--sign", "-", binary], check=True)
+            sign_mac_worker(binary)
         expected = digest(binary)
     else:
         expected = pin.read_text("ascii").splitlines()[0]

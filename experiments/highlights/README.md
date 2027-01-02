@@ -311,6 +311,12 @@ those checks alone after fetching dependencies:
 python3 -B experiments/highlights/mutations.py
 ```
 
+On Windows the same command checks three faults in the worker's rule
+against new machine code (`src/dynamic_code.rs`), on Mac three in its memory
+ceiling (`src/memory.rs`) and three in the probe of its signature
+(`src/hardened.rs`). `check.py` runs them there. Each needs the
+system that enforces the rule.
+
 The **Desktop highlight trial** workflow runs Linux on relevant pull
 requests. Manual dispatch includes Windows x64 and both Mac architectures.
 A passing run exercises the examples and failure paths; assessing OS

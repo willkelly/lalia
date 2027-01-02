@@ -22,7 +22,9 @@ type Permit = std::sync::Arc<installed::Reservation>;
 #[path = "installed.rs"]
 mod installed;
 #[cfg(feature = "installed")]
-pub use installed::{Filters, Installed, Owner, Place, Preparation, Running, Startup, cleanup};
+pub use installed::{
+    Filters, Installed, Owner, Place, Preparation, Running, Startup, cleanup, unprotected,
+};
 
 #[cfg(all(windows, feature = "installed"))]
 #[path = "space/mod.rs"]
@@ -49,6 +51,33 @@ fn launch(path: &Path) -> io::Result<(platform::Process, PipeWriter, PipeReader)
     let (receive, output) = io::pipe()?;
     let process = platform::launch(path, input, output)?;
     Ok((process, send, receive))
+}
+
+/// What the worker sends instead of `A` when this computer does not hold
+/// one of its locks: new machine code on Windows, memory or the signature
+/// on Mac. Only our own code has run in it by then.
+#[derive(Debug)]
+struct Refusal(u8);
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the worker refused this computer with code {}", self.0)
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+fn answered(byte: u8) -> io::Error {
+    match byte {
+        91..=93 => io::Error::other(Refusal(byte)),
+        _ => io::ErrorKind::InvalidData.into(),
+    }
+}
+
+/// The worker's code, if it refused this computer.
+pub fn refusal(error: &io::Error) -> Option<u8> {
+    let refusal: &Refusal = error.get_ref()?.downcast_ref()?;
+    Some(refusal.0)
 }
 
 struct Request {
@@ -161,7 +190,7 @@ impl Worker {
                         let mut ack = [0];
                         output.read_exact(&mut ack)?;
                         if ack != *b"A" {
-                            return Err(io::ErrorKind::InvalidData.into());
+                            return Err(answered(ack[0]));
                         }
                         #[cfg(all(unix, feature = "installed", feature = "developer"))]
                         if let Some(startup) = trial.take() {
@@ -199,7 +228,7 @@ impl Worker {
             }
         })?;
         self.connection.as_mut().unwrap().pump.0 = Some(task);
-        if self.exchange(Turn::Start, component.to_vec(), deadline)? != [b'S'] {
+        if self.exchange(Turn::Start, component.to_vec(), deadline)? != *b"S" {
             return Err(io::ErrorKind::InvalidData.into());
         }
         Ok(())

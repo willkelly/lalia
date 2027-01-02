@@ -1,6 +1,6 @@
 //! No worker input is read before these checks. The host independently
 //! checks the token, job, listener and file effects before sending a frame.
-use super::stop;
+use super::{dynamic_code, stop};
 use std::fs::File;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, TcpStream};
@@ -116,6 +116,7 @@ fn denied(result: io::Result<File>) -> bool {
 }
 
 pub fn enter() -> Result<(), Box<dyn std::error::Error>> {
+    dynamic_code::forbid();
     // SAFETY: change error handling only in this process.
     unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX)

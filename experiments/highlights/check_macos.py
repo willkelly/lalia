@@ -127,6 +127,18 @@ def lifetime(root, binary, component, *, abort=False):
         print("Mac lifetime EOF:", "idle after compile" if component else "waiting for input", flush=True)
 
 
+def unprotected(root, binary):
+    """The same worker signed like any other program must send code 93, not A."""
+    worker = shutil.copy(binary, root / "unprotected")
+    subprocess.run(["codesign", "--force", "--sign", "-", worker], check=True)
+    read, write = os.pipe()
+    with os.fdopen(read, "rb"), os.fdopen(write, "wb"):
+        result = subprocess.run([worker, str(read), root, "1"], cwd="/", env={}, pass_fds=(read,),
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    assert (result.returncode, result.stdout, result.stderr) == (93, bytes([93]), b""), result
+    print("Mac worker without the hardened runtime: refused to start", flush=True)
+
+
 def reports():
     found = set()
     for base in (Path.home(), Path("/")):
@@ -148,6 +160,7 @@ def check(binary, example):
             before = reports()
             lifetime(root, binary, b"", abort=True)
         installed(root, binary, example)
+        unprotected(root, binary)
         lifetime(root, binary, b"")
         lifetime(root, binary, Path(__file__).with_name("friends.wat").read_bytes())
         if github:

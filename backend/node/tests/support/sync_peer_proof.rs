@@ -311,6 +311,9 @@ impl History {
     async fn rollback(&mut self, e: Edge, t: &mut Trace, totals: &mut Seen) {
         let (writer, reader) = (self.peers[e.writer].seed, self.peers[e.reader].seed);
         let mut reads = e.traffic(self).lock().unwrap().reads.subscribe();
+        // The reader can still be fetching a file of another chat. Noting its
+        // progress commits too, and would use up the failure.
+        let files = self.peers[e.reader].node.hold_file_driver().await;
         self.peers[e.reader].fail(0, 1);
         let start = self.peers[e.writer].reader(id(reader), e.room).unwrap();
         self.post(e.writer, e.room, totals).await;
@@ -341,6 +344,7 @@ impl History {
         t.observed("N", "handoff", "awaiting", "rollback", "awaiting");
         // Nothing else is due to commit here. A new contact tries again.
         self.disconnect(t).await;
+        drop(files);
     }
 
     async fn large(&mut self, e: Edge, sizes: [usize; 3], totals: &mut Seen) {

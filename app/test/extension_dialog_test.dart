@@ -140,6 +140,44 @@ void main() {
     );
   });
 
+  testWidgets('a worker that refuses blames the computer with its code', (
+    tester,
+  ) async {
+    final store = await pumpApp(tester, size: const Size(900, 800));
+    const sentence = 'Extensions cannot run safely on this computer.';
+    store.dispatch(const OpenExtension());
+    for (final code in [91, 92, 93]) {
+      for (final installed in [false, true]) {
+        final request = _dialog(store).request;
+        store.dispatch(
+          installed
+              ? ExtensionInspected(request, const InstalledExtension(_copy))
+              : ExtensionDecision(request, .unavailable),
+        );
+        store.dispatch(
+          ExtensionNoticeReceived(
+            _dialog(store).request,
+            ExtensionNoticeDto(
+              step: 'Worker protection',
+              code: code,
+              record: false,
+              cleanup: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(sentence), findsOneWidget);
+        expect(find.textContaining('unexpectedly'), findsNothing);
+        expect(find.text('Code $code'), findsNothing);
+        await _press(tester, 'Details');
+        expect(find.text('Code $code'), findsOneWidget);
+        expect(find.textContaining('Windows'), findsNothing);
+        store.dispatch(ExtensionDecision(_dialog(store).request, .close));
+        store.dispatch(const OpenExtension());
+      }
+    }
+  });
+
   testWidgets('a failed removal never promises Windows cleanup', (
     tester,
   ) async {

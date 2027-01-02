@@ -1,7 +1,13 @@
 //! Install Seatbelt after dyld has loaded the trusted worker and before
 //! reading the component. Only the already open pipes are needed.
+#[cfg(any(test, feature = "installed"))]
+#[path = "hardened.rs"]
+mod hardened;
+#[path = "memory.rs"]
+mod memory;
 #[path = "probes.rs"]
 mod probes;
+use super::refuse;
 use std::ffi::{CString, c_char, c_int};
 use std::io::{self, Read};
 use std::os::fd::FromRawFd;
@@ -160,6 +166,10 @@ pub fn enter() -> Result<(), Box<dyn std::error::Error>> {
         if libc::setrlimit(libc::RLIMIT_CORE, &no_core) != 0 {
             return Err(io::Error::last_os_error().into());
         }
+        memory::enforce();
+        // Cargo signs the developer worker without the hardened runtime.
+        #[cfg(feature = "installed")]
+        hardened::require();
         if sandbox_init(profile.as_ptr(), 0, &mut error) != 0 {
             if !error.is_null() {
                 sandbox_free_error(error);

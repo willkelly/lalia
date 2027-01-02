@@ -10,6 +10,7 @@ use crate::api::extension_window::{
 };
 use crate::api::extensions::drawing::reduction::{self, Indices};
 use crate::api::extensions::drawing::{Preview, Request, Tree, dated, wire};
+use crate::api::extensions::notice::failed_start;
 use crate::api::runtime;
 use lalia_highlight_desktop::{Owner as WorkerOwner, Place, Preparation, Running, Startup};
 use lalia_node::sync::app_reader::ReadLane;
@@ -938,7 +939,8 @@ impl Runner {
                 return Err(Reason::Unavailable);
             }
         }
-        let worker = super::installation::launch(image, &package).map_err(|_| Reason::Crashed)?;
+        let worker =
+            super::installation::launch(image, &package).map_err(|why| failed_start(&why))?;
         drop(turn);
         if self.check_start().is_err()
             || !self

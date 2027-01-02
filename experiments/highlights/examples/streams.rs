@@ -4,7 +4,7 @@ fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() -> std::io::Result<()> {
-    use lalia_highlight_desktop::{Installed, Worker};
+    use lalia_highlight_desktop::{Installed, Worker, refusal};
     use std::env;
     use std::fs::read_link;
     use std::io::{self, Read, Write};
@@ -24,6 +24,9 @@ fn main() -> std::io::Result<()> {
             }
             "refused" => return io::stdout().write_all(b"S"),
             "failed" => return Ok(()),
+            "refused91" => return io::stdout().write_all(&[91]),
+            "refused92" => return io::stdout().write_all(&[92]),
+            "refused93" => return io::stdout().write_all(&[93]),
             _ => {}
         }
     }
@@ -43,12 +46,23 @@ fn main() -> std::io::Result<()> {
                 .err()
                 .expect("unexpected start");
             assert_eq!(error.kind(), why, "{name}");
+            assert_eq!(refusal(&error), None, "{name}");
+        }
+        for code in 91..=93 {
+            let path = exe.with_file_name(format!("refused{code}"));
+            let error = Worker::start(&path, b"not sent")
+                .err()
+                .expect("unexpected start");
+            assert_eq!(refusal(&error), Some(code));
         }
         // The blocked read above used the whole startup budget. Starting
         // a previously prepared image must not give it a new five seconds.
         assert_eq!(
-            prepared.start(include_bytes!("../friends.wat")).err(),
-            Some("The worker startup deadline expired.")
+            prepared
+                .start(include_bytes!("../friends.wat"))
+                .err()
+                .map(|why| why.to_string()),
+            Some("The worker startup deadline expired.".into())
         );
         let mut worker = Worker::start(&exe, b"C")?;
         let deadline = Instant::now() + Duration::from_secs(5);

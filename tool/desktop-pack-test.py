@@ -799,6 +799,20 @@ class Archive(unittest.TestCase):
                     with self.assertRaisesRegex(SystemExit, "vcruntime140.dll"):
                         packing.check_worker(app, "windows", packing.digest(worker))
 
+    def test_the_mac_worker_alone_needs_the_hardened_runtime(self):
+        def shown(flags, signature="Signature=adhoc"):
+            return f"CodeDirectory v=20500 size=26514 flags={flags} hashes=822+2 location=embedded\n{signature}\n"
+        check, hardened = packing.check_mac_signature, shown("0x10002(adhoc,runtime)")
+        check(packing.WORKER, hardened, {})
+        check("Lalia", shown("0x2(adhoc)"), {"com.apple.security.device.audio-input": True})
+        for text, rights in [(shown("0x2(adhoc)"), {}), (shown("0x20002(adhoc,linker-signed)"), {}),
+                             (hardened, {"com.apple.security.cs.allow-jit": True})]:
+            with self.subTest(text=text, rights=rights), self.assertRaisesRegex(SystemExit, "hardened runtime"):
+                check(packing.WORKER, text, rights)
+        for name in (packing.WORKER, "Lalia"):
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, "ad hoc"):
+                check(name, shown("0x10000(runtime)", "Authority=Someone"), {})
+
     def test_worker_moves_only_with_the_matching_build(self):
         for system, name in [("linux", "lalia-highlight-worker"), ("windows", "lalia-highlight-worker.exe"),
                              ("macos", "Contents/Helpers/lalia-highlight-worker")]:

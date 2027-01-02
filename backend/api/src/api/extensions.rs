@@ -25,6 +25,11 @@ use std::sync::Arc;
     all(test, feature = "highlight-trial")
 ))]
 pub(in crate::api) mod drawing;
+#[cfg(any(
+    feature = "installed-extensions",
+    all(test, feature = "highlight-trial")
+))]
+pub(in crate::api) mod notice;
 #[cfg(feature = "installed-extensions")]
 mod session;
 #[cfg(feature = "installed-extensions")]

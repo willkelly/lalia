@@ -1,6 +1,7 @@
 """Run the same local trial on Linux, Windows and macOS after cargo fetch."""
 from collections import Counter
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import clippy_new
+sys.path.insert(0, str(ROOT / "tool"))
+packing = importlib.import_module("desktop-pack")
 
 
 def check_clippy():
@@ -50,8 +53,10 @@ def check_clippy():
 def installed_build(worker, target):
     """Pin the optimized helper in the optimized stand-in, as for shipping."""
     build = ["cargo", "build", *worker, "--release"]
-    subprocess.run([*build, "--bin", "lalia-highlight-worker"], cwd=ROOT, check=True)
+    subprocess.run([*build, "--bin", "lalia-highlight-worker", "--features", "installed"], cwd=ROOT, check=True)
     binary = target / "release/lalia-highlight-worker"
+    if sys.platform == "darwin":
+        packing.sign_mac_worker(binary)
     with binary.open("rb") as stream:
         pin = hashlib.file_digest(stream, "sha256").hexdigest()
     print(f"{sys.platform} release worker: {binary.stat().st_size} bytes, SHA-256 {pin}", flush=True)
@@ -96,6 +101,10 @@ def main():
     if sys.platform in ("linux", "darwin"):
         subprocess.run(["cargo", "test", *worker, "-p", "lalia-highlight-desktop",
                         "--features", "installed", "--lib"], cwd=root, check=True)
+    if sys.platform in ("win32", "darwin"):
+        # Linux plants its faults at the end, with the worker and the kit.
+        subprocess.run([sys.executable, "-B", manifest.with_name("mutations.py")],
+                       cwd=root, env=dict(os.environ, PYTHONUTF8="1"), check=True)
     metadata = subprocess.check_output(
         ["cargo", "metadata", "--format-version=1", "--no-deps", *worker], cwd=root)
     target = Path(json.loads(metadata)["target_directory"])
@@ -144,7 +153,7 @@ def main():
             probe = shutil.copy(target / "debug/examples/capacity", folder)
             subprocess.run([probe], cwd=root, env={}, check=True)
             streams = shutil.copy(target / "debug/examples/streams", folder)
-            for name in ("early", "refused", "failed"):
+            for name in ("early", "refused", "failed", "refused91", "refused92", "refused93"):
                 shutil.copy(streams, Path(folder) / name)
             streams = subprocess.run([streams, "check"], cwd=root,
                                      env={"LALIA_STREAM_TEST": "parent only"}, capture_output=True)

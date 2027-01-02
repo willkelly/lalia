@@ -108,6 +108,16 @@ fn stop(code: i32) -> ! {
     sandbox::stop(code)
 }
 
+/// This computer does not hold a lock. The host reads the code where it
+/// expects `A`, so it need not guess from the way a process ended.
+#[cfg(any(windows, target_os = "macos"))]
+fn refuse(code: u8) -> ! {
+    let mut output = io::stdout();
+    // Nobody may be listening. The exit code says the same.
+    let _ = output.write_all(&[code]).and_then(|()| output.flush());
+    stop(code.into())
+}
+
 fn silent_panics() {
     std::panic::set_hook(Box::new(|_| stop(82)));
 }

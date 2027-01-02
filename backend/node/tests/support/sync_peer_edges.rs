@@ -890,3 +890,66 @@ pub(super) struct Outage {
     /// End with a restart: true just after the timer is due, else before.
     pub(super) stop: Option<bool>,
 }
+
+fn reader(run: &[usize]) -> Goal<'_> {
+    Goal {
+        run,
+        leaves: &[1],
+        all: false,
+    }
+}
+
+/// The reader has a saved draft, and a fault has stopped one of its jobs.
+async fn stopped_job(dir: &std::path::Path) -> History {
+    let mut h = History::new(dir, [3_600_000; 2], false).await;
+    h.connect().await;
+    h.drain(0).await;
+    // The first post brings a key, which the reader takes in a job.
+    let text = "one".to_owned();
+    h.post_text(0, Channel, text, &mut Seen::default()).await;
+    assert!(h.run_out(reader(&[])).await);
+    let p = &h.peers[1];
+    p.save_draft(Channel.a(), "two".into()).await.unwrap();
+    h.files_done().await;
+    h.peers[1].fail(0, 1);
+    h.work(1).await;
+    let stalled = h.peers[1].node.stalled_work();
+    assert!(
+        stalled.keys().any(|item| matches!(item, WorkItem::Job(_))),
+        "{stalled:?}"
+    );
+    h.quiet().await;
+    h
+}
+
+/// Programs that use a node have only this signal for its jobs. It must not
+/// wake them for a saving that changes nothing there.
+#[test]
+fn progress_tells_when_a_saved_draft_lets_a_job_go_on() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = stopped_job(dir.path()).await;
+            let node = h.peers[1].node.clone();
+            let save = || node.save_drafts::<ChatFeature>(Channel.a(), Vec::new());
+            let progress = node.watch_progress().unwrap();
+            save().await.unwrap();
+            assert!(node.stalled_work().is_empty());
+            assert!(progress.has_changed().unwrap(), "the job goes on silently");
+            assert!(h.run_out(reader(&[1])).await);
+            h.quiet().await;
+            let p = &h.peers[1];
+            p.save_draft(Channel.a(), "three".into()).await.unwrap();
+            h.quiet().await;
+            let progress = node.watch_progress().unwrap();
+            let commits = h.peers[1].commits();
+            save().await.unwrap();
+            assert!(h.peers[1].commits() > commits, "nothing was saved");
+            assert!(!progress.has_changed().unwrap(), "nothing had stopped");
+            drop(node);
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}

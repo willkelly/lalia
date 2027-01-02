@@ -903,6 +903,13 @@ pub fn check(
             let let_go = asked.let_go.contains(&file.blob_hash);
             let unproven =
                 let_go && row.is_some_and(|r| r.bytes == Bytes::Gone && missing_checks(peer, r));
+            // Whoever has saved a copy needs no other. So an older table can
+            // name again what this device had let go since, and fetch nothing.
+            // That explains no loss once the bytes were here again.
+            let copied = let_go
+                && !asked.back.borrow().contains(&file.blob_hash)
+                && row
+                    .is_some_and(|r| r.bytes == Bytes::Gone && matches!(r.save, Save::Done { .. }));
             // A message that is sent again brings only its own files.
             let by_edit = (item.clone(), file.blob_hash);
             if asked.sent.contains(item) && !asked.brought_later.contains(&by_edit) {
@@ -916,6 +923,7 @@ pub fn check(
                 assert!(
                     stopped
                         || wanted
+                        || copied
                         || moved
                         || unproven
                         || matches!(bytes, Some(Bytes::Here | Bytes::Barred)),
@@ -940,10 +948,9 @@ pub fn check(
             // here for any use, it is not wanted: see above.
             if comes_back && ready(item.0) && reads(item.0) {
                 let bytes = row.map(|row| row.bytes);
-                // Whoever has saved a copy needs no other after a loss.
                 let lost = on_disk(file.blob_hash).lost;
                 let moved = asked.moved.contains(&file.blob_hash);
-                let copied = bytes == Some(Bytes::Gone) && (lost || moved);
+                let copied = copied || bytes == Some(Bytes::Gone) && (lost || moved);
                 let local = again && bytes == Some(Bytes::Local);
                 assert!(
                     copied
@@ -1036,6 +1043,80 @@ fn the_last_copy_waits_for_its_message_across_a_restart() {
             assert_eq!(back.file.hash, file.hash);
             assert_eq!(back.bytes, Bytes::Here);
             assert!(back.stored);
+            h.disconnect(&mut t).await;
+            for p in &h.peers {
+                live::close(p).await;
+            }
+        });
+    });
+}
+
+/// HEGEL_SEED=838443315495 LALIA_BATCH=0. The person saved a file of their
+/// own message, then deleted the message, and the bytes went. An older table
+/// names the file again until the deletion is back. The saved copy is enough.
+#[test]
+fn a_deleted_own_file_returns_as_the_saved_copy() {
+    evidence::fixed(|| {
+        worker::run(async {
+            let dir = tempfile::tempdir().unwrap();
+            let mut h = History::new(dir.path(), [3_600_000; 2], false).await;
+            let mut t = Trace::default();
+            let mut totals = Seen::default();
+            h.features.keeps = Pick(0);
+            h.connect().await;
+            h.post_file(0, Channel, &mut totals).await;
+            h.drain(0).await;
+            let target = h.newest_post(0, Channel, |_| true).unwrap();
+            let key = h.peers[0].node.file_table().unwrap()[0].key.clone();
+            let folder = h.folder(h.peers[0].seed).to_str().unwrap().to_owned();
+            h.want_file(0, key.clone(), Some(folder)).await;
+            h.files_rest().await;
+            saved_original(&h.peers[0]);
+            h.check(false);
+            h.restore(restore::Step::Copy(0), &mut t, &mut totals).await;
+
+            let event = h.next_event();
+            let id = (Channel.a(), h.peers[0].message(event));
+            let delete = features::delete(id, target);
+            let ask = features::Ask::Again(&delete, false);
+            let sent = h.send(0, Channel, Some(event), ask, &mut totals).await;
+            assert!(sent.is_some());
+            h.drain(0).await;
+            h.files_rest().await;
+            let n = &h.peers[0].node;
+            assert!(n.file_table().unwrap().is_empty());
+            assert!(n.files_in_store().await.unwrap().is_empty());
+
+            h.disconnect(&mut t).await;
+            h.restore(restore::Step::PutBack(0), &mut t, &mut totals)
+                .await;
+            h.files_rest().await;
+            let rows = h.peers[0].node.files(&[Channel.a()]);
+            let [(row, FileState::Saved(_))] = &rows[..] else {
+                panic!("{rows:?}");
+            };
+            assert_eq!((&row.key, row.bytes), (&key, Bytes::Gone));
+            saved_original(&h.peers[0]);
+            h.check(false);
+
+            // The same content is sent again. An older table that comes back
+            // while it is here must not lose it, and nothing excuses that.
+            h.post_file(0, Channel, &mut totals).await;
+            h.files_rest().await;
+            h.restore(restore::Step::Copy(0), &mut t, &mut totals).await;
+            h.restore(restore::Step::PutBack(0), &mut t, &mut totals)
+                .await;
+            h.files_rest().await;
+            h.check(false);
+
+            h.connect().await;
+            h.drain(0).await;
+            h.files_rest().await;
+            let rows = h.peers[0].node.file_table().unwrap();
+            let [row] = &rows[..] else { panic!("{rows:?}") };
+            assert_ne!(row.key, key);
+            assert_eq!(row.bytes, Bytes::Here);
+            h.check(false);
             h.disconnect(&mut t).await;
             for p in &h.peers {
                 live::close(p).await;
@@ -1554,6 +1635,9 @@ impl History {
         due.retain(|(item, hash)| *hash != empty || asked.sent_later.contains(item));
         asked.due = due;
         asked.back.take();
+        // What a row still had here just before, the older table did not let
+        // go. So an earlier return excuses no loss of it any more.
+        asked.let_go.retain(|hash| !held.used.contains(hash));
         let stored = held.stored.keys().copied();
         let stored: BTreeSet<_> = stored.filter(|hash| !known.contains(hash)).collect();
         asked.unused.extend(stored.difference(&held.used));

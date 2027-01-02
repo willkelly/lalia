@@ -310,7 +310,12 @@ impl State {
             self.wake_network();
         }
         let pairs = self.retry_pairs(Reason::Local);
-        work || offers || pairs || writers
+        let released = work || offers || pairs || writers;
+        // Not every commit that leads here announces itself.
+        if released {
+            self.progress.send_replace(());
+        }
+        released
     }
 
     /// Signed entries that a read found different from the view. True if they

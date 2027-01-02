@@ -118,7 +118,10 @@ fn capacity(space: &Space) -> io::Result<()> {
         let mut starts = Vec::new();
         for _ in 0..16 {
             let mut place = Filters::reserve(1).map_err(io::Error::other)?;
-            starts.push(scope.spawn(move || place.prepare()?.in_space(space).start(SAMPLE)));
+            starts.push(scope.spawn(move || {
+                let image = place.prepare().map_err(std::io::Error::other)?;
+                image.in_space(space).start(SAMPLE)
+            }));
         }
         starts
             .into_iter()

@@ -17,7 +17,7 @@ use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Instant;
@@ -383,10 +383,10 @@ impl Installed {
         self,
         component: &[u8],
         report: impl FnOnce([Option<u128>; 3]),
-    ) -> Result<Running, &'static str> {
+    ) -> io::Result<Running> {
         // Only prepare() guarantees a fresh signal for this single start.
         if !matches!(*self.reservation, Reservation::Check) {
-            return Err("Timing requires an installation check.");
+            return Err(io::Error::other("Timing requires an installation check."));
         }
         let signal = self.startup.0.clone();
         let spawn = Instant::now();
@@ -401,23 +401,34 @@ impl Installed {
         running
     }
 
-    pub fn start(self, component: &[u8]) -> Result<Running, &'static str> {
+    /// A refused computer is an error that [`super::refusal`] knows.
+    pub fn start(self, component: &[u8]) -> io::Result<Running> {
         if Instant::now() >= self.deadline {
-            return Err(Preparation::Late.message());
+            return Err(io::Error::other(Preparation::Late.message()));
         }
         #[cfg(target_os = "macos")]
-        if self.path.canonicalize().map_err(|_| CHANGED)? != self.path {
-            return Err(CHANGED);
+        if self
+            .path
+            .canonicalize()
+            .map_err(|_| io::Error::other(CHANGED))?
+            != self.path
+        {
+            return Err(io::Error::other(CHANGED));
         }
         #[cfg(unix)]
         {
-            let now = self.path.symlink_metadata().map_err(|_| CHANGED)?;
+            let now = self
+                .path
+                .symlink_metadata()
+                .map_err(|_| io::Error::other(CHANGED))?;
             if identity(&now) != identity(&self.before) {
-                return Err(CHANGED);
+                return Err(io::Error::other(CHANGED));
             }
         }
         let mut worker = Worker::empty();
-        self.startup.check().map_err(|_| "Start cancelled.")?;
+        self.startup
+            .check()
+            .map_err(|_| io::Error::other("Start cancelled."))?;
         worker.startup = Some(self.startup.clone());
         // Linux launches only the sealed image. On Mac the application
         // bundle is trusted; require the same fixed, link-free path.
@@ -425,25 +436,64 @@ impl Installed {
         let path = &descriptor(&self.image);
         #[cfg(any(windows, target_os = "macos"))]
         let path = &self.path;
-        if worker
-            .connect(
-                path,
-                component,
-                self.deadline,
-                Some(self.reservation.clone()),
-                #[cfg(windows)]
-                Some(&self),
-            )
-            .is_err()
-        {
+        let result = worker.connect(
+            path,
+            component,
+            self.deadline,
+            Some(self.reservation.clone()),
+            #[cfg(windows)]
+            Some(&self),
+        );
+        remember(&result);
+        if let Err(error) = result {
             worker.stop();
-            return Err(if worker.failure.is_some() {
-                "The worker could not start and still needs cleanup."
+            return Err(if super::refusal(&error).is_some() {
+                error
+            } else if worker.failure.is_some() {
+                io::Error::other("The worker could not start and still needs cleanup.")
             } else {
-                "The confined worker could not start."
+                io::Error::other("The confined worker could not start.")
             });
         }
         Ok(Running(worker))
+    }
+}
+
+static REFUSED: AtomicU8 = AtomicU8::new(0);
+
+/// Why workers refuse this computer, until one starts here after all. It
+/// concerns every extension and profile alike.
+pub fn unprotected() -> Option<u8> {
+    Some(REFUSED.load(Ordering::Acquire)).filter(|&code| code != 0)
+}
+
+/// Another failure says nothing about the locks.
+fn remember(result: &io::Result<()>) {
+    let code = match result {
+        Ok(()) => Some(0),
+        Err(error) => super::refusal(error),
+    };
+    if let Some(code) = code {
+        REFUSED.store(code, Ordering::Release);
+    }
+}
+
+#[test]
+fn a_refusal_stays_known_until_a_worker_starts() {
+    for code in 91..=93 {
+        remember(&Err(super::answered(code)));
+        assert_eq!(unprotected(), Some(code));
+        for other in [
+            super::answered(90),
+            super::answered(94),
+            super::answered(b'S'),
+            io::ErrorKind::TimedOut.into(),
+        ] {
+            remember(&Err(other));
+            assert_eq!(unprotected(), Some(code));
+        }
+        remember(&Ok(()));
+        assert_eq!(unprotected(), None);
     }
 }
 

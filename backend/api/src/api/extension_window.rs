@@ -683,9 +683,9 @@ pub fn extension_notice(
     session_id: u64,
     panel: u64,
 ) -> Result<Option<ExtensionNoticeDto>, ExtensionFailureDto> {
-    #[cfg(all(windows, feature = "installed-extensions"))]
+    #[cfg(feature = "installed-extensions")]
     return host::notice(session_id, panel);
-    #[cfg(not(all(windows, feature = "installed-extensions")))]
+    #[cfg(not(feature = "installed-extensions"))]
     {
         let _ = (session_id, panel);
         Ok(None)

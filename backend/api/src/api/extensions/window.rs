@@ -63,25 +63,29 @@ fn handle(session: u64, number: u64) -> Panel {
     }
 }
 
-#[cfg(windows)]
 pub(in crate::api) fn notice(
     session: u64,
     number: u64,
 ) -> Result<Option<super::super::extension_window::ExtensionNoticeDto>, Failure> {
     let panel = handle(session, number);
-    let home = panel.home().map_err(|_| Failure::Changed)?;
-    let (problem, cleanup) = home.notice();
+    #[cfg(windows)]
+    let found = {
+        let home = panel.home().map_err(|_| Failure::Changed)?;
+        let (problem, cleanup) = home.notice();
+        (problem.is_some() || cleanup).then(|| super::super::extension_window::ExtensionNoticeDto {
+            step: problem.map(|p| p.step.to_owned()),
+            code: problem.and_then(|p| p.code),
+            record: problem.is_some_and(|p| p.record),
+            cleanup,
+        })
+    };
+    #[cfg(not(windows))]
+    let found = None;
     panel.with(|_, _| Ok(())).map_err(|_| Failure::Changed)?;
-    Ok(
-        (problem.is_some() || cleanup).then(|| {
-            super::super::extension_window::ExtensionNoticeDto {
-                step: problem.map(|p| p.step.to_owned()),
-                code: problem.and_then(|p| p.code),
-                record: problem.is_some_and(|p| p.record),
-                cleanup,
-            }
-        }),
-    )
+    Ok(super::notice::with_refusal(
+        found,
+        lalia_highlight_desktop::unprotected(),
+    ))
 }
 
 pub(in crate::api) fn close(session: u64, number: u64) {
