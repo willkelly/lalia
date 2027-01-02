@@ -23,7 +23,7 @@ ed25519-dalek = { version = "3", features = ["zeroize"] }
 encoding_rs = { version = "=0.8.44", default-features = false }
 flate2 = "1"
 hex = "0.4"
-iroh = { version = "1", default-features = false, features = ["tls-ring", "unstable-net-report"] }
+iroh = { version = "1", default-features = false, features = ["tls-ring-ml-kem", "unstable-net-report"] }
 # Only the free room of a disk; the locks are off.
 fs4 = { version = "=1.1.0", default-features = false }
 iroh-io = "0.6"
@@ -39,6 +39,8 @@ lalia-screen = { path = "../screen" }
 lalia-voice = { path = "../voice" }
 minicbor = { version = "2.3", features = ["alloc"] }
 n0-future = "0.3"
+# Only to read which key exchange a connection agreed on.
+noq-proto = { version = "1.7", default-features = false, features = ["rustls-ring"] }
 # Tells what changes in a shared folder. Only the ways of the systems: its polling is not used.
 notify = { version = "=8.2.2", default-features = false, features = ["macos_fsevent"] }
 # As iroh has it, with the TLS of iroh.
@@ -55,14 +57,14 @@ zeroize = "1"
 
 [dev-dependencies]
 hegeltest = "0.54.5"
-iroh = { version = "1", default-features = false, features = ["tls-ring", "unstable-custom-transports"] }
+# No TLS feature here: the tests get the key exchange that the product has.
+iroh = { version = "1", default-features = false, features = ["unstable-custom-transports"] }
 iroh-base = "1.7"
 lalia-test-fixtures = { path = "../test-fixtures" }
 lalia-node = { path = ".", default-features = false, features = ["convert", "test-support"] }
 lalia-screen = { path = "../screen", features = ["test-support"] }
 n0-watcher = "1"
 netwatch = "0.20.3"
-noq-proto = { version = "1.7", default-features = false, features = ["rustls-ring"] }
 noq-udp = "1.7"
 rusqlite = { version = "=0.44.0", default-features = false }
 

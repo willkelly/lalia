@@ -537,6 +537,22 @@ def find_dep_line_in_toml(manifest_path: Path, dep_name: str, rename: Optional[s
 # (a) Dependency table check
 # =============================================================================
 
+# Every program that we ship opens its connections through one of these two.
+# No test sees one of them lose the flag, because cargo joins features: the node
+# has it from the forwarder too, and the forwarder's tests from the node. But the
+# forwarder is built alone.
+HYBRID_KEY_EXCHANGE = ("lalia-node", "lalia-forward")
+
+
+def lacks_hybrid_key_exchange(dependencies: Sequence[dict]) -> bool:
+    """No normal dependency on iroh, for every system and never optional, names the feature that brings X25519MLKEM768."""
+    return not any(
+        dep["name"] == "iroh" and dep.get("kind") is None and dep.get("target") is None and not dep.get("optional")
+        and "tls-ring-ml-kem" in dep.get("features", [])
+        for dep in dependencies
+    )
+
+
 def check_a_dependencies(ws_root: Path, crates: Sequence[CrateInfo]) -> Tuple[bool, List[str]]:
     lines: List[str] = ["=== (a) Dependency table (`structure-gate.md` §1) ==="]
     ws_names = {c.name for c in crates}
@@ -548,6 +564,11 @@ def check_a_dependencies(ws_root: Path, crates: Sequence[CrateInfo]) -> Tuple[bo
             grants = [p for p in cr.src_dir.rglob("*.rs") for _ in re.finditer(r"\bCommandSource\s*::\s*Granted\b", p.read_text())]
             if grants != [cr.src_dir / "sync/app_writer.rs"]:
                 failures.append(f"  FAIL: only the App writer may grant a command: {grants}")
+        if cr.name in HYBRID_KEY_EXCHANGE and lacks_hybrid_key_exchange(cr.dependencies):
+            failures.append(
+                f"  FAIL {rel_path(ws_root, cr.manifest_path)}:1: `{cr.name}` must name iroh's "
+                "`tls-ring-ml-kem` outside its test dependencies"
+            )
         allowed_int = ALLOWED_INTERNAL_DEPS.get(cr.name)
         forbidden_ext = FORBIDDEN_EXTERNAL_DEPS.get(cr.name, ())
         only_ext = ONLY_EXTERNAL_DEPS.get(cr.name)

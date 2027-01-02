@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from structure_gate import CrateInfo, check_d_test_hooks, check_j_hints, lex_rust, snapshot_problems
+from structure_gate import (CrateInfo, check_d_test_hooks, check_j_hints, lacks_hybrid_key_exchange, lex_rust,
+                            snapshot_problems)
 
 
 class Snapshots(unittest.TestCase):
@@ -21,6 +22,19 @@ class Snapshots(unittest.TestCase):
                 f"  FAIL missing snapshot: {support}",
                 f"  FAIL unexpected snapshot: {retired}",
             ])
+
+
+class KeyExchange(unittest.TestCase):
+    def test_the_hybrid_must_come_from_a_normal_dependency(self):
+        def iroh(kind, *features):
+            return {"name": "iroh", "kind": kind, "features": list(features)}
+
+        self.assertFalse(lacks_hybrid_key_exchange([iroh(None, "tls-ring-ml-kem", "unstable-net-report")]))
+        self.assertTrue(lacks_hybrid_key_exchange([iroh(None, "tls-ring"), iroh("dev", "tls-ring-ml-kem")]))
+        for part in ({"target": "cfg(target_os = \"linux\")"}, {"optional": True}):
+            with self.subTest(part=part):
+                self.assertTrue(lacks_hybrid_key_exchange([iroh(None, "tls-ring-ml-kem") | part]))
+        self.assertTrue(lacks_hybrid_key_exchange([{"name": "tokio", "kind": None, "features": ["tls-ring-ml-kem"]}]))
 
 
 class Hints(unittest.TestCase):

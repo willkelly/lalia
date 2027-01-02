@@ -1,6 +1,7 @@
 //! The authenticated connection is held by its task. Policy keeps only
 //! a weak handle so it can close the transport immediately on revocation.
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
@@ -17,6 +18,8 @@ use lalia_proto::link::Handle;
 use lalia_proto::note::Kind;
 use lalia_proto::sync::pair::Reason;
 use n0_future::{Stream, StreamExt};
+use noq_proto::crypto::rustls::HandshakeData;
+use noq_proto::rustls::NamedGroup;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::DeviceId;
@@ -230,7 +233,9 @@ impl Transport for Endpoint {
         Box::pin(async move {
             let remote = EndpointId::from_bytes(handle.peer.as_bytes())?;
             let addr = EndpointAddr::from_parts(remote, addrs);
-            let socket: Arc<dyn Socket> = Arc::new(self.connect(addr, ALPN).await?);
+            let conn = self.connect(addr, ALPN).await?;
+            note_key_exchange(&conn);
+            let socket: Arc<dyn Socket> = Arc::new(conn);
             Ok(socket)
         })
     }
@@ -255,6 +260,29 @@ impl Transport for Endpoint {
                 .await?;
             Ok(())
         })
+    }
+}
+
+/// The key exchange that a connection agreed on.
+pub fn key_exchange(conn: &Connection) -> Option<NamedGroup> {
+    let data = conn.handshake_data()?.downcast::<HandshakeData>().ok()?;
+    data.negotiated_key_exchange_group
+}
+
+/// A line in the log that a person can send, once per run for each group:
+/// 4588 is the hybrid X25519MLKEM768, 24 is secp384r1, which apps before
+/// 0.0.5 agree on. This runs before the peer is known to be a member, so
+/// whoever dials must not be able to add lines without end.
+fn note_key_exchange(conn: &Connection) {
+    static WRITTEN: AtomicU8 = AtomicU8::new(0);
+    let key_exchange = key_exchange(conn).map_or(0, u16::from);
+    // The hybrid, the three groups of ring, and one bit for all others.
+    let known = [0x11ec, 24, 29, 23]
+        .iter()
+        .position(|&group| group == key_exchange);
+    let bit = 1 << known.unwrap_or(4);
+    if WRITTEN.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+        tracing::warn!(key_exchange);
     }
 }
 
@@ -481,6 +509,7 @@ pub(crate) fn router(endpoint: Endpoint, node: &Weak<Node>, files: impl Protocol
 impl ProtocolHandler for Handler {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
         crate::tasks::assert_network();
+        note_key_exchange(&conn);
         if let Some(node) = self.0.upgrade() {
             let tasks = node.tasks.clone();
             tasks.spawn(async move { accept_link(&node, Arc::new(conn)) });

@@ -9,7 +9,8 @@ description = "Blind forwarding of group calls"
 [dependencies]
 anyhow = "1"
 bytes = "1"
-iroh = { version = "1", default-features = false, features = ["tls-ring"] }
+# With the hybrid key exchange: this program is also built alone.
+iroh = { version = "1", default-features = false, features = ["tls-ring-ml-kem"] }
 lalia-proto = { path = "../proto" }
 lalia-screen = { path = "../screen" }
 tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "sync"] }

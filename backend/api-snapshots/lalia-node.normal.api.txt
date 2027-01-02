@@ -1038,6 +1038,7 @@ pub fn lalia_node::film::serve(source: impl FilmSource) -> io::Result<(std::os::
 pub fn lalia_node::film::subtitles::beside<'a>(film: &str, place: Place, names: &[&'a str]) -> Vec<Choice<'a>>
 pub fn lalia_node::film::subtitles::read_local(path: &std::path::Path) -> Result<(super::Format, Text), Error>
 pub fn lalia_node::film::subtitles::read_text(format: super::Format, bytes: &[u8]) -> Result<Text, Error>
+pub fn lalia_node::link_io::key_exchange(conn: &iroh::endpoint::Connection) -> Option<noq_proto::rustls::NamedGroup>
 pub fn lalia_node::os_bytes<const N: usize>() -> anyhow::Result<[u8; N]>
 pub fn lalia_node::sync::app::leave_request(a: lalia_proto::ids::AudienceId, member: lalia_proto::ids::MemberId) -> lalia_core::sync::Leave
 pub fn lalia_node::sync::app_writer::can_read(trust: &lalia_proto::trust::Trust, local: lalia_proto::ids::DeviceId, chat: Option<lalia_proto::ids::AudienceId>) -> bool

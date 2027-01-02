@@ -284,6 +284,8 @@ mod tests {
         let job = tokio::spawn(serve(server.clone(), Checks(checks), false));
         let friend = endpoint().await;
         let call = friend.connect(addr.clone(), ALPN).await.unwrap();
+        let group = lalia_node::link_io::key_exchange(&call).map(u16::from);
+        assert_eq!(group, Some(0x11ec), "not X25519MLKEM768");
         answers.recv().await.unwrap().send(true).unwrap();
         let (mut send, mut recv) = call.open_bi().await.unwrap();
         send.write_all(&Tells::default().encode(1).unwrap())
